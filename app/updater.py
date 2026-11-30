@@ -65,7 +65,7 @@ def _safe_changelog(body: str) -> str:
 def _status_base(status: str, checked: str = "") -> dict:
     return {"status": status, "current_version": APP_VERSION, "latest_version": APP_VERSION,
             "update_available": False, "release_name": "", "changelog": "", "release_url": "",
-            "zip_url": "", "published_at": "", "checked_at": checked or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            "zip_url": "", "download_url": "", "published_at": "", "checked_at": checked or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
 def check_update(force: bool = False) -> dict:
@@ -87,16 +87,22 @@ def check_update(force: bool = False) -> dict:
         tag = str(release.get("tag_name") or "").strip()
         latest = tag.lstrip("vV")
         if not _semver(latest): raise ValueError("Nieprawidłowy tag wersji release")
-        zip_url = str(release.get("zipball_url") or "")
+        # Prefer an attached ZIP asset, but a normal GitHub Release works without assets.
+        zip_url = str(release.get("zipball_url") or "").strip()
         assets = release.get("assets") or []
         for asset in assets:
             name = str(asset.get("name") or "").lower()
-            if name.endswith(".zip") and asset.get("browser_download_url"):
-                zip_url = str(asset["browser_download_url"]); break
+            candidate = str(asset.get("browser_download_url") or "").strip()
+            if name.endswith(".zip") and candidate:
+                zip_url = candidate; break
+        if not zip_url:
+            # Stable fallback for public repositories/releases with no source archive URL.
+            zip_url = f"https://github.com/{repo}/archive/refs/tags/{tag}.zip"
         result = _status_base("ok")
         result.update(latest_version=latest, update_available=_is_newer(latest, APP_VERSION),
                      release_name=str(release.get("name") or tag)[:300], changelog=_safe_changelog(release.get("body") or ""),
-                     release_url=str(release.get("html_url") or ""), zip_url=zip_url,
+                     release_url=str(release.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}"),
+                     zip_url=zip_url, download_url=zip_url,
                      published_at=str(release.get("published_at") or ""))
     except (TimeoutError, urllib.error.URLError, OSError) as e:
         result = _status_base("offline"); result["error"] = str(e)[:300]

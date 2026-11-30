@@ -145,8 +145,9 @@
     .nemo-update-overlay{position:fixed;inset:0;z-index:3000;background:rgba(15,18,22,.62);display:none;align-items:center;justify-content:center;padding:12px}
     .nemo-update-overlay.open{display:flex}.nemo-update-modal{width:min(540px,100%);max-height:90vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 38px rgba(0,0,0,.28)}
     .nemo-update-modal header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.nemo-update-modal h2{font-size:16px;margin:0}.nemo-update-modal header button{font-size:22px;background:transparent;border:0;color:var(--muted)}.nemo-update-body{padding:14px 16px}.nemo-update-changelog{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;padding:10px;background:var(--panel2);border-radius:8px;font-size:12px}.nemo-update-body button{margin-top:8px}.nemo-update-body #nemoUpdateProgress{font-size:12px;min-height:1.4em}.nemo-update-body a{display:inline-block;margin:8px 0;color:var(--accent)}
+    .nemo-update-inline-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.nemo-update-inline-actions button{margin:0}.nemo-update-inline-error{color:var(--danger,#b42318);font-weight:600;margin:6px 0}.nemo-update-inline-link{display:inline-block;margin:6px 0;color:var(--accent)}.nemo-update-inline-progress{min-height:1.3em;font-size:12px;margin:4px 0}
 </style>
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261130-updater1">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261130-updater-fix01">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -176,14 +177,6 @@
         <option value="workspace">Tylko folder roboczy</option>
         <option value="local">Pełny dostęp do komputera</option>
         <option value="full">Pełny dostęp (bez ograniczeń)</option>
-      </select>
-      <select id="thinkingLevel">
-        <option value="auto">Auto (domyślny dla modelu)</option>
-        <option value="off">Wyłączone</option>
-        <option value="low">Niskie</option>
-        <option value="medium">Średnie</option>
-        <option value="high">Wysokie</option>
-        <option value="max">Maksymalne</option>
       </select>
       <label class="inline-check" title="Tryb dokładny: plan + weryfikacja (kosztuje 1 dodatkowe wywołanie LLM)" style="font-size:11px">
         <input type="checkbox" id="exactMode" /> 🔍 Tryb dokładny
@@ -414,7 +407,7 @@ function renderMcpServers(){
       <div class="row" style="gap:6px;margin-top:6px;">
         <button type="button" class="small" onclick="mcpTest(${i})">${esc(t('mcpTest'))}</button>
         <button type="button" class="small danger" onclick="mcpRemove(${i})">${esc(t('mcpRemove'))}</button>
-        <span class="hint" id="mcpStatus_${i}" style="margin:0;"></span>
+        <span class="hint mcp-status" id="mcpStatus_${i}" style="margin:0;">Status nieznany — kliknij Testuj</span>
       </div>
     </div>`;
   }).join('');
@@ -440,9 +433,21 @@ async function mcpTest(i){
   try{
     const r=await fetch('/api/mcp/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server:s})});
     const d=await r.json();
-    if(d.ok){ if(el) el.textContent=`${t('mcpOk')}: ${(d.tools||[]).length} ${t('mcpTools')}`; }
+    if(d.ok){ if(el) el.textContent=`Połączono · ${(d.tools||[]).length} narzędzi`; }
     else { if(el) el.textContent='Błąd: '+(d.error||''); }
   }catch(e){ if(el) el.textContent='Błąd: '+e; }
+}
+async function mcpRefreshStatus(){
+  const servers=getMcpServers(); if(!servers.length)return;
+  servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(el)el.textContent=s.enabled===false?'Wyłączony':'Sprawdzam połączenie…';});
+  try{
+    const r=await fetch('/api/mcp/status',{cache:'no-store'});const d=await r.json();const statuses=d.statuses||[];
+    servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(!el)return;const st=statuses.find(x=>x.name===s.name)||statuses[i];
+      if(s.enabled===false){el.textContent='Wyłączony';return;}
+      if(st&&st.ok)el.textContent='Połączono · '+(st.tools||0)+' narzędzi';
+      else el.textContent='Błąd połączenia: '+((st&&st.error)||'brak statusu');
+    });
+  }catch(e){servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(el)el.textContent='Błąd statusu: '+e.message;});}
 }
 
 const PROVIDER_CATALOG={
@@ -516,7 +521,7 @@ function renderFallbackChain(settings){
         const prof = profiles[pid];
         if(prof && prof.base_url){
           try{
-            const r = await fetch('/api/provider/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base_url:prof.base_url, api_key:prof.api_key||'', save:false})});
+            const r = await fetch('/api/provider/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base_url:prof.base_url, template:pid, api_key:prof.api_key||'', save:false})});
             const d = await r.json();
             const models = d.models||[];
             if(models.length){
@@ -577,11 +582,11 @@ function providerSwitch(id){
  providerSaveCurrentToProfile();const catalog=PROVIDER_CATALOG[id]||PROVIDER_CATALOG.openai_compatible;
  const profile=(settings.provider_profiles||{})[id]||{};const prov={...catalog,...profile,template:id};
  document.getElementById('providerTemplate').value=id;document.getElementById('baseUrl').value=prov.base_url||catalog.base_url;
- document.getElementById('apiKey').value=prov.api_key||'';document.getElementById('modelName').value=prov.model||catalog.model||'';
+ document.getElementById('apiKey').value='';document.getElementById('apiKey').placeholder=prov._api_key_set?'Klucz zapisany — puste pole zachowa klucz':'Wklej API key';settings.provider.clear_api_key=false;document.getElementById('modelName').value=prov.model||catalog.model||'';
  document.getElementById('temperature').value=prov.temperature??0.2;document.getElementById('maxTokens').value=prov.max_tokens||4096;
  document.getElementById('llmTimeout').value=prov.timeout||180;document.getElementById('contextWindow').value=prov.context_window||0;
  document.getElementById('providerHelp').textContent=catalog.help;
- const sel=document.getElementById('providerTemplate');if(sel){Array.from(sel.options).forEach(o=>{const label=(PROVIDER_CATALOG[o.value]||{}).name||o.text.replace(/^● /,'');o.text=(settings.provider_profiles?.[o.value]?.api_key?'● ':'')+label;});}
+ const sel=document.getElementById('providerTemplate');if(sel){Array.from(sel.options).forEach(o=>{const label=(PROVIDER_CATALOG[o.value]||{}).name||o.text.replace(/^● /,'');o.text=((settings.provider_profiles?.[o.value]?._api_key_set||settings.provider_profiles?.[o.value]?.api_key)?'● ':'')+label;});}
 }
 function loadForm(){
   document.getElementById('uiLang').value=settings.ui_language||'pl';
@@ -602,7 +607,6 @@ function loadForm(){
   document.getElementById('contextWindow').value = parseInt(cw||0,10) || 0;
   document.getElementById('accessMode').value=accessMode||settings.default_access_mode||'workspace';
   document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';
-  const tlm=document.getElementById('thinkingLevelModal'); if(tlm) tlm.value=document.getElementById('thinkingLevel').value;
   const abr=document.getElementById('askBeforeRisky'); if(abr) abr.checked = settings.ask_before_risky===true;
   const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;
   const autoUpdate=document.getElementById('nemoAutoUpdateCheck');if(autoUpdate)autoUpdate.checked=settings.auto_update_check!==false;
@@ -619,6 +623,7 @@ function loadForm(){
   renderFallbackChain(settings);
   renderMcpServers();
   loadPresetManage();
+  if(window.NemoAddons&&window.NemoAddons.refreshThinking) window.NemoAddons.refreshThinking();
 }
 
 async function saveSettings(){
@@ -642,7 +647,6 @@ async function saveSettings(){
   settings.system_prompt_enabled=document.getElementById('systemPromptEnabled').checked;
   settings.default_access_mode=document.getElementById('accessMode').value;
   settings.default_thinking_level=document.getElementById('thinkingLevel').value;
-  const tlm=document.getElementById('thinkingLevelModal'); if(tlm) tlm.value=settings.default_thinking_level;
   const abr=document.getElementById('askBeforeRisky'); if(abr) settings.ask_before_risky=abr.checked;
   settings.mcp_servers=getMcpServers();
   settings.auto_update_check=document.getElementById('nemoAutoUpdateCheck')?.checked!==false;
@@ -684,6 +688,7 @@ async function saveSettings(){
     applyTheme(); applyLang(); loadForm();
     hint.textContent=t('saved')+' Zmiany portu/LAN wymagają restartu; wybór przeglądarki wymaga ponownego uruchomienia Chromium.';
     refreshNetworkInfo();
+    if(typeof mcpRefreshStatus==='function') mcpRefreshStatus();
   }catch(e){ hint.textContent=t('saveErr')+' '+e; }
 }
 
@@ -1003,7 +1008,7 @@ async function refreshNetworkInfo(){
  try{const r=await fetch("/api/network/info",{cache:"no-store"});const d=await r.json();
    urls.replaceChildren();
    if(!d.urls?.length){urls.textContent="Nie wykryto adresu LAN. Upewnij się, że laptop jest połączony z Wi‑Fi.";qr.innerHTML="";return;}
-   d.urls.forEach(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.display="block";a.style.wordBreak="break-all";a.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(u).then(()=>toast("Adres skopiowany"));};urls.appendChild(a);});
+   const qrUrl=d.qr_url||d.urls[0];(qrUrl?[qrUrl]:d.urls).forEach(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.display="block";a.style.wordBreak="break-all";a.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(u).then(()=>toast("Adres skopiowany"));};urls.appendChild(a);});
    const note=document.createElement("p");note.className="hint";note.textContent=d.lan_active===false?"Tryb LAN nie jest aktywny (lub serwer wymaga restartu). Włącz LAN i zrestartuj Nemo, zanim połączysz się z iPhone'a.":"LAN: aktywny. W razie blokady UFW sprawdź regułę portu.";
    urls.appendChild(note);qr.innerHTML=d.qr_svg||"";qr.setAttribute("aria-label","Kod QR do adresu Nemo");
  }catch(e){urls.textContent="Nie udało się pobrać adresu LAN: "+e;qr.innerHTML="";}
@@ -1290,7 +1295,7 @@ async function refreshModels(){
   try{
     const base=document.getElementById('baseUrl').value.trim();
     const key=document.getElementById('apiKey').value;
-    const r=await fetch('/api/provider/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base_url:base, api_key:key, save:true})});
+    const r=await fetch('/api/provider/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base_url:base, template:document.getElementById('providerTemplate').value, api_key:key, save:true})});
     const d=await r.json();
     const list=document.getElementById('modelList'); list.innerHTML='';
     const picker=document.getElementById('modelPicker'); if(picker) picker.innerHTML='<option value="">— wybierz model —</option>';
@@ -1373,6 +1378,7 @@ async function resumeControl(){
 async function syncTakeoverState(id){try{const r=await fetch('/api/chat/status/'+encodeURIComponent(id),{cache:'no-store'});if(r.ok){const d=await r.json();setTakeoverUi(!!d.paused);if(d.paused){setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}}}catch(_e){}}
 // ---------- nowy UI: sidebar, modal ustawień, powitanie, presety w modalu ----------
 function switchTab(tab){
+  if(tab==='mcp' && typeof mcpRefreshStatus==='function') mcpRefreshStatus();
   document.querySelectorAll('.modal-tab').forEach(b=>{ if(b) b.classList.toggle('active', b.dataset.tab===tab); });
   document.querySelectorAll('.modal-tab-panel').forEach(p=>{ if(p) p.classList.toggle('active', p.id==='tab-'+tab); });
 }
@@ -1485,7 +1491,6 @@ document.getElementById('shutdownBtn').addEventListener('click', shutdownApp);
 document.getElementById('thinkingLevel').addEventListener('change', changeThinking);
 document.getElementById('refreshModelsBtn').addEventListener('click', refreshModels);
 document.getElementById('modelPicker').addEventListener('change', (e)=>{ if(e.target.value) document.getElementById('modelName').value=e.target.value; });
-document.getElementById('thinkingLevelModal').addEventListener('change', (e)=>{ document.getElementById('thinkingLevel').value=e.target.value; changeThinking(); });
 document.getElementById('historySearch').addEventListener('input', ()=>{ clearTimeout(window.__hsT); window.__hsT=setTimeout(loadSessions, 250); });
 document.getElementById('historySearchClear').addEventListener('click', ()=>{ document.getElementById('historySearch').value=''; loadSessions(); });
 document.getElementById('uiLang').addEventListener('change', ()=>{ settings.ui_language=document.getElementById('uiLang').value; applyLang(); });
@@ -1521,118 +1526,105 @@ document.querySelectorAll('.modal-tab').forEach(b=>{ b.addEventListener('click',
 // Memory category filter state
 let currentMemoryFilter = 'all';
 
+const MEMORY_MAX_CHARS=100000;
+function updateMemoryCounter(textarea,countId,hintId){
+  const count=document.getElementById(countId),hint=document.getElementById(hintId);
+  const n=(textarea?.value||'').length;
+  if(count)count.textContent=n.toLocaleString('pl-PL')+' / '+MEMORY_MAX_CHARS.toLocaleString('pl-PL');
+  if(hint)hint.textContent=n>8000?'Bardzo długie wpisy w stałej pamięci zwiększają zużycie tokenów. Większe pliki lepiej przechowywać w workspace/.':'';
+}
+const memoryTextEl=document.getElementById('memoryText');
+if(memoryTextEl){memoryTextEl.maxLength=MEMORY_MAX_CHARS;memoryTextEl.addEventListener('input',()=>updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint'));updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint');}
 async function loadMemory(){
   const list=document.getElementById('memoryList');if(!list)return;list.textContent='Ładowanie pamięci…';
   try{
     const q=(document.getElementById('memorySearch')?.value||'').trim();
-    const cat = currentMemoryFilter !== 'all' ? currentMemoryFilter : '';
-    let url = '/api/memory';
-    const params = new URLSearchParams();
-    if(q) params.append('q', q);
-    if(cat) params.append('category', cat);
-    if(params.toString()) url += '?' + params.toString();
-    const r=await fetch(url);
-    const d=await r.json();
-    list.replaceChildren();
-    
-    // Category labels for display
-    const catLabels = {
-      'user': '👤 Użytkownik',
-      'project': '📁 Projekt',
-      'episodic': '📚 Lekcje',
-      'knowledge': '🧠 Wiedza',
-    };
-    
+    const cat=currentMemoryFilter!=='all'?currentMemoryFilter:'';
+    const params=new URLSearchParams();if(q)params.append('q',q);if(cat)params.append('category',cat);
+    const r=await fetch('/api/memory'+(params.toString()?'?'+params.toString():''));if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();list.replaceChildren();
+    const catLabels={'user':'👤 Użytkownik','project':'📁 Projekt','episodic':'📚 Lekcje','knowledge':'🧠 Wiedza'};
     (d.items||[]).slice().reverse().forEach(item=>{
-      const card=document.createElement('div');
-      card.className='memory-item';
-      
-      const content=document.createElement('div');
-      content.className='memory-content';
-      content.textContent=item.text||'';
-      
-      const cat = item.category || 'knowledge';
-      const catLabel = catLabels[cat] || cat;
-      const projectInfo = item.project ? ` · projekt: ${item.project}` : '';
-      const meta=document.createElement('div');
-      meta.className='memory-meta';
-      meta.innerHTML = `<span class="memory-category" style="background:var(--accent);color:var(--accent-text);padding:1px 6px;border-radius:4px;font-size:10px;margin-right:6px">${esc(catLabel)}</span>` +
-        `${esc((item.tags||[]).join(', '))}${projectInfo} · ${new Date((item.created_at||0)*1000).toLocaleString()}`;
-      
-      const del=document.createElement('button');
-      del.className='small danger';
-      del.type='button';
-      del.textContent='Usuń';
-      del.addEventListener('click',async()=>{
-        if(!confirm('Usunąć tę pamięć?'))return;
-        await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'DELETE'});
-        loadMemory();
+      const card=document.createElement('div');card.className='memory-item';
+      const content=document.createElement('div');content.className='memory-content';content.textContent=item.text||'';
+      const long=(item.text||'').length>400||(item.text||'').split('\n').length>6;
+      if(long)content.classList.add('memory-collapsed');
+      const meta=document.createElement('div');meta.className='memory-meta';
+      const catLabel=catLabels[item.category||'knowledge']||item.category||'Wiedza';
+      meta.innerHTML=`<span class="memory-category">${esc(catLabel)}</span> ${esc((item.tags||[]).join(', '))}${item.project?' · projekt: '+esc(item.project):''} · ${new Date((item.created_at||0)*1000).toLocaleString()}`;
+      const actions=document.createElement('div');actions.className='memory-actions';
+      if(long){const toggle=document.createElement('button');toggle.type='button';toggle.className='small memory-expand';toggle.textContent='Pokaż więcej';toggle.setAttribute('aria-expanded','false');toggle.addEventListener('click',()=>{const collapsed=content.classList.toggle('memory-collapsed');toggle.textContent=collapsed?'Pokaż więcej':'Zwiń';toggle.setAttribute('aria-expanded',collapsed?'false':'true');});actions.appendChild(toggle);}
+      const edit=document.createElement('button');edit.type='button';edit.className='small';edit.textContent='Edytuj';
+      edit.addEventListener('click',()=>{
+        const area=document.createElement('textarea');area.className='memory-edit';area.maxLength=MEMORY_MAX_CHARS;area.value=item.text||'';area.rows=6;
+        const count=document.createElement('div');count.className='hint memory-edit-count';
+        const hint=document.createElement('div');hint.className='hint memory-edit-hint';
+        const update=()=>{count.textContent=area.value.length.toLocaleString('pl-PL')+' / '+MEMORY_MAX_CHARS.toLocaleString('pl-PL');hint.textContent=area.value.length>8000?'Bardzo długie wpisy w stałej pamięci zwiększają zużycie tokenów. Większe pliki lepiej przechowywać w workspace/.':'';};
+        area.addEventListener('input',update);update();
+        const controls=document.createElement('div');controls.className='memory-edit-actions';
+        const save=document.createElement('button');save.type='button';save.className='small primary';save.textContent='Zapisz';
+        const cancel=document.createElement('button');cancel.type='button';cancel.className='small';cancel.textContent='Anuluj';
+        save.addEventListener('click',async()=>{const text=area.value.trim();if(!text){alert('Treść pamięci nie może być pusta.');return;}save.disabled=true;try{const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});if(!rr.ok){const dd=await rr.json().catch(()=>({}));throw new Error(dd.error||'HTTP '+rr.status);}loadMemory();}catch(e){alert('Błąd edycji pamięci: '+e);save.disabled=false;}});
+        cancel.addEventListener('click',()=>loadMemory());controls.append(save,cancel);
+        content.replaceWith(area);meta.after(count,hint,controls);actions.replaceChildren();
       });
-      card.append(content,meta,del);
-      list.appendChild(card);
+      const del=document.createElement('button');del.type='button';del.className='small danger';del.textContent='Usuń';del.addEventListener('click',async()=>{if(!confirm('Usunąć tę pamięć?'))return;const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'DELETE'});if(rr.ok)loadMemory();else alert('Nie udało się usunąć wpisu.');});
+      actions.append(edit,del);card.append(content,meta,actions);list.appendChild(card);
     });
-    
-    if(!d.items?.length){
-      const empty=document.createElement('div');
-      empty.className='hint';
-      empty.textContent='Brak zapisanych pamięci' + (currentMemoryFilter !== 'all' ? ` w kategorii ${catLabels[currentMemoryFilter] || currentMemoryFilter}` : '') + '.';
-      list.appendChild(empty);
-    }
+    if(!d.items?.length){const empty=document.createElement('div');empty.className='hint';empty.textContent='Brak zapisanych pamięci'+(currentMemoryFilter!=='all'?' w kategorii '+(catLabels[currentMemoryFilter]||currentMemoryFilter):'')+'.';list.appendChild(empty);}
   }catch(e){list.textContent='Nie udało się wczytać pamięci: '+e;}
 }
-
 // Memory filter buttons
-document.querySelectorAll('.memory-filter-btn').forEach(btn=>{
-  btn.addEventListener('click', ()=>{
-    document.querySelectorAll('.memory-filter-btn').forEach(b=>b.classList.remove('active'));
-    btn.classList.add('active');
-    currentMemoryFilter = btn.dataset.filter;
-    loadMemory();
-  });
-});
-
+document.querySelectorAll('.memory-filter-btn').forEach(btn=>{btn.addEventListener('click',()=>{document.querySelectorAll('.memory-filter-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');currentMemoryFilter=btn.dataset.filter;loadMemory();});});
 document.getElementById('memoryRefresh')?.addEventListener('click',loadMemory);
 document.getElementById('memorySearch')?.addEventListener('input',()=>{clearTimeout(window.__memT);window.__memT=setTimeout(loadMemory,250);});
 document.getElementById('memorySave')?.addEventListener('click',async()=>{
-  const text=document.getElementById('memoryText').value.trim();
-  if(!text)return;
-  const tags=document.getElementById('memoryTags').value.split(',').map(x=>x.trim()).filter(Boolean);
-  const category=document.getElementById('memoryCategory').value;
-  const project=document.getElementById('memoryProject').value.trim();
-  try{
-    const r=await fetch('/api/memory',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({text, tags, category, project})
-    });
-    if(!r.ok)throw new Error('HTTP '+r.status);
-    document.getElementById('memoryText').value='';
-    document.getElementById('memoryTags').value='';
-    document.getElementById('memoryProject').value='';
-    loadMemory();
-  }catch(e){alert('Błąd zapisu pamięci: '+e);}
+  const text=document.getElementById('memoryText').value.trim();if(!text)return;
+  const tags=document.getElementById('memoryTags').value.split(',').map(x=>x.trim()).filter(Boolean),category=document.getElementById('memoryCategory').value,project=document.getElementById('memoryProject').value.trim();
+  try{const r=await fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,tags,category,project})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'HTTP '+r.status);}document.getElementById('memoryText').value='';document.getElementById('memoryTags').value='';document.getElementById('memoryProject').value='';updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint');loadMemory();}catch(e){alert('Błąd zapisu pamięci: '+e);}
 });
+
 document.getElementById('apiKeyToggle').addEventListener('click', toggleApiKey);
+document.getElementById('apiKeyClear').addEventListener('click', ()=>{if(!confirm('Usunąć zapisany klucz API dla tego providera?'))return;document.getElementById('apiKey').value='';settings.provider=settings.provider||{};settings.provider.clear_api_key=true;document.getElementById('apiKey').placeholder='Klucz usunięty — zapisz ustawienia';});
 document.getElementById('providerTemplate').addEventListener('change',e=>providerSwitch(e.target.value));
 document.getElementById('presetSaveBtn').addEventListener('click', presetSaveNew);
 document.getElementById('presetOverwriteBtn').addEventListener('click', presetOverwrite);
 document.getElementById('presetDeleteBtn').addEventListener('click', presetDelete);
 document.querySelectorAll('.welcome-tile').forEach(tl=>{ tl.addEventListener('click', ()=>welcomeTile(tl.dataset.msg||'')); });
+function nemoConnectToast(message,kind){
+  let el=document.getElementById('nemoConnectNotice');if(!el){el=document.createElement('div');el.id='nemoConnectNotice';el.style.cssText='position:fixed;z-index:99999;left:50%;bottom:18px;transform:translateX(-50%);max-width:min(92vw,520px);padding:11px 15px;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text);box-shadow:var(--shadow);font-size:13px';document.body.appendChild(el);}
+  el.textContent=message;el.style.borderColor=kind==='error'?'var(--danger)':'var(--accent)';el.hidden=false;clearTimeout(window._nemoConnectNoticeTimer);window._nemoConnectNoticeTimer=setTimeout(()=>{el.hidden=true;},6500);
+}
 document.getElementById('browserConnectBtn').addEventListener('click', async ()=>{
-  const b=document.getElementById('browserConnectBtn'); if(b) b.disabled=true;
-  try{ await fetch('/api/browser/reconnect',{method:'POST'}); }catch(e){}
-  if(b) b.disabled=false;
-  await refreshBrowserStatus();
+  const b=document.getElementById('browserConnectBtn'),original=t('connect');if(b){b.disabled=true;b.textContent='Łączenie…';}
+  const healthController=new AbortController(),healthTimer=setTimeout(()=>healthController.abort(),3000);
+  try{
+    let health;try{const hr=await fetch('/api/health',{cache:'no-store',signal:healthController.signal});health=hr.ok?await hr.json():null;}catch(_){health=null;}
+    clearTimeout(healthTimer);
+    if(!health?.ok){
+      const pill=document.getElementById('serverStatus');pill.textContent=t('serverDown');pill.classList.remove('ok');pill.classList.add('off');
+      nemoConnectToast('Lokalny serwer Nemo nie działa. Uruchom go ponownie launcherem start_nemo_linux.sh / Start_Nemo_Windows.bat lub skrótem z pulpitu. Gdy serwer wystartuje, kliknij Połącz ponownie.','error');return;
+    }
+    await refreshServerStatus();
+    const rr=await fetch('/api/browser/reconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const rd=await rr.json().catch(()=>({ok:false,error:'Nieprawidłowa odpowiedź serwera'}));
+    await refreshBrowserStatus();
+    if(rr.ok&&rd.ok){nemoConnectToast(rd.already?'Nemo i przeglądarka są już połączone.':'Połączenie z przeglądarką przywrócone.','ok');}
+    else nemoConnectToast('Serwer działa, ale nie udało się połączyć CDP. '+(rd.error||'Sprawdź wybraną przeglądarkę i spróbuj ponownie.'),'error');
+  }finally{clearTimeout(healthTimer);if(b){b.disabled=false;b.textContent=original;}}
 });
 
 
 let nemoUpdateResult=null;
-function updateStatusText(d){const e=document.getElementById('nemoUpdateSettingsStatus');if(!e)return;let msg='Ostatnie sprawdzenie: '+(d.checked_at||'—');if(d.status==='not_configured')msg+=' · Repozytorium GitHub nie skonfigurowane';else if(d.status==='offline')msg+=' · Offline';else if(d.status==='error')msg+=' · Błąd sprawdzania';else msg+=' · '+(d.update_available?'Dostępna wersja '+d.latest_version:'Brak nowszej wersji');e.textContent=msg;}
+function updateStatusText(d){const e=document.getElementById('nemoUpdateSettingsStatus');if(!e)return;let msg='Ostatnie sprawdzenie: '+(d.checked_at||'—');if(d.status==='not_configured')msg+=' · Repozytorium GitHub nie skonfigurowane';else if(d.status==='offline')msg+=' · Offline';else if(d.status==='error')msg+=' · Błąd sprawdzania';else msg+=' · '+(d.update_available?'Dostępna wersja '+d.latest_version:'Brak nowszej wersji');if(d.update_available&&!getUpdateUrl(d))msg+=' · Brak adresu paczki';e.textContent=msg;}
+function getUpdateUrl(d){return String(d?.download_url||d?.zip_url||'').trim();}
+function getReleaseUrl(d){return String(d?.release_url||'https://github.com/Perczi96/AnonymousAgent/releases').trim();}
 function setUpdateDot(on){document.getElementById('settingsBtn')?.classList.toggle('nemo-update-dot',!!on);}
 function showUpdateBanner(d){const b=document.getElementById('nemoUpdateBanner');if(!b)return;b.hidden=!d?.update_available;const txt=document.getElementById('nemoUpdateBannerText');if(txt&&d?.update_available)txt.textContent='⬆ Dostępna aktualizacja Nemo v'+d.latest_version;setUpdateDot(!!d?.update_available);}
-function openUpdateModal(d){d=d||nemoUpdateResult;if(!d)return;const m=document.getElementById('nemoUpdateModal');if(!m)return;m.classList.add('open');m.setAttribute('aria-hidden','false');document.getElementById('nemoUpdateVersions').textContent='Wersja obecna: v'+(d.current_version||'—')+' · Nowa: v'+(d.latest_version||'—');document.getElementById('nemoUpdateChangelog').textContent=d.changelog||'Brak opisu zmian.';const a=document.getElementById('nemoUpdateReleaseLink');a.hidden=!d.release_url;a.href=d.release_url||'#';document.getElementById('nemoUpdateProgress').textContent='';const actions=document.getElementById('nemoUpdateInstallActions');actions.replaceChildren();if(d.update_available){const btn=document.createElement('button');btn.id='nemoUpdateApplyBtn';btn.className='primary';btn.type='button';btn.textContent='Pobierz i zaktualizuj';btn.addEventListener('click',applyNemoUpdate);actions.appendChild(btn);}else{const note=document.createElement('p');note.textContent=d.status==='not_configured'?'Repozytorium nie jest jeszcze ustawione.':d.status==='offline'?'Nie udało się połączyć z GitHubem.':'Brak dostępnej aktualizacji.';actions.appendChild(note);}}
-async function checkNemoUpdate(force=false){const status=document.getElementById('nemoUpdateSettingsStatus');if(status)status.textContent='Sprawdzanie…';try{const r=await fetch('/api/update/check'+(force?'?force=1':''),{cache:'no-store'});const d=await r.json();nemoUpdateResult=d;document.getElementById('nemoUpdateVersion').textContent='Wersja: v'+(d.current_version||'—');updateStatusText(d);showUpdateBanner(d);if(force)openUpdateModal(d);return d;}catch(e){if(status)status.textContent='Ostatnie sprawdzenie: niedostępne';return null;}}
-async function applyNemoUpdate(){const p=document.getElementById('nemoUpdateProgress'),a=document.getElementById('nemoUpdateInstallActions'),b=document.getElementById('nemoUpdateApplyBtn');if(b)b.disabled=true;p.textContent='Pobieranie…';let poll=setInterval(()=>fetch('/api/update/progress',{cache:'no-store'}).then(r=>r.json()).then(x=>{if(x.message)p.textContent=x.message;}).catch(()=>{}),650);try{const r=await fetch('/api/update/apply',{method:'POST'});const d=await r.json();clearInterval(poll);if(!r.ok||!d.ok)throw new Error(d.error||'Nie udało się zaktualizować');p.textContent='Aktualizacja plików…';if(d.dependencies_changed)p.textContent='Zależności…';p.textContent='Gotowe! v'+d.version+(d.dependencies_changed?' (zależności zaktualizowane)':'');a.replaceChildren();const restart=document.createElement('button');restart.type='button';restart.className='primary';restart.textContent='Uruchom ponownie teraz';restart.addEventListener('click',async()=>{restart.disabled=true;p.textContent='Restartowanie Nemo po aktualizacji…';try{await fetch('/api/update/restart',{method:'POST'});}catch(_){}});a.appendChild(restart);}catch(e){clearInterval(poll);p.textContent='Błąd aktualizacji: '+e.message;if(b)b.disabled=false;}}
+function renderUpdateActions(d,actions,progressId,buttonId){if(!actions)return;actions.replaceChildren();const url=getUpdateUrl(d);if(d?.update_available){const btn=document.createElement('button');btn.id=buttonId;btn.className='primary';btn.type='button';btn.textContent='Zainstaluj aktualizację v'+(d.latest_version||'');btn.disabled=!url;btn.title=url?'':'Brak adresu paczki ZIP';if(url)btn.addEventListener('click',applyNemoUpdate);actions.appendChild(btn);if(!url){const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent='Aktualizacja wykryta, ale brak download_url/zip_url. Instalacja jest zablokowana.';actions.appendChild(err);}}else if(d?.status==='error'||d?.status==='offline'||d?.status==='not_configured'){const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent=d.error|| (d.status==='offline'?'Nie udało się połączyć z GitHubem.':'Nie udało się sprawdzić aktualizacji.');actions.appendChild(err);}if(d?.release_url||d?.update_available||d?.status==='error'||d?.status==='offline'){const link=document.createElement('a');link.className='nemo-update-inline-link';link.href=getReleaseUrl(d);link.target='_blank';link.rel='noopener noreferrer';link.textContent='Otwórz Release na GitHubie';actions.appendChild(link);}if(progressId){const progress=document.getElementById(progressId);if(progress)progress.textContent='';}}
+function openUpdateModal(d){d=d||nemoUpdateResult;if(!d)return;const m=document.getElementById('nemoUpdateModal');if(!m)return;m.classList.add('open');m.setAttribute('aria-hidden','false');document.getElementById('nemoUpdateVersions').textContent='Wersja obecna: v'+(d.current_version||'—')+' · Nowa: v'+(d.latest_version||'—');document.getElementById('nemoUpdateChangelog').textContent=d.changelog||'Brak opisu zmian.';const a=document.getElementById('nemoUpdateReleaseLink');a.hidden=!(d.release_url||d.update_available||d.status==='error'||d.status==='offline');a.href=getReleaseUrl(d);renderUpdateActions(d,document.getElementById('nemoUpdateInstallActions'),'nemoUpdateProgress','nemoUpdateApplyBtnModal');}
+async function checkNemoUpdate(force=false){const status=document.getElementById('nemoUpdateSettingsStatus');if(status)status.textContent='Sprawdzanie…';try{const r=await fetch('/api/update/check?force='+(force?'1':'0')+'&_ts='+Date.now(),{cache:'no-store',headers:{'Cache-Control':'no-cache','Pragma':'no-cache'}});const d=await r.json();nemoUpdateResult=d;const v=document.getElementById('nemoUpdateVersion');if(v)v.textContent='Wersja: v'+(d.current_version||'—');updateStatusText(d);showUpdateBanner(d);renderUpdateActions(d,document.getElementById('nemoUpdateInlineActions'),'nemoUpdateInlineProgress','nemoUpdateApplyBtnInline');if(force)openUpdateModal(d);return d;}catch(e){if(status)status.textContent='Ostatnie sprawdzenie: niedostępne';const a=document.getElementById('nemoUpdateInlineActions');if(a){a.replaceChildren();const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent='Błąd sprawdzania aktualizacji: '+e.message;a.appendChild(err);}return null;}}
+async function applyNemoUpdate(){const progressEls=[document.getElementById('nemoUpdateProgress'),document.getElementById('nemoUpdateInlineProgress')].filter(Boolean);const buttons=[document.getElementById('nemoUpdateApplyBtnModal'),document.getElementById('nemoUpdateApplyBtnInline')].filter(Boolean);buttons.forEach(b=>b.disabled=true);progressEls.forEach(p=>p.textContent='Pobieranie aktualizacji…');let poll=setInterval(()=>fetch('/api/update/progress',{cache:'no-store'}).then(r=>r.json()).then(x=>{if(x.message)progressEls.forEach(p=>p.textContent=x.message);}).catch(()=>{}),650);try{const r=await fetch('/api/update/apply',{method:'POST'});const d=await r.json();clearInterval(poll);if(!r.ok||!d.ok)throw new Error(d.error||'Nie udało się zaktualizować');progressEls.forEach(p=>p.textContent='Gotowe! v'+d.version+(d.dependencies_changed?' (zależności zaktualizowane)':'')+' — wymagany restart.');const restartButton=()=>{const restart=document.createElement('button');restart.type='button';restart.className='primary';restart.textContent='Uruchom ponownie teraz';restart.addEventListener('click',async()=>{restart.disabled=true;progressEls.forEach(p=>p.textContent='Restartowanie Nemo po aktualizacji…');try{await fetch('/api/update/restart',{method:'POST'});}catch(_){}});return restart;};const mActions=document.getElementById('nemoUpdateInstallActions'),iActions=document.getElementById('nemoUpdateInlineActions');if(mActions){mActions.replaceChildren(restartButton());}if(iActions){iActions.replaceChildren(restartButton());}}catch(e){clearInterval(poll);progressEls.forEach(p=>p.textContent='Błąd aktualizacji: '+e.message);buttons.forEach(b=>b.disabled=false);}}
 function closeUpdateModal(){const m=document.getElementById('nemoUpdateModal');m?.classList.remove('open');m?.setAttribute('aria-hidden','true');}
 function initUpdateUi(){fetch('/api/update/version',{cache:'no-store'}).then(r=>r.json()).then(v=>{const el=document.getElementById('nemoUpdateVersion');if(el)el.textContent='Wersja: v'+(v.version||'—');}).catch(()=>{});document.getElementById('nemoUpdateCheckBtn')?.addEventListener('click',()=>checkNemoUpdate(true));document.getElementById('nemoUpdateBannerOpen')?.addEventListener('click',()=>openUpdateModal());document.getElementById('nemoUpdateBannerClose')?.addEventListener('click',()=>{document.getElementById('nemoUpdateBanner').hidden=true;});document.getElementById('nemoUpdateModalClose')?.addEventListener('click',closeUpdateModal);document.getElementById('nemoUpdateModal')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeUpdateModal();});if(settings?.auto_update_check!==false)checkNemoUpdate(false);else{const e=document.getElementById('nemoUpdateSettingsStatus');if(e)e.textContent='Automatyczne sprawdzanie wyłączone';}}
 
@@ -1658,7 +1650,7 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261130-updater1"></script>
+<script src="/static/nemo_addons.js?v=20261130-updater-fix01"></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -1681,7 +1673,7 @@ init();
         <option value="pollinations">Pollinations</option><option value="openrouter">OpenRouter</option><option value="google">Google AI Studio / Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic (OpenAI-compatible preview)</option><option value="groq">Groq</option><option value="mistral">Mistral AI</option><option value="deepseek">DeepSeek</option><option value="nvidia">NVIDIA NIM</option><option value="cerebras">Cerebras</option><option value="xai">xAI (Grok)</option><option value="together">Together AI</option><option value="ollama">Ollama (lokalny)</option><option value="lmstudio">LM Studio (lokalny)</option><option value="openai_compatible">Własny (Custom OpenAI-compatible)</option></select></label>
       <div class="hint" id="providerHelp" style="margin:0 0 8px"></div>
       <label>Adres API (base URL): <input id="baseUrl" type="text" /></label>
-      <label>Klucz API: <input id="apiKey" type="password" /> <button id="apiKeyToggle" type="button">👁</button></label>
+      <label>Klucz API: <input id="apiKey" type="password" /> <button id="apiKeyToggle" type="button">👁</button> <button id="apiKeyClear" type="button" class="small danger">Usuń zapisany klucz</button></label>
       <label>Nazwa modelu: <input id="modelName" type="text" list="modelList" /></label>
       <button id="refreshModelsBtn" type="button" class="small">Odśwież modele</button>
       <datalist id="modelList"></datalist>
@@ -1709,9 +1701,8 @@ init();
         <h4 style="margin:12px 0 6px 0">Statystyki niezawodności providerów</h4>
         <div id="providerStatsContainer" class="hint">Ładowanie...</div>
       </section>
-      <div class="row" style="margin-top:8px">
-        <div style="flex:1"><label for="thinkingLevelModal">Poziom myślenia</label><select id="thinkingLevelModal"><option value="auto">Auto (domyślny dla modelu)</option><option value="off">Wyłączone</option><option value="low">Niskie</option><option value="medium">Średnie</option><option value="high">Wysokie</option><option value="max">Maksymalne</option></select></div>
-        <div class="hint" id="h_thinking">Poziom myślenia można zmieniać również z paska głównego.</div>
+      <div class="row reasoning-setting" style="margin-top:8px">
+        <div style="flex:1"><label for="thinkingLevel">Tryb myślenia (Reasoning)</label><select id="thinkingLevel"><option value="auto">Auto (domyślny dla modelu)</option><option value="off">Wyłączone</option><option value="low">Niskie</option><option value="medium">Średnie</option><option value="high">Wysokie</option><option value="max">Maksymalne</option></select><div class="hint" id="h_thinking">Ustawia poziom dodatkowego rozumowania modelu, jeśli wybrany model/provider go obsługuje.</div></div>
       </div>
     </div>
     <div id="tab-instr" class="modal-tab-panel">
@@ -1761,7 +1752,8 @@ init();
         <button type="button" class="memory-filter-btn" data-filter="knowledge">🧠 Wiedza</button>
       </div>
       <div class="memory-form" style="display:flex;flex-direction:column;gap:6px">
-        <textarea id="memoryText" rows="3" placeholder="Dodaj nową zapamiętaną informację..."></textarea>
+        <textarea id="memoryText" rows="3" maxlength="100000" placeholder="Dodaj nową zapamiętaną informację..."></textarea>
+        <div class="memory-counter-row"><span id="memoryCharCount" class="hint">0 / 100 000</span><span id="memoryLongHint" class="hint" role="status"></span></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <input id="memoryTags" placeholder="Tagi (oddzielone przecinkami)" style="flex:1;min-width:150px"/>
           <select id="memoryCategory" style="min-width:140px">
@@ -1789,6 +1781,8 @@ init();
         <h3>Wersja i aktualizacje</h3>
         <div class="hint" id="nemoUpdateVersion">Wersja: —</div>
         <div class="hint" id="nemoUpdateSettingsStatus">Ostatnie sprawdzenie: —</div>
+        <div id="nemoUpdateInlineActions" class="nemo-update-inline-actions" aria-live="polite"></div>
+        <p id="nemoUpdateInlineProgress" class="nemo-update-inline-progress" role="status" aria-live="polite"></p>
         <button id="nemoUpdateCheckBtn" type="button" class="small">Sprawdź aktualizacje</button>
         <label class="inline-check"><input id="nemoAutoUpdateCheck" type="checkbox" checked /> Automatycznie sprawdzaj aktualizacje z GitHuba</label>
         <p class="hint">Sprawdzanie jest dyskretne, nie blokuje startu i niczego nie instaluje automatycznie.</p>

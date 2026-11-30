@@ -65,7 +65,7 @@ def _safe_changelog(body: str) -> str:
 def _status_base(status: str, checked: str = "") -> dict:
     return {"status": status, "current_version": APP_VERSION, "latest_version": APP_VERSION,
             "update_available": False, "release_name": "", "changelog": "", "release_url": "",
-            "zip_url": "", "published_at": "", "checked_at": checked or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            "zip_url": "", "download_url": "", "published_at": "", "checked_at": checked or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
 def check_update(force: bool = False) -> dict:
@@ -87,16 +87,22 @@ def check_update(force: bool = False) -> dict:
         tag = str(release.get("tag_name") or "").strip()
         latest = tag.lstrip("vV")
         if not _semver(latest): raise ValueError("Nieprawidłowy tag wersji release")
-        zip_url = str(release.get("zipball_url") or "")
+        # Prefer an attached ZIP asset, but a normal GitHub Release works without assets.
+        zip_url = str(release.get("zipball_url") or "").strip()
         assets = release.get("assets") or []
         for asset in assets:
             name = str(asset.get("name") or "").lower()
-            if name.endswith(".zip") and asset.get("browser_download_url"):
-                zip_url = str(asset["browser_download_url"]); break
+            candidate = str(asset.get("browser_download_url") or "").strip()
+            if name.endswith(".zip") and candidate:
+                zip_url = candidate; break
+        if not zip_url:
+            # Stable fallback for public repositories/releases with no source archive URL.
+            zip_url = f"https://github.com/{repo}/archive/refs/tags/{tag}.zip"
         result = _status_base("ok")
         result.update(latest_version=latest, update_available=_is_newer(latest, APP_VERSION),
                      release_name=str(release.get("name") or tag)[:300], changelog=_safe_changelog(release.get("body") or ""),
-                     release_url=str(release.get("html_url") or ""), zip_url=zip_url,
+                     release_url=str(release.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}"),
+                     zip_url=zip_url, download_url=zip_url,
                      published_at=str(release.get("published_at") or ""))
     except (TimeoutError, urllib.error.URLError, OSError) as e:
         result = _status_base("offline"); result["error"] = str(e)[:300]
@@ -131,6 +137,15 @@ def _release_root(names: list[str]) -> str:
 def _allowed(rel: str) -> bool:
     rel=rel.strip("/")
     return rel.startswith("app/") or rel in _ALLOWED_TOP
+
+
+def _restore_shell_exec_bits(path: Path) -> None:
+    if os.name == "nt": return
+    if path.is_file() and path.suffix.lower()==".sh":
+        os.chmod(path,0o755)
+    elif path.is_dir():
+        for child in path.rglob("*.sh"):
+            if child.is_file():os.chmod(child,0o755)
 
 
 def _sha(path: Path) -> str | None:
@@ -213,9 +228,12 @@ def apply_update(release: dict | None = None, root: Path = ROOT) -> dict:
             old_app=root/"app"
             if old_app.exists(): shutil.rmtree(old_app)
             shutil.copytree(stage/"app",old_app)
+            _restore_shell_exec_bits(old_app)
             for name in _ALLOWED_TOP:
                 src=stage/name
-                if src.is_file(): shutil.copy2(src,root/name)
+                if src.is_file():
+                    target=root/name; shutil.copy2(src,target)
+                    if os.name != "nt" and target.suffix.lower()==".sh": os.chmod(target,0o755)
             # Confirm VERSION and updater itself remain importable after copy.
             if (root/"VERSION").read_text(encoding="utf-8").strip()!=info["version"]: raise RuntimeError("Kontrola VERSION po kopiowaniu nie powiodła się")
             dependencies_changed=old_req!=new_req and new_req is not None
@@ -228,11 +246,15 @@ def apply_update(release: dict | None = None, root: Path = ROOT) -> dict:
         except Exception:
             # Roll back app + update-whitelisted files, not any user directories.
             if (root/"app").exists(): shutil.rmtree(root/"app",ignore_errors=True)
-            if (backup/"app").exists(): shutil.copytree(backup/"app",root/"app",symlinks=True)
+            if (backup/"app").exists():
+                shutil.copytree(backup/"app",root/"app",symlinks=True)
+                _restore_shell_exec_bits(root/"app")
             for name in _ALLOWED_TOP:
                 saved=backup/name
                 target=root/name
-                if saved.exists(): shutil.copy2(saved,target)
+                if saved.exists():
+                    shutil.copy2(saved,target)
+                    if os.name != "nt" and target.suffix.lower()==".sh": os.chmod(target,0o755)
                 elif target.exists():
                     try: target.unlink()
                     except Exception: pass
