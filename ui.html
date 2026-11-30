@@ -1,0 +1,1826 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#101318" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/static/nemo-icon-180.png" />
+  <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
+  <title>Anonymous Agent - Nemo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%23245fc5%27/%3E%3Ctext x=%2716%27 y=%2722%27 font-size=%2720%27 text-anchor=%27middle%27 fill=%27white%27 font-family=%27Arial%27%3EN%3C/text%3E%3C/svg%3E>
+  <style>
+    :root { --bg:#171717; --panel:#212121; --panel2:#2a2a2a; --text:#eee; --muted:#aaa; --border:#3a3a3a; --accent:#6ea8fe; --accent-text:#111111; --danger:#ff6b6b; --ok:#57c27a; --warn:#d29922; --shadow:0 1px 2px rgba(0,0,0,.3); --on-ok:#fff; --on-danger:#fff; }
+    [data-theme="dark"] { --bg:#171717; --panel:#212121; --panel2:#2a2a2a; --text:#eee; --muted:#aaa; --border:#3a3a3a; --accent:#6ea8fe; --accent-text:#111111; --danger:#ff6b6b; --ok:#57c27a; --warn:#d29922; --shadow:none; }
+    [data-theme="light"] { --bg:#f4f4f1; --panel:#ffffff; --panel2:#f7f7f5; --text:#1f1f1f; --muted:#666; --border:#ddd; --accent:#2f6fed; --accent-text:#111111; --danger:#d94b4b; --ok:#2a9d5b; --warn:#3fb950; --shadow:none; }
+    *{box-sizing:border-box}body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--text)}
+    .app{display:flex;height:100vh}
+    .sidebar{width:280px;min-width:240px;max-width:320px;border-right:1px solid var(--border);background:var(--panel);overflow:auto;padding:12px;transition:width .3s}
+    .sidebar-collapsed{width:56px!important;min-width:56px!important;max-width:56px!important}
+    .sidebar-collapsed .brand h1{font-size:14px}
+    .sidebar-collapsed .sub{display:none}
+    .sidebar-collapsed .session-item .session-title{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:40px}
+    .sidebar-collapsed .session-actions{display:none}
+    .sidebar-collapsed .search-row{display:none}
+    .main{flex:1;display:flex;flex-direction:column;min-width:0}
+    .topbar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border);font-size:12px}
+    .topbar .brand{display:flex;align-items:center;gap:6px}
+    .topbar .status{display:flex;align-items:center;gap:12px;flex:1}
+    .topbar .pill{padding:2px 6px;border:1px solid var(--border);border-radius:999px;background:var(--panel2);font-size:11px}
+    .topbar .pill.ok{color:var(--ok);border-color:var(--ok)}
+    .topbar .pill.off{color:var(--muted);border-color:var(--muted)}
+    .topbar .browser-status{display:flex;align-items:center;gap:4px;font-size:11px}
+    .topbar .browser-status.kok{color:var(--ok)}
+    .topbar .browser-status.koff{color:var(--muted)}
+    .topbar .browser-connect-btn{font-size:11px;padding:4px 8px}
+    .toast{position:fixed;bottom:20px;right:20px;padding:8px 12px;border-radius:8px;background:var(--panel);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow);font-size:12px;z-index:1300;opacity:1;transition:opacity .3s}
+    .toast-err{color:var(--danger);border-color:var(--danger)}
+    .toast-info{color:var(--accent);border-color:var(--accent)}
+    ::-webkit-scrollbar{width:8px;height:8px}
+    ::-webkit-scrollbar-thumb{background:var(--muted);border-radius:4px}
+    ::-webkit-scrollbar-track{background:var(--bg)}
+    .nemo-plan{position:sticky;top:0;z-index:5;margin:0 12px 8px;padding:6px 10px;background:var(--panel);border:1px solid var(--border);border-radius:8px;font-size:12px}
+    .nemo-plan-head{display:flex;align-items:center;gap:8px}
+    .nemo-plan-title{font-weight:600}
+    .nemo-plan-count{color:var(--muted)}
+    .nemo-plan-body{margin-top:6px;max-height:180px;overflow:auto}
+    .nemo-plan-step{display:flex;gap:6px;padding:2px 0;align-items:center}
+    .nemo-plan-done .nemo-plan-text{color:var(--ok)}
+    .nemo-plan-in_progress{color:var(--accent);font-weight:600}
+    .nemo-plan-failed{color:var(--danger)}
+    .nemo-plan-skipped{opacity:.4;text-decoration:line-through}
+    .nemo-ctx-bar{display:flex;flex-direction:column;gap:4px;margin-bottom:8px;padding:6px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:8px;font-size:11px}
+    .nemo-ctx-track{height:6px;background:var(--bg);border-radius:3px;overflow:hidden}
+    .nemo-ctx-prog{height:100%;width:0%;background:var(--ok);transition:width .3s,background .3s}
+    .nemo-ctx-prog.nemo-ctx-yellow{background:var(--warn)}
+    .nemo-ctx-prog.nemo-ctx-red{background:var(--danger)}
+    .nemo-ctx-row{display:flex;align-items:center;gap:8px}
+    .nemo-ctx-hint{color:var(--warn)}
+    .nemo-presets-bar{display:flex;align-items:center;margin-left:10px;border-left:1px solid var(--border);padding-left:8px}
+    .nemo-presets-bar select{font-size:11px;max-width:150px}
+    .nemo-approval{margin:8px 12px;padding:10px 12px;background:var(--panel2);border:1px solid var(--danger);border-radius:8px;font-size:13px}
+    .nemo-approval-kind{font-weight:700;color:var(--danger);margin-bottom:4px;text-transform:uppercase;font-size:11px}
+    .nemo-approval-detail{font-family:Consolas,monospace;font-size:11px;opacity:.85;white-space:pre-wrap;max-height:80px;overflow:auto;background:var(--bg);padding:6px;border-radius:4px;margin:6px 0}
+    .nemo-approval-actions{display:flex;gap:8px;margin-top:6px}
+    .nemo-approval-allow{background:var(--ok);color:var(--on-ok);border:none;border-radius:6px;padding:6px 14px;cursor:pointer}
+    .nemo-approval-deny{background:var(--danger);color:var(--on-danger);border:none;border-radius:6px;padding:6px 14px;cursor:pointer}
+    .nemo-skills-menu{position:fixed;z-index:1200;background:var(--panel);border:1px solid var(--border);border-radius:8px;max-height:180px;overflow:auto;min-width:220px;box-shadow:var(--shadow)}
+    .nemo-skill-item{padding:6px 10px;cursor:pointer;font-size:12px}
+    .nemo-skill-item:hover,.nemo-skill-item.selected{background:var(--accent);color:var(--accent-text)}
+    .nemo-skill-badge{display:inline-block;margin-left:6px;font-size:11px;background:var(--accent);color:var(--accent-text);border-radius:4x;padding:0 6px;vertical-align:middle}
+    .nemo-skill-list-item{display:flex;gap:6px;align-items:center;padding:3px 0;font-size:12px}
+    .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:2000;display:none;align-items:center;justify-content:center}
+.modal-overlay.open{display:flex}
+    .modal{background:var(--panel);border:1px solid var(--border);border-radius:12px;width:90%;max-width:640px;max-height:90vh;overflow:auto;animation:fadeIn .2s}
+    .modal-header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--border);font-size:14px;font-weight:600}
+    .modal-header h2{margin:0}
+    .modal-close{width:24px;height:24px;padding:0;background:none;border:none;font-size:20px;color:var(--muted);cursor:pointer}
+    .modal-close:hover{color:var(--danger)}
+    .modal-tabs{display:flex;border-bottom:1px solid var(--border)}
+    .modal-tab{flex:1;padding:8px 4px;cursor:pointer;font-size:12px;color:var(--muted);border-radius:8px 8px 0 0;border:1px solid var(--border);border-bottom:none;background:transparent}
+    .modal-tab.active{color:var(--text);background:var(--panel);border-color:var(--border);border-bottom:1px solid var(--panel)}
+    .modal-tab-panel{padding:12px 16px;display:none}
+    .modal-tab-panel.active{display:block}
+    @keyframes fadeIn{from{opacity:0}to{opacity:1}}
+    #welcomeScreen{display:none;flex:1;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:var(--panel);padding:40px 20px;border-radius:12px;margin:12px}
+    #welcomeScreen.visible{display:flex}
+    .welcome-tile{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:16px 12px;width:100%;max-width:280px;text-align:center;cursor:pointer;transition:background .2s}
+    .welcome-tile:hover{background:var(--accent);color:var(--on-ok)}
+    .welcome-tile .icon{font-size:24px;margin-bottom:8px}
+    .welcome-tile .label{font-size:12px;color:var(--muted)}
+    .brand{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+    .brand img{width:36px;height:36px;border-radius:8px}
+    .brand h1{font-size:18px;margin:0;line-height:1.1;color:var(--text)}
+    .brand .sub{font-size:11px;color:var(--muted)}
+    .session-item{padding:8px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;cursor:pointer;background:var(--panel2);position:relative}
+    .session-item.active{outline:2px solid var(--accent)}
+    .session-item .session-actions{opacity:0;transition:opacity .2s;position:absolute;right:8px;top:8px}
+    .session-item:hover .session-actions{opacity:1}
+    .session-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .session-meta{font-size:11px;color:var(--muted);margin-top:2px}
+    .session-actions .icon-btn{width:20px;height:20px;padding:0;font-size:12px;line-height:1;background:none;border:none;color:var(--text);cursor:pointer}
+    .session-actions .icon-btn.danger{color:var(--danger)}
+    #newSessionBtn{width:100%;margin-top:4px}
+    .search-row{display:flex;gap:6px;margin-bottom:12px}
+    .search-row input{flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
+    .search-row button{max-width:28px}
+    #browserConnectBtn{font-size:11px;padding:4px 8px}
+    .composer{padding:12px;background:var(--panel);border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px}
+    .composer .queue-bar{display:flex;flex-direction:column;gap:4px;margin-bottom:6px;display:none}
+    .composer .queue-item{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px}
+    .composer .queue-item .q-label{color:var(--accent);font-weight:600;white-space:nowrap}
+    .composer .queue-item .q-text{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.85}
+    .composer .queue-item .q-x{cursor:pointer;border:none;background:transparent;color:var(--danger);font-size:14px;line-height:1;padding:0 4px}
+    .composer-inner{display:flex;gap:10px;align-items:stretch}
+    #input{flex:1;min-height:72px;max-height:220px;background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px;color:var(--text);font:inherit}
+    #input::placeholder{color:var(--muted)}
+    .send-row{display:flex;gap:8px;align-items:stretch}
+    button{padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);color:var(--text);cursor:pointer;font:inherit}
+    button:hover{filter:brightness(0.98)}
+    button:disabled{opacity:.6;cursor:default}
+    button.primary{background:var(--accent);color:var(--on-ok);border-color:var(--accent)}
+    button.danger{background:var(--danger);color:var(--on-danger);border-color:var(--danger)}
+    button.small{padding:4px 8px;font-size:12px}
+    button.icon-btn{width:24px;height:24px;padding:0;font-size:14px;line-height:1;background:none;border:none;color:var(--text);cursor:pointer}
+    button.icon-btn:hover{background:var(--panel2);border-radius:4px}
+    .send-btn-wrapper{display:flex;align-items:center;gap:8px}
+    #nemo-plan .nemo-plan-step.nemo-plan-pending{opacity:.5}
+    .modal-overlay .modal{max-width:90vw}
+    .provider-stats-table{width:100%;border-collapse:collapse;font-size:11px}
+    .provider-stats-table th,.provider-stats-table td{padding:4px 6px;text-align:left;border-bottom:1px solid var(--border)}
+    .provider-stats-table th{color:var(--muted);font-weight:600}
+    .provider-stats-table tr:hover{background:var(--panel2)}
+    .fallback-section h4{margin:12px 0 6px 0;font-size:12px;color:var(--muted)}
+    .fallback-card{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px}
+    .fallback-card h4{margin:0 0 8px 0;font-size:12px}
+    .fallback-card label{display:flex;flex-direction:column;gap:4px;font-size:11px;margin-bottom:8px}
+    .fallback-card select,.fallback-card input{padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font:inherit}
+  
+    .nemo-update-banner{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;margin:0 0 6px;border:1px solid var(--border);border-radius:9px;background:var(--panel2);font-size:12px}
+    .nemo-update-banner[hidden]{display:none!important}.nemo-update-banner button{padding:4px 8px;font-size:11px}.nemo-update-banner #nemoUpdateBannerClose{margin-left:auto}
+    #settingsBtn.nemo-update-dot{position:relative}#settingsBtn.nemo-update-dot:after{content:"";position:absolute;right:8px;top:7px;width:7px;height:7px;border-radius:50%;background:#e0a322;border:1px solid var(--panel)}
+    .nemo-update-overlay{position:fixed;inset:0;z-index:3000;background:rgba(15,18,22,.62);display:none;align-items:center;justify-content:center;padding:12px}
+    .nemo-update-overlay.open{display:flex}.nemo-update-modal{width:min(540px,100%);max-height:90vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 38px rgba(0,0,0,.28)}
+    .nemo-update-modal header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.nemo-update-modal h2{font-size:16px;margin:0}.nemo-update-modal header button{font-size:22px;background:transparent;border:0;color:var(--muted)}.nemo-update-body{padding:14px 16px}.nemo-update-changelog{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;padding:10px;background:var(--panel2);border-radius:8px;font-size:12px}.nemo-update-body button{margin-top:8px}.nemo-update-body #nemoUpdateProgress{font-size:12px;min-height:1.4em}.nemo-update-body a{display:inline-block;margin:8px 0;color:var(--accent)}
+</style>
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261130-updater1">
+</head>
+<body>
+<div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1 id="t_title">Anonymous Agent</h1>
+      <div class="sub" id="t_sub">Agent: Nemo • lokalnie na Twoim komputerze</div>
+      <button id="sidebarToggle" class="icon-btn" title="Schowaj panel" aria-expanded="true">☰</button>
+    </div>
+    <button id="newSessionBtn" class="primary">+ Nowa sesja</button>
+    <div class="search-row">
+      <input id="historySearch" placeholder="Szukaj w sesjach..." />
+      <button id="historySearchClear" type="button" class="small" title="Wyczyść wyszukiwanie" aria-label="Wyczyść wyszukiwanie">×</button>
+    </div>
+    <div id="sessionsList"></div>
+    <div class="sidebar-footer">
+      <button id="settingsBtn">⚙ Ustawienia</button>
+      <button id="shutdownBtn">⏻ Zamknij aplikację</button>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="topbar">
+      <button id="sidebarToggleTop" class="icon-btn" title="Pokaż panel" aria-expanded="false">☰</button>
+      <button id="mobileOptionsBtn" type="button" class="mobile-options-btn">⚙ Opcje</button>
+      <select id="accessMode">
+        <option value="workspace">Tylko folder roboczy</option>
+        <option value="local">Pełny dostęp do komputera</option>
+        <option value="full">Pełny dostęp (bez ograniczeń)</option>
+      </select>
+      <select id="thinkingLevel">
+        <option value="auto">Auto (domyślny dla modelu)</option>
+        <option value="off">Wyłączone</option>
+        <option value="low">Niskie</option>
+        <option value="medium">Średnie</option>
+        <option value="high">Wysokie</option>
+        <option value="max">Maksymalne</option>
+      </select>
+      <label class="inline-check" title="Tryb dokładny: plan + weryfikacja (kosztuje 1 dodatkowe wywołanie LLM)" style="font-size:11px">
+        <input type="checkbox" id="exactMode" /> 🔍 Tryb dokładny
+      </label>
+      <div class="status">
+        <span id="statusText">Gotowy</span>
+        <span id="sessionInfo" class="pill"></span>
+        <span class="connection-status-cluster"><span id="serverStatus" class="pill">Serwer: —</span><span id="browserStatus" class="pill">Przeglądarka: —</span></span>
+        <span id="taskTimer" class="pill task-timer" style="display:none">⏱ 00:00</span>
+        <button id="takeoverInlineBtn" type="button" class="small" style="display:none">🖐</button>
+        <button id="browserConnectBtn" class="small">Połącz</button>
+        <button id="browserNewTabBtn" type="button" class="small">Nowa karta</button>
+        <button id="browserPreviewBtn" type="button" class="small" aria-label="Podgląd przeglądarki" aria-expanded="false" title="Podgląd przeglądarki">▣ <span class="preview-btn-label">Podgląd</span></button>
+      </div>
+    </div>
+    <div id="activityStrip" class="activity-strip" style="display:none;" role="status" aria-live="polite">
+      <span id="agentActivity" class="activity-strip-text"></span><span id="takeoverActivityBanner" class="takeover-activity-banner" style="display:none">Kontrola przejęta — wykonaj ręczne czynności w przeglądarce <button id="resumeActivityBtn" type="button" class="small">🤖 Oddaj kontrolę Nemo</button></span>
+    </div>
+
+    <div id="browserPreviewPanel" class="browser-preview-panel" style="display:none" aria-hidden="true">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+        <strong id="browserPreviewTitle" style="font-size:13px;">Podgląd przeglądarki</strong>
+        <span id="browserPreviewMeta" class="hint" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px;"></span>
+        <span style="flex:1"></span>
+        <button id="browserPreviewPinBtn" type="button" class="small" aria-pressed="false">📌 Przypnij</button>
+        <button id="takeoverBtn" type="button" class="small" style="display:none">🖐 Przejmij kontrolę</button>
+        <button id="browserPreviewRefreshBtn" type="button" class="small">Odśwież</button>
+        <button id="browserPreviewHideBtn" type="button" class="small">Ukryj</button>
+      </div>
+      <div class="browser-preview-frame">
+        <img id="browserPreviewImg" alt="Podgląd przeglądarki" style="width:100%;display:block;min-height:40px;" />
+      </div>
+      <div class="hint" id="browserPreviewErr" style="margin-top:6px;"></div>
+      <div id="takeoverNotice" class="takeover-notice" style="display:none">Kontrola przejęta — wykonaj ręczne czynności w przeglądarce <button id="resumeControlBtn" type="button" class="small">🤖 Oddaj kontrolę</button></div>
+      <details id="liveActivityDetails" class="live-activity-details"><summary>📋 Ostatnie czynności Nemo</summary><ol id="liveActivityHistory"></ol></details>
+    </div>
+    <div id="chat" class="chat">
+      <div id="welcomeScreen" class="welcome-screen">
+        <div class="welcome-heading"><div class="welcome-mark">N</div><h2 id="welcomeTitle">Cześć, jestem Nemo 👋</h2><p id="welcomeSub">Twój lokalny agent AI. W czym mogę pomóc?</p></div>
+        <div class="welcome-grid">
+          <button class="welcome-tile" data-tile-msg="research"><span class="icon">🔍</span><span class="label" id="tile1">Zrób research na jakiś temat</span></button>
+          <button class="welcome-tile" data-tile-msg="website"><span class="icon">🌐</span><span class="label" id="tile2">Otwórz stronę i podsumuj jej treść</span></button>
+          <button class="welcome-tile" data-tile-msg="script"><span class="icon">💻</span><span class="label" id="tile3">Napisz i uruchom skrypt</span></button>
+          <button class="welcome-tile" data-tile-msg="plan"><span class="icon">📋</span><span class="label" id="tile4">Zaplanuj zadanie krok po kroku</span></button>
+        </div>
+      </div>
+    </div>
+    <div class="composer">
+      <div id="resumeBar" class="resume-bar" style="display:none"><span id="resumeText">Zadanie przerwane</span><button id="resumeBtn" type="button">▶ Kontynuuj</button><button id="resumeHideBtn" type="button" aria-label="Ukryj">×</button></div>
+      <div id="backgroundProcessBar" class="background-process-bar" style="display:none"><button id="backgroundProcessToggle" type="button" class="small">Procesy w tle: 0</button><div id="backgroundProcessList" style="display:none"></div></div>
+      <div id="queueBar" class="queue-bar" style="display:none"></div>
+      <div class="plan-first-row"><label class="plan-first-toggle" for="planFirstToggle"><input id="planFirstToggle" type="checkbox" /><span>📋 Najpierw plan</span></label><span id="planFirstHint">Najpierw pokaż plan do zatwierdzenia</span></div>
+      <div class="composer-inner">
+        <textarea id="input" placeholder="Napisz wiadomość do Nemo..."></textarea>
+        <div style="width:140px;display:flex;flex-direction:column;gap:8px">
+          <button id="sendBtn" class="primary">Wyślij</button>
+          <button id="stopBtn" type="button" disabled>Stop</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>let settings = null;
+let sessionId = null;
+let planFirstEnabled = false;
+let accessMode = 'workspace';
+let busy = false;
+let sendLock = false;
+let currentChatAbort = null;
+let currentChatReader = null;
+let hbTimer = null;
+let hbFail = 0;
+let pendingMsgs = [];
+let currentToolFold = null;
+let currentToolCount = 0;
+let currentThinkFold = null;
+let chatPinnedUp = false;
+function chatIsNearBottom(el){
+  el = el || document.getElementById('chat');
+  if(!el) return true;
+  return (el.scrollHeight - el.scrollTop - el.clientHeight) < 80;
+}
+let scrollFramePending=false;
+function maybeScrollChat(force){
+  const el=document.getElementById('chat'); if(!el)return;
+  if(!el.__pinInit){el.__pinInit=true;el.addEventListener('scroll',()=>{chatPinnedUp=!chatIsNearBottom(el)},{passive:true});}
+  if(force)chatPinnedUp=false;
+  if(chatPinnedUp||scrollFramePending)return;
+  scrollFramePending=true;
+  requestAnimationFrame(()=>{scrollFramePending=false;if(!chatPinnedUp&&el.isConnected)el.scrollTop=el.scrollHeight;});
+}
+
+const i18n = {
+  pl: {
+    title:'Anonymous Agent', sub:'Agent: Nemo • lokalnie na Twoim komputerze',
+    session:'Sesja', access:'Dostęp w tej sesji', accessHint:'Możesz zmienić w trakcie rozmowy.',
+    history:'Historia sesji', historyHint:'Kliknij sesję, aby ją otworzyć. Rozmowa jest zapisywana automatycznie.',
+    model:'Model AI (dostawca)', provider:'Szablon dostawcy', base:'Adres API (base URL)', key:'Klucz API', modelName:'Nazwa modelu', modelHint:'Możesz podpiąć dowolnego dostawcę zgodnego z OpenAI API.', llmTimeout:'Timeout LLM (s)', contextWindow:'Limit kontekstu (tokeny)', contextWindowHint:'0 = domyślny limit dla modelu. Ustaw większą/mniejszą wartość, jeśli chcesz.',
+    prompt:'Stała instrukcja dla Nemo', custom:'Treść instrukcji (system prompt)', reinject:'Powtarzaj instrukcję co ile Twoich wiadomości', promptHint:'Wczytywana na początku sesji i przypominana co podaną liczbę Twoich wiadomości.',
+    mcp:'Serwery MCP', mcpHint:'Podłącz zewnętrzne serwery MCP (narzędzia). Obsługa: stdio, SSE, HTTP.', mcpAdd:'Dodaj serwer MCP', mcpName:'Nazwa', mcpTransport:'Transport', mcpCommand:'Komenda (stdio)', mcpArgs:'Argumenty (stdio, jedna linia lub JSON)', mcpUrl:'URL (SSE/HTTP)', mcpEnv:'Zmienne env (JSON, opcjonalnie)', mcpHeaders:'Nagłówki (JSON, opcjonalnie)', mcpEnabled:'Włączony', mcpRemove:'Usuń', mcpTest:'Testuj', mcpTesting:'Testuję...', mcpOk:'OK', mcpTools:'narzędzia',
+    app:'Aplikacja', lang:'Język interfejsu', theme:'Wygląd', save:'Zapisz ustawienia', saved:'Zapisano.', saveErr:'Błąd zapisu ustawień.', delErr:'Błąd usuwania sesji.', sysPromptEnable:'Włącz system prompt',
+    newSession:'Nowa sesja', send:'Wyślij', stop:'Stop', ready:'Gotowy', thinking:'Myślę...', working:'Pracuję...', actThinking:'Myślę...', actTool:'Używam narzędzia: ', actDone:'Gotowe', actError:'Błąd', queue:'W kolejce', queueCancel:'Anuluj z kolejki', queueSendNow:'Wyślij teraz',
+    serverOk:'Serwer: Działa', serverDown:'Serwer: Brak połączenia', serverLabel:'Serwer', browser:'Przeglądarka', browserConnected:'Przeglądarka: Połączona', browserDisconnected:'Przeglądarka: Brak połączenia', browserNewTab:'Nowa karta robocza', browserNewTabOpening:'Otwieram kartę...', browserPreviewShow:'Pokaż podgląd', browserPreviewHide:'Ukryj podgląd', browserPreviewTitle:'Podgląd przeglądarki', browserPreviewRefresh:'Odśwież', browserPreviewNo:'Brak podglądu.',
+    accessWorkspace:'Tylko folder roboczy', accessLocal:'Pełny dostęp do komputera', accessFull:'Pełny dostęp (bez ograniczeń)',
+    rename:'Zmień nazwę', del:'Usuń', edit:'Edytuj', saveMsg:'Zapisz', cancel:'Anuluj', confirmDeleteSession:'Usunąć tę sesję?', confirmDeleteMsg:'Usunąć tę wiadomość?',
+    reset:'Wyczyść rozmowę', shutdown:'Zamknij aplikację', shutdownConfirm:'Zamknąć Nemo i serwer?', shuttingDown:'Zamykanie...', thinkingLevel:'Poziom myślenia', thinkingHint:'Dotyczy tej sesji. Nie każdy model obsługuje wszystkie poziomy.',
+    thOff:'Wyłączone', thLow:'Niskie', thMedium:'Średnie', thHigh:'Wysokie', thMax:'Maksymalne',
+    refreshModels:'Odśwież modele', modelsRefreshed:'Lista modeli załadowana.', modelsFailed:'Nie udało się pobrać listy modeli.', modelsLoading:'Ładuję modele...',
+    searchSessions:'Szukaj w sesjach...', clearSearch:'Wyczyść',
+    settings:'⚙ Ustawienia', noSessions:'Brak sesji.',
+    tabModel:'Model AI', tabInstr:'Instrukcja i presety', tabSkills:'Skille', tabMcp:'Serwery MCP', tabApp:'Aplikacja',
+    askRisky:'Pytaj o zgodę przed ryzykownymi akcjami', askRiskyHint:'Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.',
+    fallback:'Modele zapasowe (fallback)', fbProvider:'Dostawca', fbBase:'Base URL', fbModel:'Model', fbKey:'API key',
+    presetMgmt:'Zarządzanie presetami', presetSave:'Zapisz obecny jako nowy', presetOverwrite:'Nadpisz wybrany', presetDelete:'Usuń wybrany', presetName:'Nazwa presetu:', presetSelectFirst:'Najpierw wybierz preset z listy.', confirmDeletePreset:'Usunąć preset',
+    welcomeTitle:'Cześć, jestem Nemo 👋', welcomeSub:'Twój lokalny agent AI. W czym mogę pomóc?',
+    tile1:'🔍 Zrób research na jakiś temat', tile2:'🌐 Otwórz stronę i podsumuj jej treść', tile3:'💻 Napisz i uruchom skrypt', tile4:'📋 Zaplanuj zadanie krok po kroku',
+    connect:'Połącz'
+  },
+  en: {
+    title:'Anonymous Agent', sub:'Agent: Nemo • running locally on your computer',
+    session:'Session', access:'Access in this session', accessHint:'You can change it during the conversation.',
+    history:'Session history', historyHint:'Click a session to open it. Conversation is saved automatically.',
+    model:'AI model (provider)', provider:'Provider template', base:'API base URL', key:'API key', modelName:'Model name', modelHint:'You can connect any OpenAI-compatible provider.', llmTimeout:'LLM Timeout (s)', contextWindow:'Context limit (tokens)', contextWindowHint:'0 = default model limit. Set a higher/lower value if you want.',
+    prompt:'Standing instruction for Nemo', custom:'Instruction content (system prompt)', reinject:'Reinject instruction every N of your messages', promptHint:'Loaded at session start and reminded every N messages.',
+    mcp:'MCP servers', mcpHint:'Connect external MCP servers (tools). Supports: stdio, SSE, HTTP.', mcpAdd:'Add MCP server', mcpName:'Name', mcpTransport:'Transport', mcpCommand:'Command (stdio)', mcpArgs:'Args (stdio, line or JSON)', mcpUrl:'URL (SSE/HTTP)', mcpEnv:'Env vars (JSON, optional)', mcpHeaders:'Headers (JSON, optional)', mcpEnabled:'Enabled', mcpRemove:'Remove', mcpTest:'Test', mcpTesting:'Testing...', mcpOk:'OK', mcpTools:'tools',
+    app:'App', lang:'Interface language', theme:'Appearance', save:'Save settings', saved:'Saved.', saveErr:'Settings save error.', delErr:'Session delete error.', sysPromptEnable:'Enable system prompt',
+    newSession:'New session', send:'Send', stop:'Stop', ready:'Ready', thinking:'Thinking...', working:'Working...', actThinking:'Thinking...', actTool:'Using tool: ', actDone:'Done', actError:'Error', queue:'Queued', queueCancel:'Cancel queued message', queueSendNow:'Send now',
+    serverOk:'Server: Running', serverDown:'Server: Disconnected', browser:'Browser', browserConnected:'Browser: Connected', browserDisconnected:'Browser: Disconnected', browserNewTab:'New work tab', browserNewTabOpening:'Opening tab...', browserPreviewShow:'Show preview', browserPreviewHide:'Hide preview', browserPreviewTitle:'Browser preview', browserPreviewRefresh:'Refresh', browserPreviewNo:'No preview.',
+    accessWorkspace:'Workspace only', accessLocal:'Full computer access', accessFull:'Full access (no restrictions)',
+    rename:'Rename', del:'Delete', edit:'Edit', saveMsg:'Save', cancel:'Cancel', confirmDeleteSession:'Delete this session?', confirmDeleteMsg:'Delete this message?',
+    reset:'Clear conversation', shutdown:'Close app', shutdownConfirm:'Close Nemo and the server?', shuttingDown:'Closing...', thinkingLevel:'Thinking level', thinkingHint:'Applies to this session. Not every model supports all levels.',
+    thOff:'Off', thLow:'Low', thMedium:'Medium', thHigh:'High', thMax:'Max',
+    refreshModels:'Refresh models', modelsRefreshed:'Model list loaded.', modelsFailed:'Could not load model list.', modelsLoading:'Loading models...',
+    searchSessions:'Search sessions...', clearSearch:'Clear',
+    settings:'⚙ Settings', noSessions:'No sessions.',
+    tabModel:'AI model', tabInstr:'Instruction & presets', tabSkills:'Skills', tabMcp:'MCP servers', tabApp:'App',
+    askRisky:'Ask before risky actions', askRiskyHint:'Off by default. In "Full access (no restrictions)" mode this never blocks the agent.',
+    fallback:'Fallback models', fbProvider:'Provider', fbBase:'Base URL', fbModel:'Model', fbKey:'API key',
+    presetMgmt:'Manage presets', presetSave:'Save current as new', presetOverwrite:'Overwrite selected', presetDelete:'Delete selected', presetName:'Preset name:', presetSelectFirst:'Select a preset first.', confirmDeletePreset:'Delete preset',
+    welcomeTitle:"Hi, I'm Nemo 👋", welcomeSub:'Your local AI agent. How can I help?',
+    tile1:'🔍 Research a topic', tile2:'🌐 Open a website and summarize it', tile3:'💻 Write and run a script', tile4:'📋 Plan a task step by step',
+    connect:'Connect'
+  }
+};
+function t(key){ const lang=(settings&&settings.ui_language)||'pl'; return (i18n[lang]&&i18n[lang][key]) || i18n.pl[key] || key; }
+function esc(s){ return String(s??'').replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
+
+function fmtDate(ts){
+  if(!ts) return '';
+  const d=new Date(typeof ts==='number' ? ts*1000 : ts);
+  if(isNaN(d.getTime())) return String(ts);
+  const now=new Date();
+  const startOfDay=(x)=>new Date(x.getFullYear(),x.getMonth(),x.getDate()).getTime();
+  const diffDays=Math.round((startOfDay(now)-startOfDay(d))/86400000);
+  const hm=d.toLocaleTimeString('pl-PL',{hour:'2-digit',minute:'2-digit'});
+  if(diffDays<=0) return 'Dziś, '+hm;
+  if(diffDays===1) return 'Wczoraj, '+hm;
+  if(diffDays<7) return diffDays+' dni temu, '+hm;
+  if(d.getFullYear()===now.getFullYear()) return d.toLocaleDateString('pl-PL',{day:'numeric',month:'short'})+', '+hm;
+  return d.toLocaleDateString('pl-PL',{day:'numeric',month:'short',year:'numeric'});
+}
+
+function applyLang(){
+  const set = (id,val)=>{ const el=document.getElementById(id); if(el) el.textContent=val; };
+  set('t_title',t('title')); set('t_sub',t('sub'));
+  set('t_session',t('session')); set('l_access',t('access')); set('h_access',t('accessHint'));
+  set('t_history',t('history')); set('h_history',t('historyHint'));
+  set('t_model',t('model')); set('l_provider',t('provider')); set('l_base',t('base')); set('l_key',t('key')); set('l_modelName',t('modelName')); set('h_model',t('modelHint')); set('l_llmTimeout',t('llmTimeout')); set('l_contextWindow',t('contextWindow')); set('h_contextWindow',t('contextWindowHint'));
+  set('t_prompt',t('prompt')); set('l_custom',t('custom')); set('l_reinject',t('reinject')); set('h_prompt',t('promptHint')); set('l_sysPromptEnable',t('sysPromptEnable'));
+  set('t_mcp',t('mcp')); set('h_mcp',t('mcpHint')); set('mcpAddBtn',t('mcpAdd'));
+  set('t_app',t('app')); set('l_lang',t('lang')); set('l_theme',t('theme')); set('saveBtn',t('save'));
+  set('newSessionBtn',t('newSession')); set('sendBtn',t('send')); set('stopBtn',t('stop'));
+  set('browserNewTabBtn',t('browserNewTab'));
+  const bp=document.getElementById('browserPreviewPanel');
+  const previewBtn=document.getElementById('browserPreviewBtn'); if(previewBtn){const label='Podgląd';previewBtn.innerHTML='▣ <span class="preview-btn-label">'+label+'</span>';previewBtn.setAttribute('aria-label','Podgląd przeglądarki');previewBtn.setAttribute('aria-expanded',bp && bp.style.display!=='none'?'true':'false');}
+  set('browserPreviewTitle',t('browserPreviewTitle')); set('browserPreviewRefreshBtn',t('browserPreviewRefresh')); set('browserPreviewHideBtn',t('browserPreviewHide'));
+  set('resetBtn',t('reset')); set('shutdownBtn',t('shutdown'));
+  set('l_thinking',t('thinkingLevel')); set('h_thinking',t('thinkingHint'));
+  set('refreshModelsBtn',t('refreshModels'));
+  const hs=document.getElementById('historySearch'); if(hs) hs.placeholder=t('searchSessions');
+  set('historySearchClear','×');
+  set('settingsBtn',t('settings')); set('shutdownBtn',t('shutdown'));
+  set('tabBtnModel',t('tabModel')); set('tabBtnInstr',t('tabInstr')); set('tabBtnSkills',t('tabSkills')); set('tabBtnMcp',t('tabMcp')); set('tabBtnApp',t('tabApp'));
+  set('l_askRisky',t('askRisky')); set('h_askRisky',t('askRiskyHint')); set('l_fallback',t('fallback'));
+  set('l_presetMgmt',t('presetMgmt')); set('presetSaveBtn',t('presetSave')); set('presetOverwriteBtn',t('presetOverwrite')); set('presetDeleteBtn',t('presetDelete'));
+  set('welcomeTitle',t('welcomeTitle')); set('welcomeSub',t('welcomeSub'));
+  set('tile1',t('tile1')); set('tile2',t('tile2')); set('tile3',t('tile3')); set('tile4',t('tile4'));
+  set('browserConnectBtn',t('connect'));
+  const am=document.getElementById('accessMode');
+  if(am && am.options.length>=3){ am.options[0].text=t('accessWorkspace'); am.options[1].text=t('accessLocal'); am.options[2].text=t('accessFull'); }
+  const tl=document.getElementById('thinkingLevel');
+  if(tl && tl.options.length>=5){ tl.options[0].text=t('thOff'); tl.options[1].text=t('thLow'); tl.options[2].text=t('thMedium'); tl.options[3].text=t('thHigh'); tl.options[4].text=t('thMax'); }
+  if(!busy){ const st=document.getElementById('statusText'); if(st) st.textContent=t('ready'); }
+  renderMcpServers();
+}
+function applyTheme(){
+  const theme=(settings&&settings.ui_theme)||'light';
+  document.documentElement.setAttribute('data-theme', theme);
+  if(document.body) document.body.setAttribute('data-theme', theme);
+}
+
+function getMcpServers(){ if(!settings) settings={}; if(!Array.isArray(settings.mcp_servers)) settings.mcp_servers=[]; return settings.mcp_servers; }
+function renderMcpServers(){
+  const list=document.getElementById('mcpList'); if(!list) return;
+  const servers=getMcpServers();
+  if(!servers.length){ list.innerHTML=`<div class="hint">${esc(t('mcpHint'))}</div>`; return; }
+  list.innerHTML=servers.map((s,i)=>{
+    const tr=s.transport||'stdio';
+    const isStdio=tr==='stdio';
+    const argsVal=Array.isArray(s.args)?JSON.stringify(s.args): (s.args||'');
+    const envVal=s.env?JSON.stringify(s.env,null,0):'';
+    const headersVal=s.headers?JSON.stringify(s.headers,null,0):'';
+    return `<div class="mcp-item">
+      <div class="mcp-head"><strong>${esc(s.name||('MCP '+(i+1)))}</strong><label style="margin:0;font-size:12px;"><input type="checkbox" ${s.enabled!==false?'checked':''} onchange="mcpSet(${i},'enabled',this.checked)"> ${esc(t('mcpEnabled'))}</label></div>
+      <label for="mcp-${i}-name">${esc(t('mcpName'))}</label><input id="mcp-${i}-name" type="text" value="${esc(s.name||'')}" onchange="mcpSet(${i},'name',this.value)">
+      <label for="mcp-${i}-transport">${esc(t('mcpTransport'))}</label>
+      <select id="mcp-${i}-transport" onchange="mcpSet(${i},'transport',this.value)"><option value="stdio" ${tr==='stdio'?'selected':''}>stdio</option><option value="sse" ${tr==='sse'?'selected':''}>SSE</option><option value="streamable_http" ${(tr==='streamable_http'||tr==='http')?'selected':''}>HTTP (streamable)</option></select>
+      <div style="display:${isStdio?'block':'none'}">
+        <label for="mcp-${i}-command">${esc(t('mcpCommand'))}</label><input id="mcp-${i}-command" type="text" value="${esc(s.command||'')}" onchange="mcpSet(${i},'command',this.value)">
+        <label for="mcp-${i}-args">${esc(t('mcpArgs'))}</label><input id="mcp-${i}-args" type="text" value="${esc(argsVal)}" onchange="mcpSet(${i},'args',this.value)">
+        <label for="mcp-${i}-env">${esc(t('mcpEnv'))}</label><input id="mcp-${i}-env" type="text" value="${esc(envVal)}" onchange="mcpSet(${i},'env',this.value)">
+      </div>
+      <div style="display:${!isStdio?'block':'none'}">
+        <label for="mcp-${i}-url">${esc(t('mcpUrl'))}</label><input id="mcp-${i}-url" type="text" value="${esc(s.url||'')}" onchange="mcpSet(${i},'url',this.value)">
+        <label for="mcp-${i}-headers">${esc(t('mcpHeaders'))}</label><input id="mcp-${i}-headers" type="text" value="${esc(headersVal)}" onchange="mcpSet(${i},'headers',this.value)">
+      </div>
+      <div class="row" style="gap:6px;margin-top:6px;">
+        <button type="button" class="small" onclick="mcpTest(${i})">${esc(t('mcpTest'))}</button>
+        <button type="button" class="small danger" onclick="mcpRemove(${i})">${esc(t('mcpRemove'))}</button>
+        <span class="hint" id="mcpStatus_${i}" style="margin:0;"></span>
+      </div>
+    </div>`;
+  }).join('');
+}
+function mcpSet(i, key, value){
+  const servers=getMcpServers(); if(!servers[i]) return;
+  if(key==='args'){
+    const v=String(value||'').trim();
+    if(!v){ servers[i].args=[]; }
+    else { try { const p=JSON.parse(v); servers[i].args=Array.isArray(p)?p:v; } catch { servers[i].args=v; } }
+  } else if(key==='env' || key==='headers'){
+    const v=String(value||'').trim();
+    if(!v){ servers[i][key]={}; }
+    else { try { servers[i][key]=JSON.parse(v); } catch { servers[i][key]={}; } }
+  } else { servers[i][key]=value; }
+  if(key==='transport' || key==='name') renderMcpServers();
+}
+function mcpAdd(){ getMcpServers().push({name:'Nowy serwer MCP', transport:'stdio', command:'', args:[], env:{}, url:'', headers:{}, enabled:true, timeout:60}); renderMcpServers(); }
+function mcpRemove(i){ getMcpServers().splice(i,1); renderMcpServers(); }
+async function mcpTest(i){
+  const s=getMcpServers()[i]; if(!s) return;
+  const el=document.getElementById('mcpStatus_'+i); if(el) el.textContent=t('mcpTesting');
+  try{
+    const r=await fetch('/api/mcp/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server:s})});
+    const d=await r.json();
+    if(d.ok){ if(el) el.textContent=`${t('mcpOk')}: ${(d.tools||[]).length} ${t('mcpTools')}`; }
+    else { if(el) el.textContent='Błąd: '+(d.error||''); }
+  }catch(e){ if(el) el.textContent='Błąd: '+e; }
+}
+
+const PROVIDER_CATALOG={
+ pollinations:{name:'Pollinations',base_url:'https://gen.pollinations.ai/v1',model:'',help:'API key z pollinations.ai. Model wybierz po odświeżeniu listy modeli.'},
+ openrouter:{name:'OpenRouter',base_url:'https://openrouter.ai/api/v1',model:'',help:'Klucz z openrouter.ai/keys. Lista modeli obejmuje wielu dostawców; część modeli wymaga parametrów dodatkowych.'},
+ google:{name:'Google AI Studio / Gemini',base_url:'https://generativelanguage.googleapis.com/v1beta/openai',model:'',help:'Klucz z Google AI Studio. OpenAI-compatible; tool calling zależy od modelu i kompatybilności API.'},
+ openai:{name:'OpenAI',base_url:'https://api.openai.com/v1',model:'',help:'Klucz z platform.openai.com/api-keys.'},
+ anthropic:{name:'Anthropic (compatibility preview)',base_url:'https://api.anthropic.com/v1',model:'',help:'Nemo korzysta z OpenAI-compatible API. Endpoint Anthropic to warstwa zgodności/preview, nie pełne natywne API; tool calling i część funkcji mogą nie działać. Pełna obsługa wymaga adaptera natywnego.'},
+ groq:{name:'Groq',base_url:'https://api.groq.com/openai/v1',model:'',help:'Klucz z console.groq.com.'},
+ mistral:{name:'Mistral AI',base_url:'https://api.mistral.ai/v1',model:'',help:'Klucz z console.mistral.ai.'},
+ deepseek:{name:'DeepSeek',base_url:'https://api.deepseek.com/v1',model:'',help:'Klucz z platform.deepseek.com.'},
+ nvidia:{name:'NVIDIA NIM',base_url:'https://integrate.api.nvidia.com/v1',model:'',help:'Klucz z NVIDIA NIM; wybierz model dostępny dla Twojego konta.'},
+ cerebras:{name:'Cerebras',base_url:'https://api.cerebras.ai/v1',model:'',help:'Klucz z cloud.cerebras.ai.'},
+ xai:{name:'xAI (Grok)',base_url:'https://api.x.ai/v1',model:'',help:'Klucz z console.x.ai.'},
+ together:{name:'Together AI',base_url:'https://api.together.xyz/v1',model:'',help:'Klucz z api.together.ai.'},
+ ollama:{name:'Ollama (local)',base_url:'http://127.0.0.1:11434/v1',model:'',help:'Lokalny serwer Ollama; API Key nie jest wymagany. Uruchom Ollama.'},
+ lmstudio:{name:'LM Studio (local)',base_url:'http://127.0.0.1:1234/v1',model:'',help:'Lokalny serwer LM Studio; API Key nie jest wymagany. Włącz Local Server.'},
+ openai_compatible:{name:'Custom OpenAI-compatible',base_url:'',model:'',help:'Wpisz ręcznie Base URL, klucz i model zgodny z OpenAI Chat Completions.'}
+};
+function providerSaveCurrentToProfile(){
+ if(!settings)return;const id=document.getElementById('providerTemplate')?.value||'openai_compatible';
+ settings.provider_profiles=settings.provider_profiles||{};
+ settings.provider_profiles[id]={...(settings.provider||{}),template:id,base_url:document.getElementById('baseUrl')?.value.trim()||'',api_key:document.getElementById('apiKey')?.value||'',model:document.getElementById('modelName')?.value.trim()||'',temperature:parseFloat(document.getElementById('temperature')?.value||'0.2'),max_tokens:parseInt(document.getElementById('maxTokens')?.value||'4096',10),timeout:parseInt(document.getElementById('llmTimeout')?.value||'180',10),context_window:parseInt(document.getElementById('contextWindow')?.value||'0',10)||0};
+}
+function renderFallbackChain(settings){
+  const grid = document.getElementById('fallbackGrid');
+  const enabled = document.getElementById('fallbackEnabled');
+  if(!grid) return;
+  const profiles = settings.provider_profiles || {};
+  const chain = (settings.llm && settings.llm.fallback_chain) || {enabled: true, fallback_1: {profile_id: '', model: ''}, fallback_2: {profile_id: '', model: ''}, fallback_3: {profile_id: '', model: ''}};
+  if(enabled) enabled.checked = chain.enabled !== false;
+  
+  const profileOptions = Object.entries(profiles).map(([id, p])=>{
+    const name = (PROVIDER_CATALOG[id]?.name || id);
+    const model = p.model || '(domyślny z profilu)';
+    return `<option value="${esc(id)}">${esc(name)} — ${esc(model)}</option>`;
+  }).join('');
+  
+  const modelOptionsCache = {};
+  Object.entries(profiles).forEach(([id, p])=>{
+    modelOptionsCache[id] = '';
+  });
+  
+  let html = '';
+  for(let i=1;i<=3;i++){
+    const fb = chain['fallback_'+i] || {profile_id: '', model: ''};
+    html += `<div class="fallback-card"><h4>Fallback ${i}</h4>
+      <label>Profil<select id="fb${i}Profile">${profileOptions}</select></label>
+      <label>Model (opcjonalnie - pusty = domyślny profilu)<input id="fb${i}Model" type="text" placeholder="np. gpt-4o-mini" /></label>
+    </div>`;
+  }
+  grid.innerHTML = html;
+  
+  // Restore values
+  for(let i=1;i<=3;i++){
+    const fb = chain['fallback_'+i] || {profile_id: '', model: ''};
+    const sel = document.getElementById('fb'+i+'Profile');
+    const inp = document.getElementById('fb'+i+'Model');
+    if(sel && fb.profile_id) sel.value = fb.profile_id;
+    if(inp && fb.model) inp.value = fb.model;
+  }
+  
+  // When profile changes, optionally fetch models for that profile
+  for(let i=1;i<=3;i++){
+    const sel = document.getElementById('fb'+i+'Profile');
+    if(sel){
+      sel.onchange = async () => {
+        const pid = sel.value;
+        const inp = document.getElementById('fb'+i+'Model');
+        if(!pid || !inp) return;
+        const prof = profiles[pid];
+        if(prof && prof.base_url){
+          try{
+            const r = await fetch('/api/provider/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base_url:prof.base_url, api_key:prof.api_key||'', save:false})});
+            const d = await r.json();
+            const models = d.models||[];
+            if(models.length){
+              let dl = document.getElementById('fb'+i+'ModelList');
+              if(!dl){
+                dl = document.createElement('datalist');
+                dl.id = 'fb'+i+'ModelList';
+                document.body.appendChild(dl);
+              }
+              dl.innerHTML = models.map(m=>`<option value="${esc(m)}">`).join('');
+              inp.setAttribute('list', dl.id);
+            }
+          }catch(e){}
+        }
+      };
+    }
+  }
+  
+  // Load and render provider stats
+  loadProviderStats();
+}
+
+async function loadProviderStats(){
+  try{
+    const r = await fetch('/api/provider/stats');
+    const d = await r.json();
+    if(!d.ok) return;
+    renderProviderStats(d.stats);
+  }catch(e){}
+}
+
+function renderProviderStats(stats){
+  const container = document.getElementById('providerStatsContainer');
+  if(!container) return;
+  if(!stats || Object.keys(stats).length === 0){
+    container.innerHTML = '<div class="hint">Brak statystyk – wywołaj modele, by zebrać dane.</div>';
+    return;
+  }
+  let html = '<table class="provider-stats-table"><thead><tr><th>Provider / Model</th><th>Wywołania</th><th>Błędy</th><th>Średni czas (ms)</th><th>Ostatni błąd</th><th>Ostatnie użycie</th></tr></thead><tbody>';
+  const entries = Object.entries(stats).sort((a,b)=> (b[1].last_used||0) - (a[1].last_used||0));
+  for(const [key, s] of entries){
+    const [provider, model] = key.split(':');
+    const lastUsed = s.last_used ? new Date(s.last_used*1000).toLocaleString('pl-PL') : '-';
+    const lastErr = s.last_error ? esc(String(s.last_error).slice(0,60)) : '-';
+    html += `<tr><td>${esc(provider)} / ${esc(model)}</td><td>${s.calls||0}</td><td>${s.errors||0}</td><td>${s.avg_latency_ms||0}</td><td>${lastErr}</td><td>${lastUsed}</td></tr>`;
+  }
+  html += '</tbody></table>';
+  html += '<button id="clearProviderStatsBtn" class="small danger" style="margin-top:8px">Wyczyść statystyki</button>';
+  container.innerHTML = html;
+  document.getElementById('clearProviderStatsBtn')?.addEventListener('click', async ()=>{
+    try{
+      await fetch('/api/provider/stats/clear',{method:'POST'});
+      loadProviderStats();
+    }catch(e){}
+  });
+}
+function providerSwitch(id){
+ providerSaveCurrentToProfile();const catalog=PROVIDER_CATALOG[id]||PROVIDER_CATALOG.openai_compatible;
+ const profile=(settings.provider_profiles||{})[id]||{};const prov={...catalog,...profile,template:id};
+ document.getElementById('providerTemplate').value=id;document.getElementById('baseUrl').value=prov.base_url||catalog.base_url;
+ document.getElementById('apiKey').value=prov.api_key||'';document.getElementById('modelName').value=prov.model||catalog.model||'';
+ document.getElementById('temperature').value=prov.temperature??0.2;document.getElementById('maxTokens').value=prov.max_tokens||4096;
+ document.getElementById('llmTimeout').value=prov.timeout||180;document.getElementById('contextWindow').value=prov.context_window||0;
+ document.getElementById('providerHelp').textContent=catalog.help;
+ const sel=document.getElementById('providerTemplate');if(sel){Array.from(sel.options).forEach(o=>{const label=(PROVIDER_CATALOG[o.value]||{}).name||o.text.replace(/^● /,'');o.text=(settings.provider_profiles?.[o.value]?.api_key?'● ':'')+label;});}
+}
+function loadForm(){
+  document.getElementById('uiLang').value=settings.ui_language||'pl';
+  document.getElementById('theme').value=settings.ui_theme||'light';
+  applyTheme();
+  const prov=settings.provider||{};
+  const activeTemplate=prov.template||'openai_compatible';
+  const profile=settings.provider_profiles&&settings.provider_profiles[activeTemplate];
+  if(profile)settings.provider={...prov,...profile,template:activeTemplate};
+  providerSwitch(activeTemplate);
+  document.getElementById('customPrompt').value=settings.custom_system_prompt||'';
+  document.getElementById('reinjectEvery').value=settings.reinject_every||4;
+  document.getElementById('systemPromptEnabled').checked=settings.system_prompt_enabled!==false;
+  document.getElementById('temperature').value=(prov.temperature!=null)?prov.temperature:0.2;
+  document.getElementById('maxTokens').value=prov.max_tokens||4096;
+  document.getElementById('llmTimeout').value=prov.timeout||180;
+  const cw = (prov.context_window ?? settings.llm?.context_window ?? 0);
+  document.getElementById('contextWindow').value = parseInt(cw||0,10) || 0;
+  document.getElementById('accessMode').value=accessMode||settings.default_access_mode||'workspace';
+  document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';
+  const tlm=document.getElementById('thinkingLevelModal'); if(tlm) tlm.value=document.getElementById('thinkingLevel').value;
+  const abr=document.getElementById('askBeforeRisky'); if(abr) abr.checked = settings.ask_before_risky===true;
+  const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;
+  const autoUpdate=document.getElementById('nemoAutoUpdateCheck');if(autoUpdate)autoUpdate.checked=settings.auto_update_check!==false;
+  const nw=settings.app_network||{};
+  const browserCfg=settings.browser||{};
+  const browserChoice=document.getElementById('browserChoice');if(browserChoice)browserChoice.value=browserCfg.preferred_browser||'auto';
+  document.getElementById('appPort').value=nw.port||8765;
+  document.getElementById('lanEnabled').checked=nw.lan_enabled!==false;
+  document.getElementById('notifyBrowser').checked=nw.notify_browser!==false;
+  document.getElementById('notifySound').checked=!!nw.notify_sound;
+  document.getElementById('lanPinStatus').textContent=nw.pin_set?'PIN jest ustawiony.':'PIN nie jest ustawiony.';
+  document.getElementById('lanPin').value='';document.getElementById('clearLanPin').checked=false;
+  refreshNetworkInfo();
+  renderFallbackChain(settings);
+  renderMcpServers();
+  loadPresetManage();
+}
+
+async function saveSettings(){
+  settings.ui_language=document.getElementById('uiLang').value;
+  settings.ui_theme=document.getElementById('theme').value;
+  settings.provider=settings.provider||{};
+  settings.provider.template=document.getElementById('providerTemplate').value;
+  settings.provider.base_url=document.getElementById('baseUrl').value.trim();
+  settings.provider.api_key=document.getElementById('apiKey').value;
+  settings.provider.model=document.getElementById('modelName').value.trim();
+  settings.provider.temperature=parseFloat(document.getElementById('temperature').value||'0.2');
+  settings.provider.max_tokens=parseInt(document.getElementById('maxTokens').value||'4096',10);
+  settings.provider.timeout=parseInt(document.getElementById('llmTimeout').value||'180',10);
+  settings.provider.context_window=parseInt(document.getElementById('contextWindow').value||'0',10) || 0;
+  settings.provider_profiles=settings.provider_profiles||{};
+  settings.provider_profiles[settings.provider.template]={...settings.provider};
+  settings.llm = settings.llm || {};
+  settings.llm.context_window = settings.provider.context_window;
+  settings.custom_system_prompt=document.getElementById('customPrompt').value;
+  settings.reinject_every=parseInt(document.getElementById('reinjectEvery').value||'4',10);
+  settings.system_prompt_enabled=document.getElementById('systemPromptEnabled').checked;
+  settings.default_access_mode=document.getElementById('accessMode').value;
+  settings.default_thinking_level=document.getElementById('thinkingLevel').value;
+  const tlm=document.getElementById('thinkingLevelModal'); if(tlm) tlm.value=settings.default_thinking_level;
+  const abr=document.getElementById('askBeforeRisky'); if(abr) settings.ask_before_risky=abr.checked;
+  settings.mcp_servers=getMcpServers();
+  settings.auto_update_check=document.getElementById('nemoAutoUpdateCheck')?.checked!==false;
+  settings.browser=settings.browser||{};
+  settings.browser.preferred_browser=document.getElementById('browserChoice')?.value||'auto';
+  const oldNetwork=settings.app_network||{};
+  settings.app_network={...oldNetwork,port:parseInt(document.getElementById('appPort').value||'8765',10),lan_enabled:document.getElementById('lanEnabled').checked,notify_browser:document.getElementById('notifyBrowser').checked,notify_sound:document.getElementById('notifySound').checked};
+  const pin=document.getElementById('lanPin').value;
+  if(document.getElementById('clearLanPin').checked)settings.app_network.pin='';
+  else if(pin)settings.app_network.pin=pin;
+  else delete settings.app_network.pin;
+  // fallback_chain (nowy format)
+  settings.llm = settings.llm || {};
+  settings.llm.fallback_chain = {
+    enabled: document.getElementById('fallbackEnabled')?.checked ?? true,
+    fallback_1: { profile_id: document.getElementById('fb1Profile')?.value || '', model: document.getElementById('fb1Model')?.value || '' },
+    fallback_2: { profile_id: document.getElementById('fb2Profile')?.value || '', model: document.getElementById('fb2Model')?.value || '' },
+    fallback_3: { profile_id: document.getElementById('fb3Profile')?.value || '', model: document.getElementById('fb3Model')?.value || '' },
+  };
+  // legacy fallback_models dla kompatybilności wstecznej (opcjonalnie)
+  const fbs=[];
+  for(let i=1;i<=3;i++){
+    const pid = document.getElementById('fb'+i+'Profile')?.value || '';
+    const model = document.getElementById('fb'+i+'Model')?.value || '';
+    if(pid && model){
+      const prof = (settings.provider_profiles||{})[pid];
+      if(prof){
+        fbs.push({provider: prof.template||'openai', base_url: prof.base_url||'', model: model, api_key: prof.api_key||''});
+      }
+    }
+  }
+  if(fbs.length) settings.llm.fallback_models = fbs;
+  const hint=document.getElementById('saveHint');
+  try{
+    const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)});
+    const d=await r.json();
+    if(!r.ok||!d.ok) throw new Error(d.error||r.status);
+    settings=d.settings||settings;
+    applyTheme(); applyLang(); loadForm();
+    hint.textContent=t('saved')+' Zmiany portu/LAN wymagają restartu; wybór przeglądarki wymaga ponownego uruchomienia Chromium.';
+    refreshNetworkInfo();
+  }catch(e){ hint.textContent=t('saveErr')+' '+e; }
+}
+
+async function loadSessions(){
+  const q=(document.getElementById('historySearch')?.value||'').trim();
+  const url='/api/sessions'+(q?('?q='+encodeURIComponent(q)):'');
+  const r=await fetch(url);const d=await r.json();
+  const list=document.getElementById('sessionsList');if(!list)return;
+  const sessions=d.sessions||[];list.replaceChildren();
+  if(!sessions.length){const empty=document.createElement('div');empty.className='hint';empty.textContent=t('noSessions');list.appendChild(empty);return;}
+  sessions.forEach(s=>{
+    const sid=s.session_id||s.id||'';
+    const item=document.createElement('div');item.className='session-item'+(sid===sessionId?' active':'');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',(s.title||sid)+' — otwórz sesję');
+    const title=document.createElement('div');title.className='session-title';title.textContent=s.title||sid;
+    const meta=document.createElement('div');meta.className='session-meta';meta.textContent=fmtDate(s.updated_at||s.created_at);
+    const actions=document.createElement('div');actions.className='session-actions';
+    const rename=document.createElement('button');rename.className='icon-btn';rename.type='button';rename.title=t('rename');rename.setAttribute('aria-label',t('rename'));rename.textContent='✎';
+    const del=document.createElement('button');del.className='icon-btn danger';del.type='button';del.title=t('del');del.setAttribute('aria-label',t('del'));del.textContent='🗑';
+    rename.addEventListener('click',e=>{e.stopPropagation();renameSession(sid,s.title||'');});
+    del.addEventListener('click',e=>{e.stopPropagation();deleteSession(sid);});
+    actions.append(rename,del);item.append(title,meta,actions);
+    item.addEventListener('click',()=>openSession(sid));
+    item.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openSession(sid);}});
+    list.appendChild(item);
+  });
+}
+
+function updateSessionPill(title, id){
+  const el=document.getElementById('sessionInfo'); if(!el) return;
+  const value=(title||'').trim(); el.textContent=value;
+  el.style.display=(value && value!=='Nowa sesja' && value!=='New session')?'inline-flex':'none';
+}
+async function monitorSessionTask(id){
+  try{
+    const r=await fetch('/api/chat/status/'+encodeURIComponent(id));if(!r.ok)return;
+    let st=await r.json();if(!st.active)return;
+    busy=true;setBusy(true);setActivity('⚠️ Ta sesja ma aktywne zadanie. Nemo pracuje dalej…');
+    while(sessionId===id){
+      try{const q=await fetch('/api/chat/status/'+encodeURIComponent(id));if(!q.ok)break;st=await q.json();if(!st.active)break;setActivity('⚠️ Nemo nadal pracuje — odświeżam status…');}
+      catch(_e){}
+      await new Promise(resolve=>setTimeout(resolve,2500));
+    }
+    if(sessionId===id){busy=false;setBusy(false);setActivity('Zadanie zakończone — odświeżam zapis sesji…');await openSession(id);}
+  }catch(_e){}
+}
+
+async function openSession(id){
+  sessionId=id; await syncTakeoverState(id);
+  if(busy&&sessionId&&sessionId!==id){try{await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});}catch(_e){}}
+  pendingMsgs.length=0;renderQueue();
+  const r=await fetch('/api/session/'+encodeURIComponent(id)); const d=await r.json();
+  if(!d.ok) return;
+  sessionId=d.session_id; accessMode=d.access_mode||accessMode; closeMobileSidebar();
+  document.getElementById('accessMode').value=accessMode;
+  if(d.thinking_level) document.getElementById('thinkingLevel').value=d.thinking_level;
+  renderMessages(d.messages||[]);
+  if(window.NemoAddons&&window.NemoAddons.setPlan){
+    if(Array.isArray(d.plan)&&d.plan.length)window.NemoAddons.setPlan('Plan',d.plan);
+    else if(window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();
+    if(d.pending_plan&&window.NemoAddons.showPlanDraft){const assistants=document.querySelectorAll('#chat .msg.assistant');const last=assistants.length?assistants[assistants.length-1]:null;window.NemoAddons.showPlanDraft(d.pending_plan,last);}
+  }
+  planFirstEnabled=!!d.plan_first;const pft=document.getElementById('planFirstToggle');if(pft)pft.checked=planFirstEnabled;const pfh=document.getElementById('planFirstHint');if(pfh)pfh.textContent=planFirstEnabled?'Wiadomość najpierw utworzy plan — bez narzędzi':'Najpierw pokaż plan do zatwierdzenia';
+  renderQueue();
+  updateSessionPill(d.title, sessionId);
+  updateResumeBar(d.plan||[],!!d.interrupted);
+  await loadSessions();
+  if(!busy) monitorSessionTask(sessionId);
+}
+
+async function newSession(){
+  if(busy&&sessionId){try{await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});}catch(_e){}}
+  pendingMsgs.length=0;renderQueue();sessionId=null;busy=false;setBusy(false);
+  accessMode=document.getElementById('accessMode').value||accessMode;
+  renderMessages([]);if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();updateSessionPill('', '');
+}
+async function renameSession(id, curTitle=''){
+  const name=prompt(t('rename'), curTitle||'');
+  if(name===null) return;
+  await fetch('/api/session/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:id, title:name})});
+  await loadSessions(); if(id===sessionId) await openSession(id);
+}
+async function deleteSession(id){
+  if(!confirm(t('confirmDeleteSession'))) return;
+  try{
+    const r=await fetch('/api/session/'+encodeURIComponent(id),{method:'DELETE'});
+    if(!r.ok){ throw new Error('Delete failed: '+r.status); }
+    if(id===sessionId){ sessionId=null; renderMessages([]); if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan(); updateSessionPill('', ''); }
+  }catch(e){ alert(t('delErr')+' '+e); }
+  await loadSessions();
+}
+
+function updateWelcome(){
+  const w=document.getElementById('welcomeScreen');
+  const chat=document.getElementById('chat');
+  if(!w||!chat) return;
+  const hasMsgs = chat.querySelector('.msg, .fold, .nemo-approval');
+  w.style.display = (!hasMsgs && !busy) ? 'flex' : 'none';
+}
+function renderMessages(msgs){
+  const chat=document.getElementById('chat');
+  const welcome=document.getElementById('welcomeScreen');
+  const welcomeMarkup=welcome ? welcome.outerHTML : '';
+  chat.innerHTML=welcomeMarkup;
+  for (const k in msgRawContent) delete msgRawContent[k];
+  currentToolFold = null; currentToolCount = 0; currentThinkFold = null;
+  let lastAssistantTextDiv = null;
+  for(let i=0;i<msgs.length;i++){
+    const m=msgs[i];
+    const realIdx = (m.idx !== undefined && m.idx !== null) ? m.idx : null;
+    if(m.role==='user'){
+      currentToolFold = null; currentToolCount = 0; currentThinkFold = null;
+      lastAssistantTextDiv = null;
+      appendMessage('user', m.content||'', realIdx);
+    } else if(m.role==='assistant'){
+      const hasText = (m.content||'').trim()!=='';
+      const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+      const reasoning = (m.reasoning||'').toString();
+      if(reasoning.trim()){
+        const chatEl=document.getElementById('chat');
+        const details=document.createElement('details');
+        details.className='fold think';
+        details.innerHTML=`<summary><span class="think-indicator"></span> Tok myślenia <span class="think-status">na żywo</span></summary><div class="fold-body"></div>`;
+        chatEl.appendChild(details);
+        details.querySelector('.fold-body').textContent = reasoning;
+        currentThinkFold = details;
+      }
+      // Render tool calls (names) so tools don't disappear on reload
+      for(const tc of tcs){
+        const name=(typeof tc==='string')?(tc):(tc&&(tc.name||tc.function?.name||tc.tool))||'tool';
+        const args=(typeof tc==='object'&&tc)?(tc.args||tc.arguments||tc.function?.arguments):undefined;
+        const card=appendTool(name,{name:name,args:args,id:tc&&tc.id,step:tc&&tc.step});
+        if(tc&&tc.status){finishTool(card,{status:tc.status,ok:tc.ok,output:tc.output,error:tc.error});}
+        else if(tc&&tc.output!==undefined){finishTool(card,{ok:tc.ok!==false,output:tc.output,error:tc.error});}
+      }
+      if(hasText){
+        lastAssistantTextDiv = appendMessage('assistant', m.content||'', realIdx);
+      } else if(tcs.length===0 && !reasoning.trim()){
+        // truly empty assistant message - skip
+        continue;
+      }
+    } else if(m.role==='tool'){
+      const nm = m.name ? (m.name+': ') : '';
+      appendTool(nm||'tool',{name:m.name||'tool',output:m.content||'',result:true,ok:true});
+    }
+  }
+  maybeScrollChat(true);
+  updateWelcome();
+}
+
+function formatMsg(text){
+  if(text==null) return '';
+  let s = String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  // code blocks
+  s = s.replace(/\x60\x60\x60(\w*)\n([\s\S]*?)\x60\x60\x60/g, (_,lang,code)=>'<pre class="code-block"><button class="code-copy" type="button" title="Kopiuj kod">Kopiuj</button><code class="language-'+esc(lang||'text')+'">'+code.replace(/\n$/,'')+'</code></pre>');
+  // inline code
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  // tables
+  s = s.replace(/(?:^|\n)((?:\|.*\|\n)+)/g, (block)=>{
+    const rows = block.trim().split('\n').filter(Boolean).map(r=>r.trim());
+    if(rows.length<2) return block;
+    const parse = r=>r.replace(/^\|/,'').replace(/\|$/,'').split('|').map(c=>c.trim());
+    const head = parse(rows[0]);
+    const sep = rows[1];
+    if(!/^\|?[\s:-]+\|[\s|:-]*$/.test(sep)) return block;
+    const body = rows.slice(2).map(parse);
+    let html = '<table><thead><tr>'+head.map(h=>`<th>${h}</th>`).join('')+'</tr></thead><tbody>';
+    for(const r of body){ html += '<tr>'+head.map((_,i)=>`<td>${r[i]||''}</td>`).join('')+'</tr>'; }
+    html += '</tbody></table>';
+    return '\n'+html+'\n';
+  });
+  // headings
+  s = s.replace(/^### (.*)$/gm,'<h4>$1</h4>');
+  s = s.replace(/^## (.*)$/gm,'<h3>$1</h3>');
+  s = s.replace(/^# (.*)$/gm,'<h2>$1</h2>');
+  // bold/italic
+  s = s.replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
+  s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g,'$1<em>$2</em>');
+  // links
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s\"'<>]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  // lists
+  s = s.replace(/(?:^|\n)((?:[-*] .*(?:\n|$))+)/g, (m)=>{
+    const items=m.trim().split('\n').map(l=>l.replace(/^[-*] /,'').trim()).filter(Boolean);
+    return '\n<ul>'+items.map(i=>`<li>${i}</li>`).join('')+'</ul>\n';
+  });
+  s = s.replace(/(?:^|\n)((?:\d+\. .*(?:\n|$))+)/g, (m)=>{
+    const items=m.trim().split('\n').map(l=>l.replace(/^\d+\. /,'').trim()).filter(Boolean);
+    return '\n<ol>'+items.map(i=>`<li>${i}</li>`).join('')+'</ol>\n';
+  });
+  // paragraphs / line breaks
+  s = s.split(/\n{2,}/).map(block=>{
+    const b=block.trim(); if(!b) return '';
+    if(/^<(h\d|ul|ol|pre|table|blockquote)/.test(b)) return b;
+    return '<p>'+b.replace(/\n/g,'<br>')+'</p>';
+  }).join('\n');
+  return s;
+}
+const msgRawContent = {};
+function appendMessage(role, content, idx){
+  const chat=document.getElementById('chat');
+  const div=document.createElement('div'); div.className='msg '+(role==='user'?'user':'assistant');
+  if(idx!==null && idx!==undefined) {
+    div.dataset.msgIdx=String(idx);
+    msgRawContent[Number(idx)] = String(content||'');
+  }
+  const actions = (idx!==null && idx!==undefined) ? `<div class="actions"><button class="small" onclick="editMsg(${Number(idx)})">${esc(t('edit'))}</button><button class="small danger" onclick="deleteMsg(${Number(idx)})">${esc(t('del'))}</button></div>` : '';
+  div.innerHTML=`<div class="role">${esc(role==='user'?'Ty':'Nemo')}</div><div class="content"></div>${actions}`;
+  const contentNode=div.querySelector('.content');
+  contentNode.innerHTML = role==='assistant' ? formatMsg(content||'') : esc(content||'').replace(/\n/g,'<br>');
+  contentNode.querySelectorAll('.code-copy').forEach(btn=>btn.addEventListener('click',async()=>{
+    try{await navigator.clipboard.writeText(btn.parentElement.querySelector('code').textContent);btn.textContent='Skopiowano';setTimeout(()=>btn.textContent='Kopiuj',1200);}
+    catch(e){btn.textContent='Błąd kopiowania';setTimeout(()=>btn.textContent='Kopiuj',1400);}
+  }));
+  chat.appendChild(div); maybeScrollChat(); return div;
+}
+function ensureToolFold(){
+  if(currentToolFold) return currentToolFold;
+  const chat=document.getElementById('chat');
+  const details=document.createElement('details');
+  details.className='fold tools';
+  details.innerHTML=`<summary>🔧 Użyte narzędzia <span class="tool-count">(0)</span></summary><div class="fold-body"></div>`;
+  chat.appendChild(details);
+  currentToolFold = details;
+  currentToolCount = 0;
+  return details;
+}
+function toolLabel(name){
+  const n=String(name||'tool').toLowerCase();
+  if(n.includes('browser')||n.includes('chrome')||n.includes('playwright'))return '🌐';
+  if(n.includes('shell')||n.includes('terminal')||n.includes('command'))return '⌨️';
+  if(n.includes('file')||n.includes('read')||n.includes('write'))return '📁';
+  if(n.includes('python'))return '🐍';
+  if(n.includes('search')||n.includes('web')||n.includes('fetch'))return '🔎';
+  if(n.startsWith('mcp__'))return '🔌';
+  return '🛠️';
+}
+function appendTool(text, meta){
+  const fold=ensureToolFold();currentToolCount++;
+  fold.querySelector('.tool-count').textContent='('+currentToolCount+')';
+  const item=document.createElement('details');item.className='tool-card tool-running';
+  const summary=document.createElement('summary');
+  const name=(meta&&meta.name)||String(text||'').replace(/^🛠\s*/,'').replace(/^↳\s*/,'').split(' — ')[0]||'Narzędzie';
+  summary.innerHTML='<span class="tool-icon">'+toolLabel(name)+'</span><span class="tool-name">'+esc(name)+'</span><span class="tool-step">'+esc((meta&&meta.step)||'')+'</span><span class="tool-state">⟳</span>';
+  item.appendChild(summary);
+  const detail=document.createElement('div');detail.className='tool-details';
+  if(meta&&meta.args!==undefined){const h=document.createElement('div');h.className='tool-detail-label';h.textContent='Argumenty';const pre=document.createElement('pre');pre.textContent=typeof meta.args==='string'?meta.args:JSON.stringify(meta.args,null,2);detail.append(h,pre);}
+  item.appendChild(detail);fold.querySelector('.fold-body').appendChild(item);
+  if(meta&&meta.id)item.dataset.toolId=meta.id;
+  item.dataset.toolName = name;
+  maybeScrollChat();return item;
+}
+function finishTool(item, meta){
+  if(!item)return;
+  const status=(meta&&meta.status)||((meta&&meta.ok===false)?'failed':((meta&&meta.ok===true)?'done':'unknown'));
+  item.classList.remove('tool-running','tool-failed','tool-done','tool-unknown');
+  item.classList.add(status==='failed'||status==='error'?'tool-failed':(status==='done'||status==='success'?'tool-done':'tool-unknown'));
+  const state=item.querySelector('.tool-state');if(state)state.textContent=status==='failed'||status==='error'?'✕':(status==='done'||status==='success'?'✓':'·');
+  const detail=item.querySelector('.tool-details');
+  if(detail){
+    const h=document.createElement('div');h.className='tool-detail-label';
+    h.textContent=status==='failed'||status==='error'?'Błąd':(status==='unknown'?'Status':'Wynik');
+    const pre=document.createElement('pre');
+    let output = String(meta&&(meta.error||meta.output)||('Status: '+status));
+    // Add retry info if available
+    if(item.dataset.retryInfo){
+      output = item.dataset.retryInfo + '\n---\n' + output;
+    }
+    pre.textContent = output;
+    detail.append(h,pre);
+  }
+}
+
+// Store retry info for display in finishTool
+window.__toolRetryInfo = window.__toolRetryInfo || {};
+function setToolRetryInfo(toolId, retryText){
+  window.__toolRetryInfo[toolId] = retryText;
+  const card = document.querySelector('.tool-card[data-tool-id="'+CSS.escape(toolId)+'"]');
+  if(card) card.dataset.retryInfo = retryText;
+}
+async function editMsg(idx){
+  if(!sessionId) return;
+  const content = (msgRawContent && msgRawContent[idx] !== undefined) ? msgRawContent[idx] : ((document.querySelector(`.msg[data-msg-idx="${idx}"] .content`)||{}).textContent || '');
+  const nv=prompt(t('edit'), content);
+  if(nv===null) return;
+  try{
+    const r=await fetch('/api/session/message/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, index:idx, content:nv})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){ alert(t('saveErr')+' '+(d.error||r.status)); return; }
+    await openSession(sessionId);
+  }catch(e){ alert(t('saveErr')+' '+e); }
+}
+async function deleteMsg(idx){
+  if(!sessionId) return;
+  if(!confirm(t('confirmDeleteMsg'))) return;
+  try{
+    const r=await fetch('/api/session/message/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, index:idx})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){ alert(t('delErr')+' '+(d.error||r.status)); return; }
+    await openSession(sessionId);
+  }catch(e){ alert(t('delErr')+' '+e); }
+}
+
+let originalPageTitle=document.title||"Anonymous Agent — Nemo", taskResultTitleTimer=null, taskWasHidden=false;
+function beginTaskTitle(){taskWasHidden=false;document.title="⏳ Pracuje… — Nemo";}
+function finishTaskNotice(kind){
+ const hidden=document.hidden||taskWasHidden;
+ document.title=kind==="error"?"⚠ Błąd — Nemo":"✓ Gotowe — Nemo";
+ if(hidden && settings?.app_network?.notify_browser && "Notification" in window && Notification.permission==="granted"){
+   const n=new Notification(kind==="error"?"Nemo — błąd":"Nemo — zadanie gotowe",{body:kind==="error"?"Wystąpił błąd podczas zadania.":"Agent zakończył zadanie.",icon:"/static/nemo-icon-180.png"});
+   n.onclick=()=>{window.focus();n.close();};
+ }
+ if(hidden && settings?.app_network?.notify_sound){try{const c=new (window.AudioContext||window.webkitAudioContext)();const o=c.createOscillator(),g=c.createGain();o.type="sine";o.frequency.value=660;g.gain.setValueAtTime(.0001,c.currentTime);g.gain.exponentialRampToValueAtTime(.07,c.currentTime+.03);g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+.22);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+.24);o.onended=()=>c.close();}catch{}}
+ clearTimeout(taskResultTitleTimer);taskResultTitleTimer=setTimeout(()=>{document.title=originalPageTitle;},6000);
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&document.title!==originalPageTitle){document.title=originalPageTitle;taskWasHidden=false;}});
+async function refreshNetworkInfo(){
+ const urls=document.getElementById("networkUrlList"),qr=document.getElementById("networkQr");if(!urls||!qr)return;
+ try{const r=await fetch("/api/network/info",{cache:"no-store"});const d=await r.json();
+   urls.replaceChildren();
+   if(!d.urls?.length){urls.textContent="Nie wykryto adresu LAN. Upewnij się, że laptop jest połączony z Wi‑Fi.";qr.innerHTML="";return;}
+   d.urls.forEach(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.display="block";a.style.wordBreak="break-all";a.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(u).then(()=>toast("Adres skopiowany"));};urls.appendChild(a);});
+   const note=document.createElement("p");note.className="hint";note.textContent=d.lan_active===false?"Tryb LAN nie jest aktywny (lub serwer wymaga restartu). Włącz LAN i zrestartuj Nemo, zanim połączysz się z iPhone'a.":"LAN: aktywny. W razie blokady UFW sprawdź regułę portu.";
+   urls.appendChild(note);qr.innerHTML=d.qr_svg||"";qr.setAttribute("aria-label","Kod QR do adresu Nemo");
+ }catch(e){urls.textContent="Nie udało się pobrać adresu LAN: "+e;qr.innerHTML="";}
+}
+async function requestNotifications(){
+ if(!("Notification" in window)){toast("Ta przeglądarka nie obsługuje powiadomień.","err");return;}
+ try{const perm=await Notification.requestPermission();toast(perm==="granted"?"Powiadomienia włączone.":"Nie przyznano zgody.",perm==="granted"?"info":"err");}catch(e){toast(String(e),"err");}
+}
+async function refreshBackgroundProcesses(){
+ const btn=document.getElementById("backgroundProcessToggle"),list=document.getElementById("backgroundProcessList");if(!btn||!list)return;
+ try{const d=await fetch("/api/background/processes",{cache:"no-store"}).then(r=>r.json());const ps=d.processes||[];
+   btn.textContent="Procesy w tle: "+ps.filter(x=>x.state==="running").length;
+   const has=ps.length>0;document.getElementById("backgroundProcessBar").style.display=has?"block":"none";
+   list.replaceChildren();
+   ps.forEach(p=>{const row=document.createElement("div");row.className="bg-process-row";const name=document.createElement("span");name.textContent=(p.name||p.id)+" · "+p.state;
+     const stop=document.createElement("button");stop.className="small danger";stop.textContent="Zatrzymaj";stop.disabled=p.state!=="running";stop.onclick=async()=>{if(!confirm("Zatrzymać proces "+p.id+"?"))return;await fetch("/api/background/processes/"+encodeURIComponent(p.id)+"/stop",{method:"POST"});refreshBackgroundProcesses();};
+     const logs=document.createElement("button");logs.className="small";logs.textContent="Log";logs.onclick=async()=>{try{const l=await fetch("/api/background/processes/"+encodeURIComponent(p.id)+"/logs").then(r=>r.json());alert(l.text||"Brak logów.");}catch(e){alert(String(e));}};
+     row.append(name,stop,logs);list.appendChild(row);
+   });
+ }catch{}
+}
+function updateResumeBar(plan,interrupted){
+ const bar=document.getElementById("resumeBar");if(!bar)return;
+ const steps=Array.isArray(plan)?plan:[];const unfinished=steps.filter(x=>!["done","skipped"].includes(String(x.status||"pending")));
+ const should=!!interrupted;
+ bar.style.display=should?"flex":"none";
+ const completed=steps.length-unfinished.length;
+ const label=steps.length?("Zadanie przerwane ("+completed+"/"+steps.length+")"):"Zadanie przerwane";
+ document.getElementById("resumeText").textContent=label;
+ bar.dataset.plan=JSON.stringify(steps);
+ bar.dataset.interrupted=interrupted?"1":"0";
+}
+async function continueTask(){
+ if(!sessionId)return;
+ let plan=[];try{plan=JSON.parse(document.getElementById("resumeBar").dataset.plan||"[]");}catch{}
+ const summary=plan.length?"\nAktualny plan i statusy:\n"+plan.map((s,i)=>(i+1)+". ["+(s.status||"pending")+"] "+s.text).join("\n"):"";
+ const prompt="Kontynuuj poprzednie zadanie od miejsca przerwania. Nie powtarzaj ukończonych kroków; najpierw sprawdź stan i wykonaj pozostałe. Jeśli plan wymaga aktualizacji, zaktualizuj checklistę."+summary;
+ document.getElementById("resumeBar").style.display="none";
+ await _sendNow(prompt);
+}
+let taskTimerStartedAt=0, taskTimerInterval=null;
+function updateTaskTimer(){const el=document.getElementById('taskTimer');if(!el)return;if(!taskTimerStartedAt){el.style.display='none';return;}const sec=Math.max(0,Math.floor((Date.now()-taskTimerStartedAt)/1000));el.textContent='⏱ '+String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');el.style.display='inline-flex';}
+function setBusy(v){ busy=v; const sb=document.getElementById('sendBtn'); const stop=document.getElementById('stopBtn'); if(sb) sb.disabled=false; if(stop) stop.disabled=!v; document.getElementById('statusText').textContent=v ? (t('working') + (pendingMsgs.length?' (+'+pendingMsgs.length+' '+t('queue').toLowerCase()+')':'')) : t('ready'); const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn'); if(take)take.style.display=v?'inline-flex':'none'; if(inlineTake)inlineTake.style.display=v?'inline-flex':'none'; if(v){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);if(!browserPreviewPinned&&document.querySelector('.main')?.classList.contains('preview-open'))setPreviewOpen(false);} }
+async function injectQueuedMessage(i){
+  const msg = pendingMsgs[i];
+  if(!msg || !sessionId) return;
+  try{
+    const r = await fetch('/api/chat/inject', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, text: msg})});
+    const d = await r.json().catch(()=>({}));
+    if(!r.ok){ alert((d.error||r.status)+''); return; }
+    pendingMsgs.splice(i,1);
+    renderQueue();
+    setBusy(busy);
+  }catch(e){ alert(String(e)); }
+}
+function renderQueue(){
+  const bar=document.getElementById('queueBar'); if(!bar) return;
+  bar.innerHTML='';
+  if(!pendingMsgs.length){ bar.style.display='none'; return; }
+  bar.style.display='flex';
+  pendingMsgs.forEach((m,i)=>{
+    const el=document.createElement('div'); el.className='queue-item';
+    el.innerHTML=`<span class="q-label">⏳ ${esc(t('queue'))} (${i+1})</span><span class="q-text">${esc(m)}</span>`;
+    const sendNow=document.createElement('button'); sendNow.className='small'; sendNow.textContent=t('queueSendNow');
+    sendNow.title=t('queueSendNow');
+    sendNow.onclick=()=>{ injectQueuedMessage(i); };
+    const x=document.createElement('button'); x.className='q-x'; x.title=t('queueCancel'); x.textContent='✕';
+    x.onclick=()=>{ pendingMsgs.splice(i,1); renderQueue(); setBusy(busy); };
+    el.appendChild(sendNow);
+    el.appendChild(x); bar.appendChild(el);
+  });
+}
+const liveActivityItems=[];
+function setActivity(txt){
+  const el=document.getElementById('agentActivity');
+  if(!el) return;
+  const strip=document.getElementById('activityStrip');if(txt){ el.textContent=txt; el.style.display='block';if(strip)strip.style.display='flex';const now=Date.now();if(liveActivityItems[liveActivityItems.length-1]?.text!==txt){liveActivityItems.push({time:now,text:String(txt)});if(liveActivityItems.length>30)liveActivityItems.shift();const list=document.getElementById('liveActivityHistory');if(list){list.innerHTML='';liveActivityItems.slice(-8).reverse().forEach(item=>{const li=document.createElement('li');const stamp=new Date(item.time).toLocaleTimeString();li.textContent=stamp+' — '+item.text;list.appendChild(li);});}}}
+  else { el.style.display='none'; el.textContent='';if(strip)strip.style.display='none'; }
+}
+
+async function _sendNow(text){
+  chatPinnedUp = false;
+  const w=document.getElementById('welcomeScreen'); if(w) w.style.display='none';
+  const umsg = appendMessage('user', text, null);
+  if(text.trim().startsWith('/') && window.NemoAddons){ try{ window.NemoAddons.onUserMsg(text, umsg); }catch(_e){} }
+  setBusy(true);
+  beginTaskTitle();
+  setActivity(t('working'));
+  currentToolFold = null; currentToolCount = 0; currentThinkFold = null;
+  const assistantDiv=appendMessage('assistant','',null);
+  const contentEl=assistantDiv.querySelector('.content');
+  let streamed=false, taskHadError=false, taskCompleted=false;
+  let pendingTextDelta='';let pendingReasoningDelta='';let streamFrame=null;
+  const flushStreamFrame=()=>{if(streamFrame!==null){cancelAnimationFrame(streamFrame);streamFrame=null;}if(pendingTextDelta){contentEl.textContent+=pendingTextDelta;pendingTextDelta='';}if(pendingReasoningDelta&&currentThinkFold){const b=currentThinkFold.querySelector('.fold-body');if(b)b.textContent+=pendingReasoningDelta;pendingReasoningDelta='';}maybeScrollChat();};
+  const queueStreamFrame=()=>{if(streamFrame===null)streamFrame=requestAnimationFrame(()=>{streamFrame=null;flushStreamFrame();});};
+  currentChatAbort=new AbortController();
+  try{
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, text:text, access_mode:document.getElementById('accessMode').value, plan_first:planFirstEnabled}), signal:currentChatAbort.signal});
+    if(!r.ok){ const e=await r.text(); taskHadError=true;contentEl.textContent='Błąd: '+e; finishTaskNotice('error');setBusy(false); return; }
+    const reader=r.body.getReader(); currentChatReader=reader; const dec=new TextDecoder();
+    let buf='';
+    while(true){
+      const {value,done}=await reader.read(); if(done) break;
+      buf+=dec.decode(value,{stream:true});
+      let idx;
+      while((idx=buf.indexOf('\n\n'))>=0){
+        const chunk=buf.slice(0,idx); buf=buf.slice(idx+2);
+        const lines=chunk.split('\n'); let data='';
+        for(const line of lines){ if(line.startsWith('data:')) data+=line.slice(5).trim(); }
+        if(!data) continue;
+        let payload; try{ payload=JSON.parse(data); }catch{ continue; }
+        const ev=payload.type||'';
+        if(ev==='meta'){
+          if(payload.session_id){ sessionId=payload.session_id; document.getElementById('sessionInfo').textContent=sessionId; }
+          if(payload.thinking_level) document.getElementById('thinkingLevel').value=payload.thinking_level;
+        } else if(ev==='delta'){
+          streamed=true;pendingTextDelta+=(payload.text||'');queueStreamFrame();setActivity('');
+        } else if(ev==='reasoning_delta'){
+          const ttxt = payload.text||'';
+          if(ttxt){
+            if(!currentThinkFold){
+              const chat=document.getElementById('chat');
+              const details=document.createElement('details');
+              details.className='fold think';
+              details.innerHTML=`<summary><span class="think-indicator"></span> Tok myślenia <span class="think-status">na żywo</span></summary><div class="fold-body"></div>`;
+              chat.appendChild(details);
+              currentThinkFold = details;
+            }
+            pendingReasoningDelta+=ttxt;queueStreamFrame();
+          }
+          setActivity(t('actThinking'));
+        } else if(ev==='plan_draft'){
+          flushStreamFrame(); contentEl.textContent=payload.text||'Plan gotowy.'; if(window.NemoAddons?.showPlanDraft)window.NemoAddons.showPlanDraft(payload,assistantDiv); setActivity('');
+        } else if(ev==='assistant'){
+          flushStreamFrame();
+          const c = payload.content||'';
+          if(c && !streamed){ contentEl.textContent = c; }
+          else if(c && streamed && contentEl.textContent.trim()===''){ contentEl.textContent=c; }
+          setActivity('');
+        } else if(ev==='tool_call'){
+          const name=payload.name||'tool';
+          if(name){appendTool(name,{name:name,step:payload.step,args:payload.args,id:payload.id});setActivity(t('actTool')+name);}
+        } else if(ev==='tool_result'){
+          const card=payload.id?document.querySelector('.tool-card[data-tool-id="'+CSS.escape(payload.id)+'"]'):null;
+          if(card)finishTool(card,{ok:payload.ok,output:payload.output,error:payload.error});
+          else {const fallback=appendTool(payload.name||'tool',{name:payload.name||'tool'});finishTool(fallback,{ok:payload.ok,output:payload.output,error:payload.error});}
+          setActivity(payload.ok ? t('actDone') : t('actError'));
+        } else if(ev==='user_injected'){
+          const itxt = payload.text||'';
+          if(itxt){
+            appendMessage('user', itxt, null);
+            currentToolFold=null;currentToolCount=0;currentThinkFold=null;
+            setActivity(t('working'));
+          }
+        } else if(ev==='status'){
+          if(payload.state==='working') setBusy(true);
+          if(payload.text && ['retrying','compression_error','persistence_error','fallback','verifier_retry','compressing'].includes(payload.state)) setActivity(payload.text);
+          if(payload.state==='stopped' || payload.state==='idle') { /* final handled later */ }
+          if(payload.state==='self_healing' && payload.text){
+            // Extract tool name and retry info from self_healing message
+            // Format: "🔁 Self-Healing: Ponowna próba <tool> (próba X/3)" or "🔧 Self-Healing: <error_type> – <hint>"
+            const match = payload.text.match(/Ponowna próba\s+(\S+)\s+\(próba\s+(\d+)\/3\)/);
+            if(match){
+              const toolName = match[1];
+              const attempt = match[2];
+              // Find the most recent tool card for this tool
+              const cards = document.querySelectorAll('.tool-card');
+              for(let i=cards.length-1; i>=0; i--){
+                const card = cards[i];
+                if(card.dataset.toolName === toolName || card.querySelector('.tool-name')?.textContent?.includes(toolName)){
+                  const retryText = `🔁 Próba ${attempt}/3 (self-healing)`;
+                  card.dataset.retryInfo = (card.dataset.retryInfo ? card.dataset.retryInfo + '\n' : '') + retryText;
+                  break;
+                }
+              }
+            }
+          }
+        } else if(ev==='error'){
+          taskHadError=true; finishTaskNotice('error');
+          appendTool('⚠ '+(payload.text||payload.message||'Błąd'));
+          setActivity(t('actError'));
+        } else if(ev==='done'){
+          taskCompleted=true;
+          finishTaskNotice(taskHadError?'error':'success');
+          flushStreamFrame();
+          if(payload.session_id) sessionId=payload.session_id;
+          document.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
+          document.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
+          setActivity('');
+        } else if(ev==='status' && (payload.state==='paused_for_user'||payload.state==='resumed_after_user')){ setTakeoverUi(payload.state==='paused_for_user'); if(payload.state==='paused_for_user')setPreviewOpen(true); setActivity(payload.text||'');
+        } else if(window.NemoAddons && window.NemoAddons.onEvent){
+          try{ window.NemoAddons.onEvent(ev, payload); }catch(_e){}
+        }
+      }
+    }
+    // SSE disconnect does not stop the backend task; keep monitoring and reload saved history.
+    if(!taskCompleted && !currentChatAbort.signal.aborted && sessionId){
+      setActivity('⚠️ Połączenie przerwane — Nemo nadal wykonuje zadanie…');
+      setBusy(true);
+      while(!taskCompleted && !currentChatAbort.signal.aborted){
+        try{
+          const sr=await fetch('/api/chat/status/'+encodeURIComponent(sessionId),{signal:currentChatAbort.signal});
+          if(sr.ok){
+            const st=await sr.json();
+            if(!st.active){taskCompleted=true;taskHadError=!!st.interrupted;break;}
+            setActivity('⚠️ Nemo pracuje dalej. Sprawdzam status…');
+          }
+        }catch(e){if(e.name==='AbortError')break;}
+        await new Promise(resolve=>setTimeout(resolve,2500));
+      }
+      if(taskCompleted){setActivity('Zadanie zakończone — odświeżam historię…');try{await openSession(sessionId);}catch{}}
+    }
+  }catch(e){ if(e.name!=='AbortError'){taskHadError=true;contentEl.textContent += '\n[Błąd: '+e+']';finishTaskNotice('error');} }
+  finally{
+    flushStreamFrame();
+    document.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
+    document.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
+    if(contentEl && !contentEl.textContent.trim() && contentEl.closest('.msg')) contentEl.closest('.msg').remove();
+    currentChatAbort=null; currentChatReader=null; setBusy(false);
+    setActivity('');
+    renderQueue();
+    await loadSessions();
+    if(sessionId){ try{ await openSession(sessionId); }catch{} }
+    if(pendingMsgs.length && !busy){
+      const next = pendingMsgs.shift();
+      renderQueue();
+      setBusy(true);
+      await _sendNow(next);
+    }
+  }
+}
+
+async function sendMessage(){
+  if(sendLock) return;
+  sendLock=true;
+  const input=document.getElementById('input');
+  const text=input.value.trim(); if(!text){sendLock=false;return;}
+  try{
+    const planFirstBeforeNewSession=planFirstEnabled;
+    if(!sessionId) await newSession();
+    planFirstEnabled=planFirstBeforeNewSession;
+    const planFirstToggleNow=document.getElementById('planFirstToggle');if(planFirstToggleNow)planFirstToggleNow.checked=planFirstEnabled;
+    if(sessionId&&planFirstEnabled){try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:true,access_mode:accessMode})});}catch{}}
+    input.value='';
+    if(busy){
+      pendingMsgs.push(text);
+      renderQueue();
+      setBusy(true);
+      return;
+    }
+  }finally{sendLock=false;}
+  await _sendNow(text);
+}
+
+async function stopChat(){
+  pendingMsgs = [];
+  renderQueue();
+  try{ if(currentChatAbort) currentChatAbort.abort(); }catch{}
+  try{ if(currentChatReader) await currentChatReader.cancel(); }catch{}
+  if(sessionId){ try{ await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})}); }catch{} }
+  setBusy(false);document.title=originalPageTitle;
+  if(sessionId){try{const d=await fetch('/api/session/'+encodeURIComponent(sessionId)).then(r=>r.json());updateResumeBar(d.plan||[],true);}catch{updateResumeBar([],true);}}
+  await refreshBackgroundProcesses();
+}
+
+async function resetConversation(){
+  if(!sessionId) return;
+  await fetch('/api/session/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});
+  await openSession(sessionId);
+}
+async function shutdownApp(){
+  if(!confirm(t('shutdownConfirm'))) return;
+  document.getElementById('statusText').textContent=t('shuttingDown');
+  try{ await fetch('/api/shutdown',{method:'POST'}); }catch{}
+}
+async function changeThinking(){
+  const level=document.getElementById('thinkingLevel').value;
+  if(sessionId){
+    try{ await fetch('/api/session/thinking',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, thinking_level:level})}); }catch{}
+  }
+}
+async function refreshModels(){
+  const hint=document.getElementById('modelsHint'); hint.textContent=t('modelsLoading');
+  try{
+    const base=document.getElementById('baseUrl').value.trim();
+    const key=document.getElementById('apiKey').value;
+    const r=await fetch('/api/provider/models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base_url:base, api_key:key, save:true})});
+    const d=await r.json();
+    const list=document.getElementById('modelList'); list.innerHTML='';
+    const picker=document.getElementById('modelPicker'); if(picker) picker.innerHTML='<option value="">— wybierz model —</option>';
+    const models=d.models||[];
+    for(const m of models){ const opt=document.createElement('option'); opt.value=m; list.appendChild(opt); if(picker){ const po=document.createElement('option'); po.value=m; po.textContent=m; picker.appendChild(po); } }
+    if(picker && document.getElementById('modelName').value) picker.value=document.getElementById('modelName').value;
+    hint.textContent=models.length ? t('modelsRefreshed') : t('modelsFailed');
+  }catch(e){ hint.textContent=t('modelsFailed')+' '+e; }
+}
+async function refreshServerStatus(){
+  try{
+    const r=await fetch('/api/health',{cache:'no-store'});
+    const d=await r.json();
+    const pill=document.getElementById('serverStatus');
+    const healthy=!!(r.ok&&d.ok);
+    pill.textContent=healthy?t('serverOk'):t('serverDown');
+    pill.classList.toggle('ok',healthy);pill.classList.toggle('off',!healthy);
+  }catch{
+    const pill=document.getElementById('serverStatus');pill.textContent=t('serverDown');pill.classList.remove('ok');pill.classList.add('off');
+  }
+}
+async function refreshBrowserStatus(){
+  const pill=document.getElementById('browserStatus');
+  const btn=document.getElementById('browserConnectBtn');
+  try{
+    const r=await fetch('/api/browser/status',{cache:'no-store'}); const d=await r.json();
+    if(d.connected){ pill.textContent=t('browserConnected'); pill.classList.add('ok'); pill.classList.remove('off'); if(btn) btn.style.display='none'; }
+    else { pill.textContent=t('browserDisconnected'); pill.classList.add('off'); pill.classList.remove('ok'); if(btn) btn.style.display='inline-block'; }
+  }catch{ pill.textContent=t('browserDisconnected'); pill.classList.add('off'); pill.classList.remove('ok'); if(btn) btn.style.display='inline-block'; }
+}
+async function browserNewTab(){
+  const btn=document.getElementById('browserNewTabBtn'); btn.disabled=true; btn.textContent=t('browserNewTabOpening');
+  try{ await fetch('/api/browser/new_tab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})}); }catch{}
+  btn.disabled=false; btn.textContent=t('browserNewTab'); refreshBrowserStatus();
+}
+
+function startHeartbeat(){
+  if(hbTimer) clearInterval(hbTimer);
+  const beat = async ()=>{
+    try{
+      await fetch('/api/heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({closing:!!window.__aaClosing}), keepalive:true});
+      hbFail=0;
+    }catch{ hbFail++; }
+  };
+  beat();
+  hbTimer=setInterval(beat, 15000);
+  window.addEventListener('beforeunload', ()=>{ window.__aaClosing=true; try{ navigator.sendBeacon('/api/client-closing', new Blob([JSON.stringify({closing:true})],{type:'application/json'})); }catch{} });
+  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) beat(); });
+}
+let browserPreviewTimer=null,browserPreviewPinned=false,takeoverActive=false;
+async function refreshBrowserPreview(){
+ const img=document.getElementById('browserPreviewImg'),meta=document.getElementById('browserPreviewMeta'),err=document.getElementById('browserPreviewErr');if(err)err.textContent='';
+ try{const r=await fetch('/api/browser/screenshot?quality=65&full_page=false',{cache:'no-store'});const d=await r.json();if(d.ok&&d.data){img.src='data:image/jpeg;base64,'+d.data;img.style.width='100%';img.style.height='auto';img.style.maxHeight='none';img.style.maxWidth='100%';img.style.objectFit='contain';img.style.cursor='zoom-in';meta.textContent=(d.title||'')+(d.url?(' — '+d.url):'');}else{img.removeAttribute('src');meta.textContent='';if(err)err.textContent=d.error||t('browserPreviewNo');}}
+ catch(e){if(err)err.textContent=String(e);}
+}
+function setPreviewOpen(show){
+ const panel=document.getElementById('browserPreviewPanel'),main=document.querySelector('.main'),btn=document.getElementById('browserPreviewBtn');
+ if(!panel||!main||!btn)return;
+ panel.style.display=show?'block':'none';panel.setAttribute('aria-hidden',show?'false':'true');main.classList.toggle('preview-open',show);
+ btn.setAttribute('aria-expanded',show?'true':'false');btn.innerHTML='▣ <span class="preview-btn-label">Podgląd</span>';btn.setAttribute('aria-label','Podgląd przeglądarki');
+ if(show){refreshBrowserPreview();if(browserPreviewTimer)clearInterval(browserPreviewTimer);browserPreviewTimer=setInterval(()=>{if(!document.hidden&&main.classList.contains('preview-open'))refreshBrowserPreview();},5000);}
+ else if(browserPreviewTimer){clearInterval(browserPreviewTimer);browserPreviewTimer=null;}
+}
+function toggleBrowserPreview(){setPreviewOpen(!document.querySelector('.main')?.classList.contains('preview-open'));}
+function setTakeoverUi(paused){
+ takeoverActive=!!paused;const notice=document.getElementById('takeoverNotice'),take=document.getElementById('takeoverBtn'),resume=document.getElementById('resumeControlBtn'),activityBanner=document.getElementById('takeoverActivityBanner'),activityResume=document.getElementById('resumeActivityBtn');
+ if(notice)notice.style.display=paused?'block':'none';if(activityBanner)activityBanner.style.display=paused?'inline-flex':'none';
+ if(take){take.textContent=paused?'🤖 Oddaj kontrolę':'🖐 Przejmij kontrolę';take.classList.toggle('taken-over',paused);take.disabled=false;}
+ const inlineTake=document.getElementById('takeoverInlineBtn');if(inlineTake){inlineTake.textContent=paused?'🤖':'🖐';inlineTake.title=paused?'Oddaj kontrolę Nemo':'Przejmij kontrolę';inlineTake.disabled=false;inlineTake.classList.toggle('taken-over',paused);}
+ if(resume)resume.style.display=paused?'inline-flex':'none';if(activityResume)activityResume.style.display=paused?'inline-flex':'none';
+}
+async function takeoverControl(){
+ if(takeoverActive)return resumeControl();
+ if(!sessionId){setActivity('Brak aktywnej sesji.');return;}
+ try{const r=await fetch('/api/chat/takeover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok){if(d.error==='no_active_chat'){const msg='Agent aktualnie nie wykonuje zadania — możesz swobodnie korzystać z przeglądarki';setActivity(msg);if(typeof toast==='function')toast(msg,'info');return;}throw new Error(d.error||r.status);}setTakeoverUi(true);setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}catch(e){setActivity('Nie udało się przejąć kontroli: '+e.message);}
+}
+async function resumeControl(){
+ if(!sessionId)return;try{const r=await fetch('/api/chat/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);setTakeoverUi(false);setActivity('🤖 Nemo wznawia zadanie — sprawdza stan przeglądarki');}catch(e){setActivity('Nie udało się wznowić: '+e.message);}
+}
+async function syncTakeoverState(id){try{const r=await fetch('/api/chat/status/'+encodeURIComponent(id),{cache:'no-store'});if(r.ok){const d=await r.json();setTakeoverUi(!!d.paused);if(d.paused){setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}}}catch(_e){}}
+// ---------- nowy UI: sidebar, modal ustawień, powitanie, presety w modalu ----------
+function switchTab(tab){
+  document.querySelectorAll('.modal-tab').forEach(b=>{ if(b) b.classList.toggle('active', b.dataset.tab===tab); });
+  document.querySelectorAll('.modal-tab-panel').forEach(p=>{ if(p) p.classList.toggle('active', p.id==='tab-'+tab); });
+}
+function openSettings(tab){ const m=document.getElementById('settingsModal'); if(m){ m.classList.add('open'); switchTab(tab||'model'); if(tab==='memory')loadMemory(); } }
+function closeSettings(){ const m=document.getElementById('settingsModal'); if(m) m.classList.remove('open'); }
+function toggleSidebar(){
+ const app=document.querySelector('.app'); if(!app)return;
+ if(window.matchMedia('(max-width: 768px)').matches){app.classList.toggle('mobile-sidebar-open');document.getElementById('mobileDrawerBackdrop')?.classList.toggle('open',app.classList.contains('mobile-sidebar-open'));}
+ else app.classList.toggle('sidebar-collapsed');
+ const open=app.classList.contains('mobile-sidebar-open')||!app.classList.contains('sidebar-collapsed');
+ const top=document.getElementById('sidebarToggleTop'); if(top)top.setAttribute('aria-expanded',String(open));
+ const side=document.getElementById('sidebarToggle'); if(side)side.setAttribute('aria-expanded',String(open));
+}
+function closeMobileSidebar(){document.querySelector('.app')?.classList.remove('mobile-sidebar-open');document.getElementById('mobileDrawerBackdrop')?.classList.remove('open');}
+function toggleApiKey(){
+  const k=document.getElementById('apiKey'); if(!k) return;
+  k.type = (k.type==='password') ? 'text' : 'password';
+  const b=document.getElementById('apiKeyToggle');
+  if(b) b.textContent = (k.type==='password') ? '👁' : '🙈';
+}
+async function loadPresetManage(){
+  const sel=document.getElementById('presetManageSelect'); if(!sel) return;
+  try{
+    const r=await fetch('/api/presets'); const d=await r.json();
+    const cur=sel.value;
+    sel.innerHTML='<option value="">— wybierz preset —</option>'+(d.presets||[]).map(p=>`<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
+    if(cur) sel.value=cur;
+  }catch(e){}
+}
+function buildPresetFromForm(name){
+  return {
+    name:name,
+    provider:document.getElementById('providerTemplate').value,
+    model:document.getElementById('modelName').value.trim(),
+    reasoning_level:document.getElementById('thinkingLevel').value,
+    temperature:parseFloat(document.getElementById('temperature').value||'0.2'),
+    max_tokens:parseInt(document.getElementById('maxTokens').value||'4096',10),
+    timeout:parseInt(document.getElementById('llmTimeout').value||'180',10),
+    system_instruction:document.getElementById('customPrompt').value,
+    instruction_repeat_every:parseInt(document.getElementById('reinjectEvery').value||'5',10),
+    access_level:document.getElementById('accessMode').value,
+    ask_before_risky: !!(settings&&settings.ask_before_risky),
+    fallback_models:(settings&&settings.llm&&settings.llm.fallback_models)||[]
+  };
+}
+async function presetSaveNew(){
+  const name=prompt(t('presetName'),''); if(name===null) return;
+  const n=(name||'').trim(); if(!n) return;
+  try{
+    const r=await fetch('/api/presets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(buildPresetFromForm(n))});
+    const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.error||r.status);
+    await loadPresetManage();
+    if(window.NemoAddons&&NemoAddons.loadPresets) NemoAddons.loadPresets();
+    const hint=document.getElementById('saveHint'); if(hint) hint.textContent=t('saved');
+  }catch(e){ alert(t('saveErr')+' '+e); }
+}
+async function presetOverwrite(){
+  const sel=document.getElementById('presetManageSelect'); const name=sel?sel.value:'';
+  if(!name) return alert(t('presetSelectFirst'));
+  try{
+    const r=await fetch('/api/presets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(buildPresetFromForm(name))});
+    const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.error||r.status);
+    await loadPresetManage();
+    if(window.NemoAddons&&NemoAddons.loadPresets) NemoAddons.loadPresets();
+    const hint=document.getElementById('saveHint'); if(hint) hint.textContent=t('saved');
+  }catch(e){ alert(t('saveErr')+' '+e); }
+}
+async function presetDelete(){
+  const sel=document.getElementById('presetManageSelect'); const name=sel?sel.value:'';
+  if(!name) return alert(t('presetSelectFirst'));
+  if(!confirm(t('confirmDeletePreset')+' '+name+'?')) return;
+  try{
+    await fetch('/api/presets/'+encodeURIComponent(name),{method:'DELETE'});
+    await loadPresetManage();
+    if(window.NemoAddons&&NemoAddons.loadPresets) NemoAddons.loadPresets();
+  }catch(e){ alert(t('delErr')+' '+e); }
+}
+function welcomeTile(msg){
+  const input=document.getElementById('input'); if(!input) return;
+  const prompts={research:'Zrób research na wybrany temat. Najpierw zaproponuj kilka tematów lub zapytaj mnie, jaki temat mam na myśli.',website:'Otwórz wskazaną przeze mnie stronę internetową i przeanalizuj jej treść.',script:'Pomóż mi napisać i uruchomić skrypt. Najpierw zapytaj, co ma robić.',plan:'Pomóż mi zaplanować zadanie krok po kroku. Zapytaj, jakie zadanie chcę wykonać.'};
+  input.value=prompts[msg]||msg; sendMessage();
+}
+
+
+
+
+
+document.addEventListener('DOMContentLoaded', () => {
+document.getElementById('sendBtn').addEventListener('click', sendMessage);
+const planFirstToggle=document.getElementById('planFirstToggle'); if(planFirstToggle){planFirstToggle.addEventListener('change',async()=>{planFirstEnabled=planFirstToggle.checked;try{if(sessionId)await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:planFirstEnabled,access_mode:accessMode})});}catch{} const hint=document.getElementById('planFirstHint');if(hint)hint.textContent=planFirstEnabled?'Wiadomość najpierw utworzy plan — bez narzędzi':'Najpierw pokaż plan do zatwierdzenia';});}
+document.getElementById('stopBtn').addEventListener('click', stopChat);
+document.getElementById('saveBtn').addEventListener('click', saveSettings);
+document.getElementById('newSessionBtn').addEventListener('click', ()=>{closeMobileSidebar();newSession();});
+document.getElementById('browserNewTabBtn').addEventListener('click', browserNewTab);
+document.getElementById('browserPreviewBtn').addEventListener('click', toggleBrowserPreview);
+document.getElementById('browserPreviewPinBtn')?.addEventListener('click',()=>{browserPreviewPinned=!browserPreviewPinned;const b=document.getElementById('browserPreviewPinBtn');b.setAttribute('aria-pressed',browserPreviewPinned?'true':'false');b.textContent=browserPreviewPinned?'📌 Przypięto':'📌 Przypnij';document.getElementById('browserPreviewPanel')?.classList.toggle('preview-pinned',browserPreviewPinned);});
+document.getElementById('takeoverBtn')?.addEventListener('click',takeoverControl);
+document.getElementById('resumeControlBtn')?.addEventListener('click',resumeControl);document.getElementById('resumeActivityBtn')?.addEventListener('click',resumeControl);
+document.getElementById('takeoverInlineBtn')?.addEventListener('click',takeoverControl);
+document.getElementById('browserPreviewImg').addEventListener('click',()=>{
+  const img=document.getElementById('browserPreviewImg');if(!img.getAttribute('src'))return;
+  let overlay=document.getElementById('browserPreviewLightbox');
+  if(!overlay){overlay=document.createElement('div');overlay.id='browserPreviewLightbox';overlay.className='browser-preview-lightbox';overlay.innerHTML='<button type="button" class="browser-preview-lightbox-close" aria-label="Zamknij">×</button><img alt="Pełny podgląd karty">';document.body.appendChild(overlay);overlay.addEventListener('click',e=>{if(e.target===overlay||e.target.classList.contains('browser-preview-lightbox-close'))overlay.classList.remove('open');});}
+  overlay.querySelector('img').src=img.src;overlay.classList.add('open');
+});
+document.getElementById('browserPreviewRefreshBtn').addEventListener('click', refreshBrowserPreview);
+document.getElementById('browserPreviewHideBtn').addEventListener('click', ()=>{ const p=document.getElementById('browserPreviewPanel'); if(document.querySelector('.main')?.classList.contains('preview-open')) toggleBrowserPreview(); });
+document.getElementById('resetBtn').addEventListener('click', resetConversation);
+document.getElementById('shutdownBtn').addEventListener('click', shutdownApp);
+document.getElementById('thinkingLevel').addEventListener('change', changeThinking);
+document.getElementById('refreshModelsBtn').addEventListener('click', refreshModels);
+document.getElementById('modelPicker').addEventListener('change', (e)=>{ if(e.target.value) document.getElementById('modelName').value=e.target.value; });
+document.getElementById('thinkingLevelModal').addEventListener('change', (e)=>{ document.getElementById('thinkingLevel').value=e.target.value; changeThinking(); });
+document.getElementById('historySearch').addEventListener('input', ()=>{ clearTimeout(window.__hsT); window.__hsT=setTimeout(loadSessions, 250); });
+document.getElementById('historySearchClear').addEventListener('click', ()=>{ document.getElementById('historySearch').value=''; loadSessions(); });
+document.getElementById('uiLang').addEventListener('change', ()=>{ settings.ui_language=document.getElementById('uiLang').value; applyLang(); });
+document.getElementById('theme').addEventListener('change', ()=>{ settings.ui_theme=document.getElementById('theme').value; applyTheme(); });
+document.getElementById('accessMode').addEventListener('change', async (e)=>{
+  accessMode=e.target.value;
+  if(sessionId){ try{ await fetch('/api/session/access',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, access_mode:accessMode})}); }catch{} }
+});
+document.getElementById('exactMode')?.addEventListener('change', async (e)=>{
+  const exact = e.target.checked;
+  if(sessionId){ try{ await fetch('/api/session/exact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, exact_mode:exact})}); }catch{} }
+});
+document.getElementById('input').addEventListener('keydown', (e)=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMessage(); } });
+document.getElementById('mcpAddBtn').addEventListener('click', mcpAdd);
+document.addEventListener('keydown',(e)=>{const target=e.target,typing=target&&(['INPUT','TEXTAREA','SELECT'].includes(target.tagName)||target.isContentEditable);if(e.key==='Escape'){const modal=document.querySelector('.modal-overlay.open');if(modal){modal.classList.remove('open');return;}if(document.querySelector('.main')?.classList.contains('preview-open')){setPreviewOpen(false);return;}}if(typing)return;if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();toggleBrowserPreview();}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const q=document.getElementById('historySearch');if(q){q.focus();q.select();}}});
+
+// nowy UI
+document.getElementById('settingsBtn').addEventListener('click', ()=>{closeMobileSidebar();openSettings('model');});
+document.getElementById('resumeBtn')?.addEventListener('click',continueTask);
+document.getElementById('resumeHideBtn')?.addEventListener('click',()=>{document.getElementById('resumeBar').style.display='none';});
+document.getElementById('mobileDrawerBackdrop')?.addEventListener('click',closeMobileSidebar);
+
+document.getElementById('networkRefreshBtn')?.addEventListener('click',refreshNetworkInfo);
+document.getElementById('enableNotificationsBtn')?.addEventListener('click',requestNotifications);
+document.getElementById('backgroundProcessToggle')?.addEventListener('click',()=>{const l=document.getElementById('backgroundProcessList');if(l)l.style.display=l.style.display==='none'?'block':'none';});
+document.getElementById('sidebarToggle').addEventListener('click', toggleSidebar);
+document.getElementById('sidebarToggleTop').addEventListener('click', toggleSidebar);
+document.getElementById('mobileOptionsBtn')?.addEventListener('click',()=>document.querySelector('.topbar')?.classList.toggle('mobile-options-open'));
+document.getElementById('settingsModalClose').addEventListener('click', closeSettings);
+document.getElementById('settingsModal').addEventListener('click', (e)=>{ if(e.target===e.currentTarget) closeSettings(); });
+document.addEventListener('keydown', (e)=>{ if(e.key==='Escape') closeSettings(); });
+document.querySelectorAll('.modal-tab').forEach(b=>{ b.addEventListener('click', ()=>{switchTab(b.dataset.tab);if(b.dataset.tab==='memory')loadMemory();}); });
+// Memory category filter state
+let currentMemoryFilter = 'all';
+
+async function loadMemory(){
+  const list=document.getElementById('memoryList');if(!list)return;list.textContent='Ładowanie pamięci…';
+  try{
+    const q=(document.getElementById('memorySearch')?.value||'').trim();
+    const cat = currentMemoryFilter !== 'all' ? currentMemoryFilter : '';
+    let url = '/api/memory';
+    const params = new URLSearchParams();
+    if(q) params.append('q', q);
+    if(cat) params.append('category', cat);
+    if(params.toString()) url += '?' + params.toString();
+    const r=await fetch(url);
+    const d=await r.json();
+    list.replaceChildren();
+    
+    // Category labels for display
+    const catLabels = {
+      'user': '👤 Użytkownik',
+      'project': '📁 Projekt',
+      'episodic': '📚 Lekcje',
+      'knowledge': '🧠 Wiedza',
+    };
+    
+    (d.items||[]).slice().reverse().forEach(item=>{
+      const card=document.createElement('div');
+      card.className='memory-item';
+      
+      const content=document.createElement('div');
+      content.className='memory-content';
+      content.textContent=item.text||'';
+      
+      const cat = item.category || 'knowledge';
+      const catLabel = catLabels[cat] || cat;
+      const projectInfo = item.project ? ` · projekt: ${item.project}` : '';
+      const meta=document.createElement('div');
+      meta.className='memory-meta';
+      meta.innerHTML = `<span class="memory-category" style="background:var(--accent);color:var(--accent-text);padding:1px 6px;border-radius:4px;font-size:10px;margin-right:6px">${esc(catLabel)}</span>` +
+        `${esc((item.tags||[]).join(', '))}${projectInfo} · ${new Date((item.created_at||0)*1000).toLocaleString()}`;
+      
+      const del=document.createElement('button');
+      del.className='small danger';
+      del.type='button';
+      del.textContent='Usuń';
+      del.addEventListener('click',async()=>{
+        if(!confirm('Usunąć tę pamięć?'))return;
+        await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'DELETE'});
+        loadMemory();
+      });
+      card.append(content,meta,del);
+      list.appendChild(card);
+    });
+    
+    if(!d.items?.length){
+      const empty=document.createElement('div');
+      empty.className='hint';
+      empty.textContent='Brak zapisanych pamięci' + (currentMemoryFilter !== 'all' ? ` w kategorii ${catLabels[currentMemoryFilter] || currentMemoryFilter}` : '') + '.';
+      list.appendChild(empty);
+    }
+  }catch(e){list.textContent='Nie udało się wczytać pamięci: '+e;}
+}
+
+// Memory filter buttons
+document.querySelectorAll('.memory-filter-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('.memory-filter-btn').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    currentMemoryFilter = btn.dataset.filter;
+    loadMemory();
+  });
+});
+
+document.getElementById('memoryRefresh')?.addEventListener('click',loadMemory);
+document.getElementById('memorySearch')?.addEventListener('input',()=>{clearTimeout(window.__memT);window.__memT=setTimeout(loadMemory,250);});
+document.getElementById('memorySave')?.addEventListener('click',async()=>{
+  const text=document.getElementById('memoryText').value.trim();
+  if(!text)return;
+  const tags=document.getElementById('memoryTags').value.split(',').map(x=>x.trim()).filter(Boolean);
+  const category=document.getElementById('memoryCategory').value;
+  const project=document.getElementById('memoryProject').value.trim();
+  try{
+    const r=await fetch('/api/memory',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({text, tags, category, project})
+    });
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    document.getElementById('memoryText').value='';
+    document.getElementById('memoryTags').value='';
+    document.getElementById('memoryProject').value='';
+    loadMemory();
+  }catch(e){alert('Błąd zapisu pamięci: '+e);}
+});
+document.getElementById('apiKeyToggle').addEventListener('click', toggleApiKey);
+document.getElementById('providerTemplate').addEventListener('change',e=>providerSwitch(e.target.value));
+document.getElementById('presetSaveBtn').addEventListener('click', presetSaveNew);
+document.getElementById('presetOverwriteBtn').addEventListener('click', presetOverwrite);
+document.getElementById('presetDeleteBtn').addEventListener('click', presetDelete);
+document.querySelectorAll('.welcome-tile').forEach(tl=>{ tl.addEventListener('click', ()=>welcomeTile(tl.dataset.msg||'')); });
+document.getElementById('browserConnectBtn').addEventListener('click', async ()=>{
+  const b=document.getElementById('browserConnectBtn'); if(b) b.disabled=true;
+  try{ await fetch('/api/browser/reconnect',{method:'POST'}); }catch(e){}
+  if(b) b.disabled=false;
+  await refreshBrowserStatus();
+});
+
+
+let nemoUpdateResult=null;
+function updateStatusText(d){const e=document.getElementById('nemoUpdateSettingsStatus');if(!e)return;let msg='Ostatnie sprawdzenie: '+(d.checked_at||'—');if(d.status==='not_configured')msg+=' · Repozytorium GitHub nie skonfigurowane';else if(d.status==='offline')msg+=' · Offline';else if(d.status==='error')msg+=' · Błąd sprawdzania';else msg+=' · '+(d.update_available?'Dostępna wersja '+d.latest_version:'Brak nowszej wersji');e.textContent=msg;}
+function setUpdateDot(on){document.getElementById('settingsBtn')?.classList.toggle('nemo-update-dot',!!on);}
+function showUpdateBanner(d){const b=document.getElementById('nemoUpdateBanner');if(!b)return;b.hidden=!d?.update_available;const txt=document.getElementById('nemoUpdateBannerText');if(txt&&d?.update_available)txt.textContent='⬆ Dostępna aktualizacja Nemo v'+d.latest_version;setUpdateDot(!!d?.update_available);}
+function openUpdateModal(d){d=d||nemoUpdateResult;if(!d)return;const m=document.getElementById('nemoUpdateModal');if(!m)return;m.classList.add('open');m.setAttribute('aria-hidden','false');document.getElementById('nemoUpdateVersions').textContent='Wersja obecna: v'+(d.current_version||'—')+' · Nowa: v'+(d.latest_version||'—');document.getElementById('nemoUpdateChangelog').textContent=d.changelog||'Brak opisu zmian.';const a=document.getElementById('nemoUpdateReleaseLink');a.hidden=!d.release_url;a.href=d.release_url||'#';document.getElementById('nemoUpdateProgress').textContent='';const actions=document.getElementById('nemoUpdateInstallActions');actions.replaceChildren();if(d.update_available){const btn=document.createElement('button');btn.id='nemoUpdateApplyBtn';btn.className='primary';btn.type='button';btn.textContent='Pobierz i zaktualizuj';btn.addEventListener('click',applyNemoUpdate);actions.appendChild(btn);}else{const note=document.createElement('p');note.textContent=d.status==='not_configured'?'Repozytorium nie jest jeszcze ustawione.':d.status==='offline'?'Nie udało się połączyć z GitHubem.':'Brak dostępnej aktualizacji.';actions.appendChild(note);}}
+async function checkNemoUpdate(force=false){const status=document.getElementById('nemoUpdateSettingsStatus');if(status)status.textContent='Sprawdzanie…';try{const r=await fetch('/api/update/check'+(force?'?force=1':''),{cache:'no-store'});const d=await r.json();nemoUpdateResult=d;document.getElementById('nemoUpdateVersion').textContent='Wersja: v'+(d.current_version||'—');updateStatusText(d);showUpdateBanner(d);if(force)openUpdateModal(d);return d;}catch(e){if(status)status.textContent='Ostatnie sprawdzenie: niedostępne';return null;}}
+async function applyNemoUpdate(){const p=document.getElementById('nemoUpdateProgress'),a=document.getElementById('nemoUpdateInstallActions'),b=document.getElementById('nemoUpdateApplyBtn');if(b)b.disabled=true;p.textContent='Pobieranie…';let poll=setInterval(()=>fetch('/api/update/progress',{cache:'no-store'}).then(r=>r.json()).then(x=>{if(x.message)p.textContent=x.message;}).catch(()=>{}),650);try{const r=await fetch('/api/update/apply',{method:'POST'});const d=await r.json();clearInterval(poll);if(!r.ok||!d.ok)throw new Error(d.error||'Nie udało się zaktualizować');p.textContent='Aktualizacja plików…';if(d.dependencies_changed)p.textContent='Zależności…';p.textContent='Gotowe! v'+d.version+(d.dependencies_changed?' (zależności zaktualizowane)':'');a.replaceChildren();const restart=document.createElement('button');restart.type='button';restart.className='primary';restart.textContent='Uruchom ponownie teraz';restart.addEventListener('click',async()=>{restart.disabled=true;p.textContent='Restartowanie Nemo po aktualizacji…';try{await fetch('/api/update/restart',{method:'POST'});}catch(_){}});a.appendChild(restart);}catch(e){clearInterval(poll);p.textContent='Błąd aktualizacji: '+e.message;if(b)b.disabled=false;}}
+function closeUpdateModal(){const m=document.getElementById('nemoUpdateModal');m?.classList.remove('open');m?.setAttribute('aria-hidden','true');}
+function initUpdateUi(){fetch('/api/update/version',{cache:'no-store'}).then(r=>r.json()).then(v=>{const el=document.getElementById('nemoUpdateVersion');if(el)el.textContent='Wersja: v'+(v.version||'—');}).catch(()=>{});document.getElementById('nemoUpdateCheckBtn')?.addEventListener('click',()=>checkNemoUpdate(true));document.getElementById('nemoUpdateBannerOpen')?.addEventListener('click',()=>openUpdateModal());document.getElementById('nemoUpdateBannerClose')?.addEventListener('click',()=>{document.getElementById('nemoUpdateBanner').hidden=true;});document.getElementById('nemoUpdateModalClose')?.addEventListener('click',closeUpdateModal);document.getElementById('nemoUpdateModal')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeUpdateModal();});if(settings?.auto_update_check!==false)checkNemoUpdate(false);else{const e=document.getElementById('nemoUpdateSettingsStatus');if(e)e.textContent='Automatyczne sprawdzanie wyłączone';}}
+
+async function init(){
+  try{
+    const r=await fetch('/api/settings'); settings=await r.json();
+    applyTheme(); applyLang(); loadForm();
+    initUpdateUi();
+    startHeartbeat();
+    await refreshServerStatus();
+    await refreshBrowserStatus();
+    await refreshNetworkInfo();
+    await refreshBackgroundProcesses();
+    await loadSessions();
+    // Start with a clean welcome screen; sessions remain in history and are opened on demand.
+    sessionId=null;pendingMsgs.length=0;renderQueue();renderMessages([]);updateSessionPill('', '');
+    if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();
+    setInterval(()=>{ if(!document.hidden){ refreshServerStatus(); refreshBrowserStatus(); refreshBackgroundProcesses(); } }, 10000);
+    document.addEventListener('visibilitychange', ()=>{ if(!document.hidden){ refreshServerStatus(); refreshBrowserStatus(); } });
+  }catch(e){ document.getElementById('statusText').textContent='Błąd inicjalizacji: '+e; }
+}
+init();
+});
+</script>
+<script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
+<script src="/static/nemo_addons.js?v=20261130-updater1"></script>
+
+
+<div class="modal-overlay" id="settingsModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h2>Ustawienia</h2>
+      <button class="modal-close" id="settingsModalClose">&times;</button>
+    </div>
+    <div class="modal-tabs">
+      <div class="modal-tab active" data-tab="model">Model AI</div>
+      <div class="modal-tab" data-tab="instr">Instrukcja i Presety</div>
+      <div class="modal-tab" data-tab="skills">Skille</div>
+      <div class="modal-tab" data-tab="mcp">Serwery MCP</div>
+      <div class="modal-tab" data-tab="app">Aplikacja</div>
+      <div class="modal-tab" data-tab="memory">Pamięć</div>
+    </div>
+    <div id="tab-model" class="modal-tab-panel active">
+      <h3>Model AI</h3>
+      <label>Provider: <select id="providerTemplate">
+        <option value="pollinations">Pollinations</option><option value="openrouter">OpenRouter</option><option value="google">Google AI Studio / Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic (OpenAI-compatible preview)</option><option value="groq">Groq</option><option value="mistral">Mistral AI</option><option value="deepseek">DeepSeek</option><option value="nvidia">NVIDIA NIM</option><option value="cerebras">Cerebras</option><option value="xai">xAI (Grok)</option><option value="together">Together AI</option><option value="ollama">Ollama (lokalny)</option><option value="lmstudio">LM Studio (lokalny)</option><option value="openai_compatible">Własny (Custom OpenAI-compatible)</option></select></label>
+      <div class="hint" id="providerHelp" style="margin:0 0 8px"></div>
+      <label>Adres API (base URL): <input id="baseUrl" type="text" /></label>
+      <label>Klucz API: <input id="apiKey" type="password" /> <button id="apiKeyToggle" type="button">👁</button></label>
+      <label>Nazwa modelu: <input id="modelName" type="text" list="modelList" /></label>
+      <button id="refreshModelsBtn" type="button" class="small">Odśwież modele</button>
+      <datalist id="modelList"></datalist>
+      <label class="field-label" for="modelPicker">Wybór z pobranych modeli</label><select id="modelPicker"><option value="">— wybierz model —</option></select>
+      <div class="hint" id="modelsHint"></div>
+      <div class="row" style="margin-top:8px">
+        <div style="flex:1"><label for="temperature">Temperature</label><input id="temperature" type="number" step="0.1" min="0" max="2" /></div>
+        <div style="flex:1"><label for="maxTokens">Max tokens</label><input id="maxTokens" type="number" step="1" min="256" max="32768" /></div>
+        <div style="flex:1"><label for="llmTimeout">Timeout LLM (s)</label><input id="llmTimeout" type="number" step="10" min="30" max="600" /></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div style="flex:1"><label for="contextWindow">Limit kontekstu (tokeny)</label><input id="contextWindow" type="number" step="1024" min="0" max="2000000" placeholder="0 = auto" /></div>
+      </div>
+      <div class="hint" id="h_contextWindow"></div>
+      <div class="hint" id="h_model">Możesz podpiąć dowolnego dostawcę zgodnego z OpenAI API.</div>
+      <div class="hint" id="thinkingNoSupport" style="display:none;color:var(--danger);">Ten model nie obsługuje regulacji poziomu myślenia.</div>
+      <section class="fallback-section">
+        <div class="row" style="align-items:center;gap:8px;margin-bottom:8px">
+          <h3 style="margin:0">Łańcuch fallbacków (zapisane profile)</h3>
+          <label class="inline-check"><input type="checkbox" id="fallbackEnabled" checked /> Auto-fallback przy błędach API</label>
+        </div>
+        <div class="fallback-grid" id="fallbackGrid">
+          <!-- Dynamic fallback cards generated by JS -->
+        </div>
+        <h4 style="margin:12px 0 6px 0">Statystyki niezawodności providerów</h4>
+        <div id="providerStatsContainer" class="hint">Ładowanie...</div>
+      </section>
+      <div class="row" style="margin-top:8px">
+        <div style="flex:1"><label for="thinkingLevelModal">Poziom myślenia</label><select id="thinkingLevelModal"><option value="auto">Auto (domyślny dla modelu)</option><option value="off">Wyłączone</option><option value="low">Niskie</option><option value="medium">Średnie</option><option value="high">Wysokie</option><option value="max">Maksymalne</option></select></div>
+        <div class="hint" id="h_thinking">Poziom myślenia można zmieniać również z paska głównego.</div>
+      </div>
+    </div>
+    <div id="tab-instr" class="modal-tab-panel">
+      <h3>Instrukcja i Presety</h3>
+      <label>Treść instrukcji (system prompt): <textarea id="customPrompt" placeholder="Wpisz instrukcję, którą Nemo ma zawsze pamiętać..."></textarea></label>
+      <div class="row" style="margin-top:6px;">
+        <label><input type="checkbox" id="systemPromptEnabled" /> Włącz system prompt</label>
+        <span id="l_sysPromptEnable">Włącz system prompt</span>
+      </div>
+      <label>Powtarzaj instrukcję co ile wiadomości: <input id="reinjectEvery" type="number" min="1" max="50" /></label>
+      <div class="hint" id="h_prompt">Wczytywana na początku sesji i przypominana co podaną liczbę Twoich wiadomości.</div>
+      <h4>Zarządzanie presetami</h4>
+      <select id="presetManageSelect"><option value="">— wybierz preset —</option></select>
+      <button id="presetSaveBtn" class="small">Zapisz obecny jako nowy preset</button>
+      <button id="presetOverwriteBtn" class="small">Nadpisz wybrany preset</button>
+      <button id="presetDeleteBtn" class="small danger">Usuń wybrany preset</button>
+    </div>
+    <div id="tab-skills" class="modal-tab-panel">
+      <h3>Skille (komendy /nazwa)</h3>
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <input id="nemo-skill-name" type="text" placeholder="Nazwa skilla (np. research)" style="flex:1;" />
+        <button id="nemo-skill-new" class="small" type="button">Nowy skill</button>
+      </div>
+      <textarea id="nemo-skill-content" placeholder="Treść instrukcji skilla..." style="width:100%;min-height:120px;"></textarea>
+      <button id="nemo-skill-save" class="primary" type="button" style="margin-top:6px;">Zapisz skill</button>
+      <div style="margin-top:10px;">
+        <h4>Lista skilli</h4>
+        <div id="nemo-skills-list"></div>
+      </div>
+    </div>
+    <div id="tab-mcp" class="modal-tab-panel">
+      <h3>Serwery MCP</h3>
+      <div class="hint" id="h_mcp">Podłącz zewnętrzne serwery MCP (narzędzia). Obsługa: stdio, SSE, HTTP.</div>
+      <div id="mcpList"></div>
+      <div class="row" style="margin-top:8px;gap:6px;">
+        <button id="mcpAddBtn" type="button" class="small">Dodaj serwer MCP</button>
+      </div>
+      <div class="hint" id="mcpHint"></div>
+    </div>
+    <div id="tab-memory" class="modal-tab-panel">
+      <h3>Pamięć Nemo (4 kategorie)</h3><p class="hint">Trwałe zapiski między sesjami. Zapis jest lokalny w data/memory.json. Kategory: 👤 Użytkownik, 📁 Projekt, 📚 Lekcje, 🧠 Wiedza.</p>
+      <div class="memory-filters" style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
+        <button type="button" class="memory-filter-btn active" data-filter="all">Wszystkie</button>
+        <button type="button" class="memory-filter-btn" data-filter="user">👤 Użytkownik</button>
+        <button type="button" class="memory-filter-btn" data-filter="project">📁 Projekty</button>
+        <button type="button" class="memory-filter-btn" data-filter="episodic">📚 Lekcje</button>
+        <button type="button" class="memory-filter-btn" data-filter="knowledge">🧠 Wiedza</button>
+      </div>
+      <div class="memory-form" style="display:flex;flex-direction:column;gap:6px">
+        <textarea id="memoryText" rows="3" placeholder="Dodaj nową zapamiętaną informację..."></textarea>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <input id="memoryTags" placeholder="Tagi (oddzielone przecinkami)" style="flex:1;min-width:150px"/>
+          <select id="memoryCategory" style="min-width:140px">
+            <option value="knowledge">🧠 Wiedza</option>
+            <option value="user">👤 Użytkownik</option>
+            <option value="project">📁 Projekt</option>
+            <option value="episodic">📚 Lekcje</option>
+          </select>
+          <input id="memoryProject" placeholder="Nazwa projektu (opcjonalnie)" style="flex:1;min-width:150px"/>
+        </div>
+        <button id="memorySave" class="primary" type="button">Zapisz pamięć</button>
+      </div>
+      <div class="memory-toolbar"><input id="memorySearch" placeholder="Szukaj w pamięci..."/><button id="memoryRefresh" type="button">Odśwież</button></div>
+      <div id="memoryList" class="memory-list"><div class="hint">Ładowanie...</div></div>
+    </div>
+    <div id="tab-app" class="modal-tab-panel">
+      <h3>Aplikacja</h3>
+      <label>Język interfejsu: <select id="uiLang"><option value="pl">Polski</option><option value="en">English</option></select></label>
+      <label>Motyw: <select id="theme"><option value="light">Jasny</option><option value="dark">Ciemny</option></select></label>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="askBeforeRisky" /> Pytaj o zgodę przed ryzykownymi akcjami</label>
+      </div>
+      <div class="hint" id="l_askRisky">Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.</div>
+      <section class="app-network-section" id="nemoUpdateSettings">
+        <h3>Wersja i aktualizacje</h3>
+        <div class="hint" id="nemoUpdateVersion">Wersja: —</div>
+        <div class="hint" id="nemoUpdateSettingsStatus">Ostatnie sprawdzenie: —</div>
+        <button id="nemoUpdateCheckBtn" type="button" class="small">Sprawdź aktualizacje</button>
+        <label class="inline-check"><input id="nemoAutoUpdateCheck" type="checkbox" checked /> Automatycznie sprawdzaj aktualizacje z GitHuba</label>
+        <p class="hint">Sprawdzanie jest dyskretne, nie blokuje startu i niczego nie instaluje automatycznie.</p>
+      </section>
+      <section class="app-network-section">
+        <h3>Przeglądarka agenta</h3>
+        <label>Wybór przeglądarki: <select id="browserChoice"><option value="auto">Automatycznie</option><option value="chromium">Chromium</option><option value="chrome">Google Chrome</option><option value="firefox" disabled>Firefox (Playwright — jeszcze nieobsługiwany)</option></select></label>
+        <p class="hint">CDP obsługuje Chrome i Chromium. Firefox wymaga osobnego adaptera Playwright, którego jeszcze nie ma.</p>
+      </section>
+      <section class="app-network-section">
+        <h3>Dostęp z telefonu (iPhone / LAN)</h3>
+        <label>Port serwera: <input id="appPort" type="number" min="1024" max="65535" value="8765" /></label>
+        <label class="inline-check"><input id="lanEnabled" type="checkbox" /> Dostęp z sieci lokalnej / iPhone (LAN)</label>
+        <p class="hint">LAN włącza HTTPS na podanym porcie. Lokalny komputer używa HTTP wyłącznie na loopback, na porcie +1. Certyfikat LAN jest self-signed i przeglądarka może pokazać ostrzeżenie. Zmiana portu/LAN wymaga restartu. Jeśli UFW blokuje połączenie, sprawdź regułę: sudo ufw allow 8765/tcp.</p>
+        <div id="networkInfoBox" class="network-info-box"><button id="networkRefreshBtn" type="button" class="small">Odśwież adres</button><div id="networkUrlList"></div><div id="networkQr" class="network-qr"></div></div>
+        <label>PIN dostępu z sieci (4–8 znaków): <input id="lanPin" type="password" inputmode="numeric" maxlength="8" placeholder="Pozostaw puste, aby nie zmieniać" /></label>
+        <label class="inline-check"><input id="clearLanPin" type="checkbox" /> Usuń aktualny PIN</label>
+        <div class="hint" id="lanPinStatus"></div><p class="hint">PIN dodatkowo chroni panel. LAN używa HTTPS; certyfikat self-signed może wymagać jednorazowego zaakceptowania lub zaufania w urządzeniu.</p>
+        <label class="inline-check"><input id="notifyBrowser" type="checkbox" checked /> Powiadomienia przeglądarki</label>
+        <label class="inline-check"><input id="notifySound" type="checkbox" /> Dźwięk po zakończeniu zadania</label>
+        <button id="enableNotificationsBtn" type="button" class="small">Włącz powiadomienia</button>
+      </section>
+      <button id="resetBtn" type="button">Wyczyść rozmowę</button>
+    </div>
+    <div class="modal-footer"><span class="hint" id="saveHint" aria-live="polite"></span><button id="saveBtn" class="primary">Zapisz ustawienia</button></div>
+  </div>
+</div>
+<div class="nemo-update-overlay" id="nemoUpdateModal" aria-hidden="true">
+  <section class="nemo-update-modal" role="dialog" aria-modal="true" aria-labelledby="nemoUpdateTitle">
+    <header><h2 id="nemoUpdateTitle">⬆ Aktualizacja Nemo</h2><button type="button" id="nemoUpdateModalClose" aria-label="Zamknij">×</button></header>
+    <div class="nemo-update-body"><p id="nemoUpdateVersions">Wersja obecna: — · Nowa: —</p><div id="nemoUpdateChangelog" class="nemo-update-changelog">—</div><a id="nemoUpdateReleaseLink" target="_blank" rel="noopener noreferrer" hidden>GitHub Release</a><p id="nemoUpdateProgress" role="status" aria-live="polite"></p><div id="nemoUpdateInstallActions"><button type="button" class="primary" id="nemoUpdateApplyBtn">Pobierz i zaktualizuj</button></div></div>
+  </section>
+</div>
+</body>
+</html>

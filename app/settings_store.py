@@ -1,0 +1,183 @@
+# Anonymous Agent (Nemo) - app settings and persistence
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+APP_NAME = "Anonymous Agent"
+AGENT_NAME = "Nemo"
+DEFAULT_REINJECT_EVERY = 5
+
+PROVIDER_STATS_FILE = "provider_stats.json"
+
+
+def provider_stats_path(root: Path) -> Path:
+    return root / "data" / PROVIDER_STATS_FILE
+
+
+def load_provider_stats(root: Path) -> dict[str, Any]:
+    path = provider_stats_path(root)
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def save_provider_stats(root: Path, stats: dict[str, Any]) -> None:
+    path = provider_stats_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def record_provider_call(root: Path, provider: str, model: str, success: bool, latency_ms: int, error: str | None = None) -> None:
+    """Zapisuje statystyki wywołania providera."""
+    stats = load_provider_stats(root)
+    key = f"{provider}:{model}"
+    if key not in stats:
+        stats[key] = {"calls": 0, "errors": 0, "total_latency_ms": 0, "avg_latency_ms": 0, "last_error": None, "last_used": None}
+    entry = stats[key]
+    entry["calls"] = entry.get("calls", 0) + 1
+    if not success:
+        entry["errors"] = entry.get("errors", 0) + 1
+        entry["last_error"] = error
+    entry["total_latency_ms"] = entry.get("total_latency_ms", 0) + latency_ms
+    entry["avg_latency_ms"] = entry["total_latency_ms"] // entry["calls"]
+    entry["last_used"] = time.time()
+    save_provider_stats(root, stats)
+
+
+def clear_provider_stats(root: Path) -> None:
+    path = provider_stats_path(root)
+    if path.exists():
+        path.unlink()
+
+
+def default_settings() -> dict[str, Any]:
+    return {
+        "ui_language": "pl",  # pl | en
+        "custom_system_prompt": "",
+        "system_prompt_enabled": True,
+        "reinject_every": DEFAULT_REINJECT_EVERY,
+        "default_thinking_level": "off",
+        "ask_before_risky": False,  # domyślnie wyłączone; w trybie pełnym użytkownik sam decyduje
+        "default_access_mode": "workspace",  # workspace | full
+        "exact_mode": False,  # ETAP 2: Tryb dokładny (Plan + Weryfikacja) - domyślnie WYŁĄCZONY
+        "llm": {
+            "provider": "openai",
+            "base_url": "",
+            "api_key": "",
+            "model": "",
+            "temperature": 0.7,
+            "max_tokens": 4096,
+            "timeout": 180,
+            "context_window": 0,  # 0 = auto (domyślny dla modelu)
+            "fallback_models": [],  # lista zapasowych: [{provider, base_url, model, api_key}]
+            "compress_max_messages": 40,
+            "compress_keep_last": 12,
+            "compress_token_budget": 150000,
+            "fallback_chain": {  # ETAP 2: łańcuch fallbacków z profili providerów
+                "enabled": True,
+                "fallback_1": {"profile_id": "", "model": ""},
+                "fallback_2": {"profile_id": "", "model": ""},
+                "fallback_3": {"profile_id": "", "model": ""},
+            },
+        },
+        "provider_profiles": {},
+        "providers": [],
+        "browser": {
+            "show_window": False,
+            "search_provider": "duckduckgo",
+        },
+        "mcp_servers": [],
+        "app_network": {"port": 8765, "lan_enabled": False, "pin_hash": "", "pin_salt": "", "notify_browser": True, "notify_sound": False},
+    }
+
+
+class AppSettings:
+    def __init__(self, path: Path):
+        self.path = path
+        self.data = default_settings()
+        self.load()
+
+    def load(self) -> None:
+        if self.path.exists():
+            try:
+                loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    merged = default_settings()
+                    merged.update({k: v for k, v in loaded.items() if k not in ("providers", "llm", "browser", "app_network")})
+                    if isinstance(loaded.get("llm"), dict):
+                        merged["llm"].update(loaded["llm"])
+                    if isinstance(loaded.get("browser"), dict):
+                        merged["browser"].update(loaded["browser"])
+                    if isinstance(loaded.get("app_network"), dict):
+                        merged["app_network"].update(loaded["app_network"])
+                    if isinstance(loaded.get("providers"), list):
+                        merged["providers"] = loaded["providers"]
+                    profiles = loaded.get("provider_profiles")
+                    merged["provider_profiles"] = profiles if isinstance(profiles, dict) else {}
+                    migration_needed = not isinstance(profiles, dict)
+                    # Normalize the retired Pollinations endpoint while preserving its key/model.
+                    for pid, profile in merged["provider_profiles"].items():
+                        if isinstance(profile, dict) and pid == "pollinations" and profile.get("base_url") == "https://text.pollinations.ai/openai":
+                            profile["base_url"] = "https://gen.pollinations.ai/v1"
+                            migration_needed = True
+                    active = merged.get("provider") if isinstance(merged.get("provider"), dict) else {}
+                    active_id = str(active.get("template") or "openai_compatible")
+                    if active_id == "pollinations" and active.get("base_url") == "https://text.pollinations.ai/openai":
+                        active["base_url"] = "https://gen.pollinations.ai/v1"
+                        if merged.get("llm", {}).get("base_url") == "https://text.pollinations.ai/openai":
+                            merged["llm"]["base_url"] = "https://gen.pollinations.ai/v1"
+                        migration_needed = True
+                    # Migration: preserve the existing active provider/API key in its profile.
+                    if active and active_id not in merged["provider_profiles"]:
+                        llm = merged.get("llm") or {}
+                        profile = dict(active)
+                        for k in ("base_url", "api_key", "model", "temperature", "max_tokens", "timeout", "context_window"):
+                            if (k not in profile or profile.get(k) in (None, "")) and llm.get(k) not in (None, ""):
+                                profile[k] = llm[k]
+                        profile["template"] = active_id
+                        if active_id == "pollinations" and profile.get("base_url") == "https://text.pollinations.ai/openai":
+                            profile["base_url"] = "https://gen.pollinations.ai/v1"
+                        merged["provider_profiles"][active_id] = profile
+                        migration_needed = True
+                    self.data = merged
+                    if migration_needed:
+                        self.save()
+            except Exception:
+                pass
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def set(self, key: str, value: Any) -> None:
+        self.data[key] = value
+        self.save()
+
+    def llm_settings(self) -> dict[str, Any]:
+        return dict(self.data.get("llm") or {})
+
+    def set_llm(self, patch: dict[str, Any]) -> None:
+        llm = self.llm_settings()
+        for k, v in patch.items():
+            llm[k] = v
+        self.data["llm"] = llm
+        self.save()
+
+
+def new_session_id() -> str:
+    return uuid.uuid4().hex[:12]

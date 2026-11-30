@@ -1,0 +1,248 @@
+"""Opt-in, whitelist-only GitHub Releases updater. User data is never in scope."""
+from __future__ import annotations
+import hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, zipfile
+from pathlib import Path, PurePosixPath
+from typing import Any
+from app.version import APP_VERSION, GITHUB_REPO, ROOT
+
+CACHE_TTL = 6 * 60 * 60
+HTTP_TIMEOUT = 4
+MAX_ZIP_BYTES = 80 * 1024 * 1024
+_ALLOWED_TOP = {"requirements.txt", "VERSION", "Start_Nemo_Windows.bat", "start_nemo_linux.sh", "README.md", "README_PL.md", "LICENSE", "NOTICE"}
+_CACHE: dict[str, Any] = {"checked_at_epoch": 0.0, "result": None}
+_LOCK = threading.RLock()
+_APPLY_LOCK = threading.Lock()
+UPDATE_APPLIED = False
+UPDATE_PROGRESS = {"stage":"idle","message":""}
+
+def _set_progress(stage: str, message: str):
+    UPDATE_PROGRESS.update(stage=stage, message=message)
+
+
+def _repo() -> str:
+    return (os.environ.get("NEMO_UPDATE_REPO", "").strip() or GITHUB_REPO).strip().strip("/")
+
+
+def _semver(v: str):
+    v = str(v or "").strip().lstrip("vV")
+    m = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", v)
+    if not m: return None
+    core = tuple(int(x) for x in m.group(1,2,3))
+    pre = m.group(4)
+    return (core, pre)
+
+
+def _is_newer(latest: str, current: str) -> bool:
+    a, b = _semver(latest), _semver(current)
+    if not a or not b: return False
+    if a[0] != b[0]: return a[0] > b[0]
+    if a[1] is None and b[1] is not None: return True
+    if a[1] is not None and b[1] is None: return False
+    if a[1] == b[1]: return False
+    if a[1] is None: return False
+    # SemVer prerelease lexical/numeric ordering
+    aa, bb = a[1].split('.'), b[1].split('.')
+    for x,y in zip(aa,bb):
+        if x == y: continue
+        if x.isdigit() and y.isdigit(): return int(x) > int(y)
+        if x.isdigit(): return True
+        if y.isdigit(): return False
+        return x > y
+    return len(aa) > len(bb)
+
+
+def _base_api(repo: str) -> str:
+    return os.environ.get("NEMO_UPDATE_API_BASE", "https://api.github.com").rstrip("/")
+
+
+def _safe_changelog(body: str) -> str:
+    # Plain text only; frontend also renders through textContent.
+    body = re.sub(r"<[^>]*>", "", str(body or ""))
+    body = re.sub(r"\r\n?", "\n", body)
+    return body[:8000]
+
+
+def _status_base(status: str, checked: str = "") -> dict:
+    return {"status": status, "current_version": APP_VERSION, "latest_version": APP_VERSION,
+            "update_available": False, "release_name": "", "changelog": "", "release_url": "",
+            "zip_url": "", "published_at": "", "checked_at": checked or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def check_update(force: bool = False) -> dict:
+    repo = _repo()
+    now = time.time()
+    with _LOCK:
+        if not force and _CACHE.get("result") is not None and now - float(_CACHE.get("checked_at_epoch", 0)) < CACHE_TTL:
+            return dict(_CACHE["result"])
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        result = _status_base("not_configured")
+        with _LOCK: _CACHE.update(checked_at_epoch=now, result=result)
+        return result
+    try:
+        url = f"{_base_api(repo)}/repos/{repo}/releases/latest"
+        req = urllib.request.Request(url, headers={"User-Agent":"Nemo-Agent", "Accept":"application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as response:
+            if response.status != 200: raise RuntimeError(f"GitHub HTTP {response.status}")
+            release = json.loads(response.read(2_000_000).decode("utf-8"))
+        tag = str(release.get("tag_name") or "").strip()
+        latest = tag.lstrip("vV")
+        if not _semver(latest): raise ValueError("Nieprawidłowy tag wersji release")
+        zip_url = str(release.get("zipball_url") or "")
+        assets = release.get("assets") or []
+        for asset in assets:
+            name = str(asset.get("name") or "").lower()
+            if name.endswith(".zip") and asset.get("browser_download_url"):
+                zip_url = str(asset["browser_download_url"]); break
+        result = _status_base("ok")
+        result.update(latest_version=latest, update_available=_is_newer(latest, APP_VERSION),
+                     release_name=str(release.get("name") or tag)[:300], changelog=_safe_changelog(release.get("body") or ""),
+                     release_url=str(release.get("html_url") or ""), zip_url=zip_url,
+                     published_at=str(release.get("published_at") or ""))
+    except (TimeoutError, urllib.error.URLError, OSError) as e:
+        result = _status_base("offline"); result["error"] = str(e)[:300]
+    except Exception as e:
+        result = _status_base("error"); result["error"] = str(e)[:300]
+    with _LOCK: _CACHE.update(checked_at_epoch=time.time(), result=result)
+    return dict(result)
+
+
+def _safe_zip_name(name: str) -> str | None:
+    # ZIP paths are POSIX-style; reject absolute, drive paths and traversal.
+    n = name.replace("\\", "/")
+    p = PurePosixPath(n)
+    if n.startswith("/") or re.match(r"^[A-Za-z]:", n) or any(part in ("..", "") for part in p.parts):
+        return None
+    if not p.parts: return None
+    return str(p)
+
+
+def _release_root(names: list[str]) -> str:
+    # GitHub ZIPs may include directory records or only file entries.
+    for n in names:
+        s=_safe_zip_name(n)
+        if not s: continue
+        if s.startswith("app/"): return ""
+        marker="/app/"
+        if marker in s: return s.split(marker,1)[0].rstrip("/") + "/"
+        if s.endswith("/app"): return s[:-3].rstrip("/") + "/"
+    return ""
+
+
+def _allowed(rel: str) -> bool:
+    rel=rel.strip("/")
+    return rel.startswith("app/") or rel in _ALLOWED_TOP
+
+
+def _sha(path: Path) -> str | None:
+    if not path.is_file(): return None
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""): h.update(chunk)
+    return h.hexdigest()
+
+
+def _extract_whitelist(zip_path: Path, stage: Path) -> dict:
+    with zipfile.ZipFile(zip_path) as z:
+        infos=z.infolist()
+        names=[i.filename for i in infos]
+        root=_release_root(names)
+        accepted=[]; blocked=[]; total_unpacked=0
+        for info in infos:
+            total_unpacked += max(0, int(info.file_size or 0))
+            if total_unpacked > 160 * 1024 * 1024: raise ValueError("Rozmiar rozpakowanych plików przekracza limit 160 MB")
+            safe=_safe_zip_name(info.filename)
+            if not safe: blocked.append(info.filename); continue
+            rel=safe[len(root):] if root and safe.startswith(root) else safe
+            rel=rel.strip("/")
+            if not rel or not _allowed(rel): continue
+            # Disallow symlinks and special files (Unix mode in ZIP attributes).
+            mode=(info.external_attr >> 16) & 0xFFFF
+            if mode and (mode & 0o170000) not in (0, 0o100000, 0o040000):
+                blocked.append(info.filename); continue
+            if info.is_dir(): continue
+            if rel.startswith("app/") and len(rel.split("/")) < 2: continue
+            dest=stage/rel
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            # Never extract ZIP entries with a path that resolves outside staging.
+            if not dest.resolve().is_relative_to(stage.resolve()): blocked.append(info.filename); continue
+            with z.open(info,"r") as src, dest.open("wb") as dst: shutil.copyfileobj(src,dst)
+            accepted.append(rel)
+    if not (stage/"app").is_dir() or not any(x.startswith("app/") for x in accepted):
+        raise ValueError("ZIP release nie zawiera katalogu app/")
+    if not (stage/"VERSION").is_file(): raise ValueError("ZIP release nie zawiera pliku VERSION")
+    newv=(stage/"VERSION").read_text(encoding="utf-8").strip()
+    if not _semver(newv): raise ValueError("VERSION w archiwum ma nieprawidłowy format")
+    return {"version":newv,"accepted":accepted,"blocked":blocked}
+
+
+def apply_update(release: dict | None = None, root: Path = ROOT) -> dict:
+    global UPDATE_APPLIED
+    if not _APPLY_LOCK.acquire(blocking=False): return {"ok":False,"error":"Aktualizacja już trwa."}
+    temp_root=Path(tempfile.mkdtemp(prefix="nemo_update_"))
+    backup=temp_root/"backup"; stage=temp_root/"stage"; zip_path=temp_root/"release.zip"
+    root=Path(root).resolve()
+    try:
+        _set_progress("download", "Pobieranie…")
+        rel=release or check_update(force=True)
+        if rel.get("status")!="ok" or not rel.get("update_available") or not rel.get("zip_url"):
+            return {"ok":False,"error":"Nie ma dostępnej aktualizacji do instalacji."}
+        req=urllib.request.Request(rel["zip_url"],headers={"User-Agent":"Nemo-Agent"})
+        with urllib.request.urlopen(req,timeout=HTTP_TIMEOUT) as response, zip_path.open("wb") as out:
+            total=0
+            while True:
+                chunk=response.read(1024*1024)
+                if not chunk: break
+                total+=len(chunk)
+                if total>MAX_ZIP_BYTES: raise ValueError("Archiwum ZIP przekracza limit 80 MB")
+                out.write(chunk)
+        _set_progress("verify", "Weryfikacja…")
+        if not zipfile.is_zipfile(zip_path): raise ValueError("Pobrany plik nie jest prawidłowym ZIP-em")
+        stage.mkdir()
+        info=_extract_whitelist(zip_path,stage)
+        if not (stage/"app").is_dir(): raise ValueError("Brak app/ w release ZIP")
+        # Snapshot only the update whitelist; never copy data/workspace/etc.
+        backup.mkdir()
+        if (root/"app").exists(): shutil.copytree(root/"app",backup/"app",symlinks=True)
+        for name in _ALLOWED_TOP:
+            p=root/name
+            if p.is_file(): shutil.copy2(p,backup/name)
+        old_req=_sha(root/"requirements.txt"); new_req=_sha(stage/"requirements.txt")
+        try:
+            _set_progress("files", "Aktualizacja plików…")
+            # app directory is the only recursively replaced path in the whitelist.
+            old_app=root/"app"
+            if old_app.exists(): shutil.rmtree(old_app)
+            shutil.copytree(stage/"app",old_app)
+            for name in _ALLOWED_TOP:
+                src=stage/name
+                if src.is_file(): shutil.copy2(src,root/name)
+            # Confirm VERSION and updater itself remain importable after copy.
+            if (root/"VERSION").read_text(encoding="utf-8").strip()!=info["version"]: raise RuntimeError("Kontrola VERSION po kopiowaniu nie powiodła się")
+            dependencies_changed=old_req!=new_req and new_req is not None
+            pip_result=None
+            if dependencies_changed:
+                _set_progress("dependencies", "Zależności…")
+                p=subprocess.run([sys.executable,"-m","pip","install","-r",str(root/"requirements.txt")],capture_output=True,text=True,timeout=180)
+                pip_result={"ok":p.returncode==0,"output":(p.stdout+"\n"+p.stderr)[-3000:]}
+                if p.returncode: raise RuntimeError("Instalacja zależności zakończyła się błędem: "+pip_result["output"][-500:])
+        except Exception:
+            # Roll back app + update-whitelisted files, not any user directories.
+            if (root/"app").exists(): shutil.rmtree(root/"app",ignore_errors=True)
+            if (backup/"app").exists(): shutil.copytree(backup/"app",root/"app",symlinks=True)
+            for name in _ALLOWED_TOP:
+                saved=backup/name
+                target=root/name
+                if saved.exists(): shutil.copy2(saved,target)
+                elif target.exists():
+                    try: target.unlink()
+                    except Exception: pass
+            raise
+        UPDATE_APPLIED=True
+        _set_progress("done", "Gotowe!")
+        return {"ok":True,"version":info["version"],"dependencies_changed":dependencies_changed,"pip":pip_result,"blocked_zip_entries":info["blocked"],"message":"Aktualizacja plików zakończona. Uruchom ponownie Nemo."}
+    except Exception as e:
+        _set_progress("error", "Błąd aktualizacji: "+str(e)[:500])
+        return {"ok":False,"error":str(e)[:1200]}
+    finally:
+        shutil.rmtree(temp_root,ignore_errors=True)
+        _APPLY_LOCK.release()
