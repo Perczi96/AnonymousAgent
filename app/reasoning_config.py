@@ -83,6 +83,8 @@ def model_family(model: str, provider: str = "") -> str:
         return "qwen"
     if "deepseek" in m or "deepseek" in p:
         return "deepseek"
+    if "nemotron-3-ultra-550b" in m or ("nemotron-3-ultra" in m and p in ("nvidia", "openai", "openai_compatible")):
+        return "nvidia_nemotron_ultra"
     # Google Gemini: nazwa modelu, provider google/gemini, lub OpenRouter google/gemini-*
     if "gemini" in m or p in ("google", "gemini", "google-gemini") or m.startswith("google/"):
         return "gemini"
@@ -105,8 +107,10 @@ def resolve_thinking(level: Any, model: str, provider: str = "", max_tokens: int
     żadnego parametru, żeby uniknąć błędów 400)."""
     lv = normalize_level(level)
     fam = model_family(model, provider)
-    if lv in ("auto", "off"):
+    if lv == "auto":
         return {}
+    if lv == "off":
+        return {"reasoning_effort": "none"} if fam == "nvidia_nemotron_ultra" else {}
     if fam == "anthropic":
         budget = min(BUDGET_MAP.get(lv, 4096), ANTHROPIC_MAX_BUDGET)
         if budget >= max_tokens:
@@ -121,6 +125,13 @@ def resolve_thinking(level: Any, model: str, provider: str = "", max_tokens: int
         return {"thinkingConfig": {"includeThoughts": True, "thinkingBudget": budget}}
     if fam == "qwen":
         return {"enable_thinking": True, "thinking_budget": min(BUDGET_MAP.get(lv, 4096), 38912)}
+    if fam == "nvidia_nemotron_ultra":
+        if lv == "low":
+            # NVIDIA hosted API currently documents none/medium/high; low is its efficient medium mode.
+            return {"reasoning_effort": "medium"}
+        if lv == "medium": return {"reasoning_effort": "medium"}
+        if lv in ("high", "max"): return {"reasoning_effort": "high"}
+        return {"reasoning_effort": "none"}
     if fam == "deepseek":
         if "r1" in (model or "").lower() or "reasoner" in (model or "").lower():
             return {"reasoning_effort": EFFORT_MAP.get(lv, "high")}
@@ -145,6 +156,8 @@ def capabilities(provider: str, model: str) -> dict[str, Any]:
         return {"supports": True, "mode": "budget", "levels": ["auto", "off", "low", "medium", "high", "max"]}
     if fam == "qwen":
         return {"supports": True, "mode": "budget", "levels": ["auto", "off", "low", "medium", "high", "max"]}
+    if fam == "nvidia_nemotron_ultra":
+        return {"supports": True, "mode": "effort", "levels": ["auto", "off", "low", "medium", "high", "max"]}
     if fam == "deepseek":
         r1 = "r1" in (model or "").lower() or "reasoner" in (model or "").lower()
         return {"supports": True, "mode": "effort", "levels": EFFORT_LEVELS_XHIGH if r1 else ["auto", "off", "low", "medium", "high"]}

@@ -146,7 +146,7 @@
     .nemo-update-overlay.open{display:flex}.nemo-update-modal{width:min(540px,100%);max-height:90vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 38px rgba(0,0,0,.28)}
     .nemo-update-modal header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.nemo-update-modal h2{font-size:16px;margin:0}.nemo-update-modal header button{font-size:22px;background:transparent;border:0;color:var(--muted)}.nemo-update-body{padding:14px 16px}.nemo-update-changelog{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;padding:10px;background:var(--panel2);border-radius:8px;font-size:12px}.nemo-update-body button{margin-top:8px}.nemo-update-body #nemoUpdateProgress{font-size:12px;min-height:1.4em}.nemo-update-body a{display:inline-block;margin:8px 0;color:var(--accent)}
 </style>
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261130-v1polish1">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261130-v101-release">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -176,14 +176,6 @@
         <option value="workspace">Tylko folder roboczy</option>
         <option value="local">Pełny dostęp do komputera</option>
         <option value="full">Pełny dostęp (bez ograniczeń)</option>
-      </select>
-      <select id="thinkingLevel">
-        <option value="auto">Auto (domyślny dla modelu)</option>
-        <option value="off">Wyłączone</option>
-        <option value="low">Niskie</option>
-        <option value="medium">Średnie</option>
-        <option value="high">Wysokie</option>
-        <option value="max">Maksymalne</option>
       </select>
       <label class="inline-check" title="Tryb dokładny: plan + weryfikacja (kosztuje 1 dodatkowe wywołanie LLM)" style="font-size:11px">
         <input type="checkbox" id="exactMode" /> 🔍 Tryb dokładny
@@ -414,7 +406,7 @@ function renderMcpServers(){
       <div class="row" style="gap:6px;margin-top:6px;">
         <button type="button" class="small" onclick="mcpTest(${i})">${esc(t('mcpTest'))}</button>
         <button type="button" class="small danger" onclick="mcpRemove(${i})">${esc(t('mcpRemove'))}</button>
-        <span class="hint" id="mcpStatus_${i}" style="margin:0;"></span>
+        <span class="hint mcp-status" id="mcpStatus_${i}" style="margin:0;">Status nieznany — kliknij Testuj</span>
       </div>
     </div>`;
   }).join('');
@@ -440,9 +432,21 @@ async function mcpTest(i){
   try{
     const r=await fetch('/api/mcp/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server:s})});
     const d=await r.json();
-    if(d.ok){ if(el) el.textContent=`${t('mcpOk')}: ${(d.tools||[]).length} ${t('mcpTools')}`; }
+    if(d.ok){ if(el) el.textContent=`Połączono · ${(d.tools||[]).length} narzędzi`; }
     else { if(el) el.textContent='Błąd: '+(d.error||''); }
   }catch(e){ if(el) el.textContent='Błąd: '+e; }
+}
+async function mcpRefreshStatus(){
+  const servers=getMcpServers(); if(!servers.length)return;
+  servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(el)el.textContent=s.enabled===false?'Wyłączony':'Sprawdzam połączenie…';});
+  try{
+    const r=await fetch('/api/mcp/status',{cache:'no-store'});const d=await r.json();const statuses=d.statuses||[];
+    servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(!el)return;const st=statuses.find(x=>x.name===s.name)||statuses[i];
+      if(s.enabled===false){el.textContent='Wyłączony';return;}
+      if(st&&st.ok)el.textContent='Połączono · '+(st.tools||0)+' narzędzi';
+      else el.textContent='Błąd połączenia: '+((st&&st.error)||'brak statusu');
+    });
+  }catch(e){servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(el)el.textContent='Błąd statusu: '+e.message;});}
 }
 
 const PROVIDER_CATALOG={
@@ -602,7 +606,6 @@ function loadForm(){
   document.getElementById('contextWindow').value = parseInt(cw||0,10) || 0;
   document.getElementById('accessMode').value=accessMode||settings.default_access_mode||'workspace';
   document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';
-  const tlm=document.getElementById('thinkingLevelModal'); if(tlm) tlm.value=document.getElementById('thinkingLevel').value;
   const abr=document.getElementById('askBeforeRisky'); if(abr) abr.checked = settings.ask_before_risky===true;
   const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;
   const autoUpdate=document.getElementById('nemoAutoUpdateCheck');if(autoUpdate)autoUpdate.checked=settings.auto_update_check!==false;
@@ -619,6 +622,7 @@ function loadForm(){
   renderFallbackChain(settings);
   renderMcpServers();
   loadPresetManage();
+  if(window.NemoAddons&&window.NemoAddons.refreshThinking) window.NemoAddons.refreshThinking();
 }
 
 async function saveSettings(){
@@ -642,7 +646,6 @@ async function saveSettings(){
   settings.system_prompt_enabled=document.getElementById('systemPromptEnabled').checked;
   settings.default_access_mode=document.getElementById('accessMode').value;
   settings.default_thinking_level=document.getElementById('thinkingLevel').value;
-  const tlm=document.getElementById('thinkingLevelModal'); if(tlm) tlm.value=settings.default_thinking_level;
   const abr=document.getElementById('askBeforeRisky'); if(abr) settings.ask_before_risky=abr.checked;
   settings.mcp_servers=getMcpServers();
   settings.auto_update_check=document.getElementById('nemoAutoUpdateCheck')?.checked!==false;
@@ -684,6 +687,7 @@ async function saveSettings(){
     applyTheme(); applyLang(); loadForm();
     hint.textContent=t('saved')+' Zmiany portu/LAN wymagają restartu; wybór przeglądarki wymaga ponownego uruchomienia Chromium.';
     refreshNetworkInfo();
+    if(typeof mcpRefreshStatus==='function') mcpRefreshStatus();
   }catch(e){ hint.textContent=t('saveErr')+' '+e; }
 }
 
@@ -1003,7 +1007,7 @@ async function refreshNetworkInfo(){
  try{const r=await fetch("/api/network/info",{cache:"no-store"});const d=await r.json();
    urls.replaceChildren();
    if(!d.urls?.length){urls.textContent="Nie wykryto adresu LAN. Upewnij się, że laptop jest połączony z Wi‑Fi.";qr.innerHTML="";return;}
-   d.urls.forEach(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.display="block";a.style.wordBreak="break-all";a.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(u).then(()=>toast("Adres skopiowany"));};urls.appendChild(a);});
+   const qrUrl=d.qr_url||d.urls[0];(qrUrl?[qrUrl]:d.urls).forEach(u=>{const a=document.createElement("a");a.href=u;a.textContent=u;a.style.display="block";a.style.wordBreak="break-all";a.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(u).then(()=>toast("Adres skopiowany"));};urls.appendChild(a);});
    const note=document.createElement("p");note.className="hint";note.textContent=d.lan_active===false?"Tryb LAN nie jest aktywny (lub serwer wymaga restartu). Włącz LAN i zrestartuj Nemo, zanim połączysz się z iPhone'a.":"LAN: aktywny. W razie blokady UFW sprawdź regułę portu.";
    urls.appendChild(note);qr.innerHTML=d.qr_svg||"";qr.setAttribute("aria-label","Kod QR do adresu Nemo");
  }catch(e){urls.textContent="Nie udało się pobrać adresu LAN: "+e;qr.innerHTML="";}
@@ -1373,6 +1377,7 @@ async function resumeControl(){
 async function syncTakeoverState(id){try{const r=await fetch('/api/chat/status/'+encodeURIComponent(id),{cache:'no-store'});if(r.ok){const d=await r.json();setTakeoverUi(!!d.paused);if(d.paused){setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}}}catch(_e){}}
 // ---------- nowy UI: sidebar, modal ustawień, powitanie, presety w modalu ----------
 function switchTab(tab){
+  if(tab==='mcp' && typeof mcpRefreshStatus==='function') mcpRefreshStatus();
   document.querySelectorAll('.modal-tab').forEach(b=>{ if(b) b.classList.toggle('active', b.dataset.tab===tab); });
   document.querySelectorAll('.modal-tab-panel').forEach(p=>{ if(p) p.classList.toggle('active', p.id==='tab-'+tab); });
 }
@@ -1485,7 +1490,6 @@ document.getElementById('shutdownBtn').addEventListener('click', shutdownApp);
 document.getElementById('thinkingLevel').addEventListener('change', changeThinking);
 document.getElementById('refreshModelsBtn').addEventListener('click', refreshModels);
 document.getElementById('modelPicker').addEventListener('change', (e)=>{ if(e.target.value) document.getElementById('modelName').value=e.target.value; });
-document.getElementById('thinkingLevelModal').addEventListener('change', (e)=>{ document.getElementById('thinkingLevel').value=e.target.value; changeThinking(); });
 document.getElementById('historySearch').addEventListener('input', ()=>{ clearTimeout(window.__hsT); window.__hsT=setTimeout(loadSessions, 250); });
 document.getElementById('historySearchClear').addEventListener('click', ()=>{ document.getElementById('historySearch').value=''; loadSessions(); });
 document.getElementById('uiLang').addEventListener('change', ()=>{ settings.ui_language=document.getElementById('uiLang').value; applyLang(); });
@@ -1521,97 +1525,64 @@ document.querySelectorAll('.modal-tab').forEach(b=>{ b.addEventListener('click',
 // Memory category filter state
 let currentMemoryFilter = 'all';
 
+const MEMORY_MAX_CHARS=100000;
+function updateMemoryCounter(textarea,countId,hintId){
+  const count=document.getElementById(countId),hint=document.getElementById(hintId);
+  const n=(textarea?.value||'').length;
+  if(count)count.textContent=n.toLocaleString('pl-PL')+' / '+MEMORY_MAX_CHARS.toLocaleString('pl-PL');
+  if(hint)hint.textContent=n>8000?'Bardzo długie wpisy w stałej pamięci zwiększają zużycie tokenów. Większe pliki lepiej przechowywać w workspace/.':'';
+}
+const memoryTextEl=document.getElementById('memoryText');
+if(memoryTextEl){memoryTextEl.maxLength=MEMORY_MAX_CHARS;memoryTextEl.addEventListener('input',()=>updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint'));updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint');}
 async function loadMemory(){
   const list=document.getElementById('memoryList');if(!list)return;list.textContent='Ładowanie pamięci…';
   try{
     const q=(document.getElementById('memorySearch')?.value||'').trim();
-    const cat = currentMemoryFilter !== 'all' ? currentMemoryFilter : '';
-    let url = '/api/memory';
-    const params = new URLSearchParams();
-    if(q) params.append('q', q);
-    if(cat) params.append('category', cat);
-    if(params.toString()) url += '?' + params.toString();
-    const r=await fetch(url);
-    const d=await r.json();
-    list.replaceChildren();
-    
-    // Category labels for display
-    const catLabels = {
-      'user': '👤 Użytkownik',
-      'project': '📁 Projekt',
-      'episodic': '📚 Lekcje',
-      'knowledge': '🧠 Wiedza',
-    };
-    
+    const cat=currentMemoryFilter!=='all'?currentMemoryFilter:'';
+    const params=new URLSearchParams();if(q)params.append('q',q);if(cat)params.append('category',cat);
+    const r=await fetch('/api/memory'+(params.toString()?'?'+params.toString():''));if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();list.replaceChildren();
+    const catLabels={'user':'👤 Użytkownik','project':'📁 Projekt','episodic':'📚 Lekcje','knowledge':'🧠 Wiedza'};
     (d.items||[]).slice().reverse().forEach(item=>{
-      const card=document.createElement('div');
-      card.className='memory-item';
-      
-      const content=document.createElement('div');
-      content.className='memory-content';
-      content.textContent=item.text||'';
-      
-      const cat = item.category || 'knowledge';
-      const catLabel = catLabels[cat] || cat;
-      const projectInfo = item.project ? ` · projekt: ${item.project}` : '';
-      const meta=document.createElement('div');
-      meta.className='memory-meta';
-      meta.innerHTML = `<span class="memory-category" style="background:var(--accent);color:var(--accent-text);padding:1px 6px;border-radius:4px;font-size:10px;margin-right:6px">${esc(catLabel)}</span>` +
-        `${esc((item.tags||[]).join(', '))}${projectInfo} · ${new Date((item.created_at||0)*1000).toLocaleString()}`;
-      
-      const del=document.createElement('button');
-      del.className='small danger';
-      del.type='button';
-      del.textContent='Usuń';
-      del.addEventListener('click',async()=>{
-        if(!confirm('Usunąć tę pamięć?'))return;
-        await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'DELETE'});
-        loadMemory();
+      const card=document.createElement('div');card.className='memory-item';
+      const content=document.createElement('div');content.className='memory-content';content.textContent=item.text||'';
+      const long=(item.text||'').length>400||(item.text||'').split('\n').length>6;
+      if(long)content.classList.add('memory-collapsed');
+      const meta=document.createElement('div');meta.className='memory-meta';
+      const catLabel=catLabels[item.category||'knowledge']||item.category||'Wiedza';
+      meta.innerHTML=`<span class="memory-category">${esc(catLabel)}</span> ${esc((item.tags||[]).join(', '))}${item.project?' · projekt: '+esc(item.project):''} · ${new Date((item.created_at||0)*1000).toLocaleString()}`;
+      const actions=document.createElement('div');actions.className='memory-actions';
+      if(long){const toggle=document.createElement('button');toggle.type='button';toggle.className='small memory-expand';toggle.textContent='Pokaż więcej';toggle.setAttribute('aria-expanded','false');toggle.addEventListener('click',()=>{const collapsed=content.classList.toggle('memory-collapsed');toggle.textContent=collapsed?'Pokaż więcej':'Zwiń';toggle.setAttribute('aria-expanded',collapsed?'false':'true');});actions.appendChild(toggle);}
+      const edit=document.createElement('button');edit.type='button';edit.className='small';edit.textContent='Edytuj';
+      edit.addEventListener('click',()=>{
+        const area=document.createElement('textarea');area.className='memory-edit';area.maxLength=MEMORY_MAX_CHARS;area.value=item.text||'';area.rows=6;
+        const count=document.createElement('div');count.className='hint memory-edit-count';
+        const hint=document.createElement('div');hint.className='hint memory-edit-hint';
+        const update=()=>{count.textContent=area.value.length.toLocaleString('pl-PL')+' / '+MEMORY_MAX_CHARS.toLocaleString('pl-PL');hint.textContent=area.value.length>8000?'Bardzo długie wpisy w stałej pamięci zwiększają zużycie tokenów. Większe pliki lepiej przechowywać w workspace/.':'';};
+        area.addEventListener('input',update);update();
+        const controls=document.createElement('div');controls.className='memory-edit-actions';
+        const save=document.createElement('button');save.type='button';save.className='small primary';save.textContent='Zapisz';
+        const cancel=document.createElement('button');cancel.type='button';cancel.className='small';cancel.textContent='Anuluj';
+        save.addEventListener('click',async()=>{const text=area.value.trim();if(!text){alert('Treść pamięci nie może być pusta.');return;}save.disabled=true;try{const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});if(!rr.ok){const dd=await rr.json().catch(()=>({}));throw new Error(dd.error||'HTTP '+rr.status);}loadMemory();}catch(e){alert('Błąd edycji pamięci: '+e);save.disabled=false;}});
+        cancel.addEventListener('click',()=>loadMemory());controls.append(save,cancel);
+        content.replaceWith(area);meta.after(count,hint,controls);actions.replaceChildren();
       });
-      card.append(content,meta,del);
-      list.appendChild(card);
+      const del=document.createElement('button');del.type='button';del.className='small danger';del.textContent='Usuń';del.addEventListener('click',async()=>{if(!confirm('Usunąć tę pamięć?'))return;const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'DELETE'});if(rr.ok)loadMemory();else alert('Nie udało się usunąć wpisu.');});
+      actions.append(edit,del);card.append(content,meta,actions);list.appendChild(card);
     });
-    
-    if(!d.items?.length){
-      const empty=document.createElement('div');
-      empty.className='hint';
-      empty.textContent='Brak zapisanych pamięci' + (currentMemoryFilter !== 'all' ? ` w kategorii ${catLabels[currentMemoryFilter] || currentMemoryFilter}` : '') + '.';
-      list.appendChild(empty);
-    }
+    if(!d.items?.length){const empty=document.createElement('div');empty.className='hint';empty.textContent='Brak zapisanych pamięci'+(currentMemoryFilter!=='all'?' w kategorii '+(catLabels[currentMemoryFilter]||currentMemoryFilter):'')+'.';list.appendChild(empty);}
   }catch(e){list.textContent='Nie udało się wczytać pamięci: '+e;}
 }
-
 // Memory filter buttons
-document.querySelectorAll('.memory-filter-btn').forEach(btn=>{
-  btn.addEventListener('click', ()=>{
-    document.querySelectorAll('.memory-filter-btn').forEach(b=>b.classList.remove('active'));
-    btn.classList.add('active');
-    currentMemoryFilter = btn.dataset.filter;
-    loadMemory();
-  });
-});
-
+document.querySelectorAll('.memory-filter-btn').forEach(btn=>{btn.addEventListener('click',()=>{document.querySelectorAll('.memory-filter-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');currentMemoryFilter=btn.dataset.filter;loadMemory();});});
 document.getElementById('memoryRefresh')?.addEventListener('click',loadMemory);
 document.getElementById('memorySearch')?.addEventListener('input',()=>{clearTimeout(window.__memT);window.__memT=setTimeout(loadMemory,250);});
 document.getElementById('memorySave')?.addEventListener('click',async()=>{
-  const text=document.getElementById('memoryText').value.trim();
-  if(!text)return;
-  const tags=document.getElementById('memoryTags').value.split(',').map(x=>x.trim()).filter(Boolean);
-  const category=document.getElementById('memoryCategory').value;
-  const project=document.getElementById('memoryProject').value.trim();
-  try{
-    const r=await fetch('/api/memory',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({text, tags, category, project})
-    });
-    if(!r.ok)throw new Error('HTTP '+r.status);
-    document.getElementById('memoryText').value='';
-    document.getElementById('memoryTags').value='';
-    document.getElementById('memoryProject').value='';
-    loadMemory();
-  }catch(e){alert('Błąd zapisu pamięci: '+e);}
+  const text=document.getElementById('memoryText').value.trim();if(!text)return;
+  const tags=document.getElementById('memoryTags').value.split(',').map(x=>x.trim()).filter(Boolean),category=document.getElementById('memoryCategory').value,project=document.getElementById('memoryProject').value.trim();
+  try{const r=await fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,tags,category,project})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'HTTP '+r.status);}document.getElementById('memoryText').value='';document.getElementById('memoryTags').value='';document.getElementById('memoryProject').value='';updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint');loadMemory();}catch(e){alert('Błąd zapisu pamięci: '+e);}
 });
+
 document.getElementById('apiKeyToggle').addEventListener('click', toggleApiKey);
 document.getElementById('apiKeyClear').addEventListener('click', ()=>{if(!confirm('Usunąć zapisany klucz API dla tego providera?'))return;document.getElementById('apiKey').value='';settings.provider=settings.provider||{};settings.provider.clear_api_key=true;document.getElementById('apiKey').placeholder='Klucz usunięty — zapisz ustawienia';});
 document.getElementById('providerTemplate').addEventListener('change',e=>providerSwitch(e.target.value));
@@ -1675,7 +1646,7 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261130-v1polish1"></script>
+<script src="/static/nemo_addons.js?v=20261130-v101-release"></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -1726,9 +1697,8 @@ init();
         <h4 style="margin:12px 0 6px 0">Statystyki niezawodności providerów</h4>
         <div id="providerStatsContainer" class="hint">Ładowanie...</div>
       </section>
-      <div class="row" style="margin-top:8px">
-        <div style="flex:1"><label for="thinkingLevelModal">Poziom myślenia</label><select id="thinkingLevelModal"><option value="auto">Auto (domyślny dla modelu)</option><option value="off">Wyłączone</option><option value="low">Niskie</option><option value="medium">Średnie</option><option value="high">Wysokie</option><option value="max">Maksymalne</option></select></div>
-        <div class="hint" id="h_thinking">Poziom myślenia można zmieniać również z paska głównego.</div>
+      <div class="row reasoning-setting" style="margin-top:8px">
+        <div style="flex:1"><label for="thinkingLevel">Tryb myślenia (Reasoning)</label><select id="thinkingLevel"><option value="auto">Auto (domyślny dla modelu)</option><option value="off">Wyłączone</option><option value="low">Niskie</option><option value="medium">Średnie</option><option value="high">Wysokie</option><option value="max">Maksymalne</option></select><div class="hint" id="h_thinking">Ustawia poziom dodatkowego rozumowania modelu, jeśli wybrany model/provider go obsługuje.</div></div>
       </div>
     </div>
     <div id="tab-instr" class="modal-tab-panel">
@@ -1778,7 +1748,8 @@ init();
         <button type="button" class="memory-filter-btn" data-filter="knowledge">🧠 Wiedza</button>
       </div>
       <div class="memory-form" style="display:flex;flex-direction:column;gap:6px">
-        <textarea id="memoryText" rows="3" placeholder="Dodaj nową zapamiętaną informację..."></textarea>
+        <textarea id="memoryText" rows="3" maxlength="100000" placeholder="Dodaj nową zapamiętaną informację..."></textarea>
+        <div class="memory-counter-row"><span id="memoryCharCount" class="hint">0 / 100 000</span><span id="memoryLongHint" class="hint" role="status"></span></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <input id="memoryTags" placeholder="Tagi (oddzielone przecinkami)" style="flex:1;min-width:150px"/>
           <select id="memoryCategory" style="min-width:140px">

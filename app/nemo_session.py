@@ -468,6 +468,8 @@ class NemoSession:
         self._plan_execution_instruction: str = ""
         self.interrupted: bool = False
         self.tools: Optional[ToolCollection] = None
+        self._mcp_config_sig: str | None = None
+        self.mcp_status: list[dict[str, Any]] = []
         self.sentinel = None
         self.audit = None
         from app.approvals import ApprovalManager
@@ -801,8 +803,9 @@ class NemoSession:
         if access_mode and access_mode != self.access_mode:
             self.access_mode = access_mode
             rebuild_tools = True
-        if thinking_level is not None and str(thinking_level) != str(getattr(self, "thinking_level", "off")):
-            self.thinking_level = str(thinking_level)
+        desired_thinking = thinking_level if thinking_level is not None else app_settings.get("default_thinking_level")
+        if desired_thinking is not None and str(desired_thinking) != str(getattr(self, "thinking_level", "off")):
+            self.thinking_level = str(desired_thinking)
             rebuild_llm = True
         if exact_mode is not None:
             self.exact_mode = bool(exact_mode)
@@ -850,7 +853,7 @@ class NemoSession:
 
     async def refresh_mcp_tools(self, force: bool = False) -> None:
         sig = self._mcp_signature()
-        if not force and sig == self._mcp_config_sig:
+        if not force and sig == self._mcp_config_sig and any(str(getattr(t, "name", "")).startswith("mcp__") for t in (self.tools or [])):
             return
         self._mcp_config_sig = sig
         try:

@@ -356,7 +356,9 @@
   }
 
   // ---------------- reasoning capabilities ----------------
+  var thinkingRequestId = 0;
   function wireThinking(){
+    var requestId = ++thinkingRequestId;
     var tl = $('#thinkingLevel');
     if(!tl) return;
     var modelInp = $('#modelName');
@@ -364,28 +366,19 @@
     function update(){
       var m = modelInp ? modelInp.value : '';
       var p = provInp ? provInp.value : '';
+      var saved = tl.value || (settings && settings.default_thinking_level) || 'auto';
       fetchJSON('/api/model/capabilities?provider=' + encodeURIComponent(p) + '&model=' + encodeURIComponent(m))
         .then(function(d){
+          if(requestId !== thinkingRequestId) return;
           var note = $('#thinkingNoSupport');
-          if(d && d.supports === false){
-            if(note) note.style.display = 'block';
-            tl.disabled = true;
-            tl.innerHTML = '<option value="auto">Auto</option><option value="off">Wyłączony</option>';
-            tl.value = tl.options[0] ? tl.options[0].value : '';
-          } else {
-            if(note) note.style.display = 'none';
-            tl.disabled = false;
-            var levels = (d && d.levels && d.levels.length) ? d.levels : ['auto','off','low','medium','high','max'];
-            var cur = tl.value;
-            tl.innerHTML = '';
-            levels.forEach(function(l){
-              var o = doc.createElement('option');
-              o.value = l;
-              o.textContent = labelForLevel(l);
-              tl.appendChild(o);
-            });
-            if(levels.indexOf(cur) < 0) tl.value = levels[0] || 'auto';
-          }
+          var caps = (d && d.capabilities) || d || {};
+          var levels = (caps.levels && caps.levels.length) ? caps.levels.slice() : ['auto','off','low','medium','high','max'];
+          // Don't discard a saved value just because the provider reports conservative capabilities.
+          if(levels.indexOf(saved) < 0) levels.push(saved);
+          tl.innerHTML = '';
+          levels.forEach(function(l){ var o=doc.createElement('option');o.value=l;o.textContent=labelForLevel(l);tl.appendChild(o); });
+          tl.value=saved;tl.disabled=false;
+          if(note) note.style.display=(caps.supports===false)?'block':'none';
         }).catch(function(){});
     }
     if(modelInp) modelInp.addEventListener('input', update);
@@ -662,6 +655,7 @@
       clearPlan: function(){state.plan=null;renderPlan();},
       loadPresets: loadPresets,
       loadSkills: loadSkills,
+      refreshThinking: wireThinking,
       showApproval: showApproval
     };
   }

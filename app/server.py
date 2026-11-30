@@ -347,12 +347,18 @@ def create_app() -> FastAPI:
             port=int(runtime.get("port") or port)
         except Exception: pass
         ips=_local_ips()
-        urls=["http://"+ip+":"+str(port)+"/" for ip in ips]
-        try:
-            runtime=json.loads((ROOT/"data"/"runtime.json").read_text(encoding="utf-8"))
-            lan_active=bool(runtime.get("lan_url"))
-        except Exception: lan_active=bool(network.get("lan_enabled",True))
-        return {"ok":True,"port":port,"lan_enabled":bool(network.get("lan_enabled",True)),"lan_active":lan_active,"ips":ips,"urls":urls,"pin_enabled":bool(network.get("pin_hash")),"qr_svg":_qr_svg(urls[0]) if urls else ""}
+        runtime={}
+        try:runtime=json.loads((ROOT/"data"/"runtime.json").read_text(encoding="utf-8"))
+        except Exception:pass
+        lan_url=str(runtime.get("lan_url") or "").strip()
+        lan_active=bool(lan_url and lan_url.lower().startswith("https://"))
+        if lan_active:
+            urls=[lan_url]
+        elif network.get("lan_enabled",True):
+            urls=["https://"+ip+":"+str(port)+"/" for ip in ips]
+        else:
+            urls=["http://"+ip+":"+str(port)+"/" for ip in ips]
+        return {"ok":True,"port":port,"lan_enabled":bool(network.get("lan_enabled",True)),"lan_active":lan_active,"ips":ips,"urls":urls,"qr_url":urls[0] if urls else "","pin_enabled":bool(network.get("pin_hash")),"qr_svg":_qr_svg(urls[0]) if urls else ""}
 
     @app.get("/manifest.webmanifest")
     async def manifest():
@@ -485,11 +491,14 @@ def create_app() -> FastAPI:
                 settings_store.data["providers"] = body["providers"]
             settings_store.save()
             with SESSION_LOCK:
-                for s in SESSIONS.values():
-                    try:
-                        s.update_settings(settings_store.data, llm_config=settings_store.data.get("llm"), touch=False)
-                    except Exception:
-                        pass
+                active_sessions=list(SESSIONS.values())
+            for s in active_sessions:
+                try:
+                    s.update_settings(settings_store.data, thinking_level=settings_store.data.get("default_thinking_level"), llm_config=settings_store.data.get("llm"), touch=False)
+                    if "mcp_servers" in body:
+                        await s.refresh_mcp_tools(force=True)
+                except Exception:
+                    pass
         out=_redact_credentials(settings_store.data)
         nw=out.setdefault("app_network",{}); nw["pin_set"]=bool(nw.get("pin_hash")); nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin",None)
         return {"ok": True, "settings": out}
@@ -514,6 +523,7 @@ def create_app() -> FastAPI:
     async def memory_save(req: Request):
         body=await req.json();text=(body.get("text") or "").strip()
         if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
+        if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
         path=ROOT / "data" / "memory.json";path.parent.mkdir(parents=True,exist_ok=True)
         try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
         except Exception:items=[]
@@ -522,8 +532,23 @@ def create_app() -> FastAPI:
         if cat not in {"user", "project", "episodic", "knowledge"}:
             cat = "knowledge"
         project = (body.get("project") or "").strip()
-        rec={"id":uuid.uuid4().hex[:12],"text":text[:10000],"tags":[str(t)[:60] for t in (body.get("tags") or [])[:30]],"category":cat,"project":project,"created_at":time.time()}
+        rec={"id":uuid.uuid4().hex[:12],"text":text[:100000],"tags":[str(t)[:60] for t in (body.get("tags") or [])[:30]],"category":cat,"project":project,"created_at":time.time()}
         items.append(rec);tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
+        return {"ok":True,"item":rec}
+
+    @app.put("/api/memory/{memory_id}")
+    async def memory_update(memory_id: str, req: Request):
+        body=await req.json();text=(body.get("text") or "").strip()
+        if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
+        if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
+        path=ROOT / "data" / "memory.json"
+        try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
+        except Exception:items=[]
+        import time
+        rec=next((x for x in items if str(x.get("id"))==memory_id),None)
+        if rec is None:return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
+        rec["text"]=text;rec["updated_at"]=time.time()
+        tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
         return {"ok":True,"item":rec}
 
     @app.delete("/api/memory/{memory_id}")
@@ -1126,14 +1151,25 @@ def create_app() -> FastAPI:
         except TimeoutError as e:
             return {"ok": False, "error": f"Timeout polaczenia z serwerem MCP: {e}"}
         except Exception as e:
-            return {"ok": False, "error": str(e)[:500]}
+            try:
+                from app.mcp_manager import _friendly_mcp_error
+                safe_error=_friendly_mcp_error(e, server if isinstance(server,dict) else None)
+            except Exception:
+                safe_error="Błąd połączenia z serwerem MCP."
+            return {"ok": False, "error": safe_error}
 
     @app.get("/api/mcp/status")
     async def mcp_status(session_id: str | None = None):
         if session_id:
             _, sess = get_or_create_session(session_id)
-            return {"ok": True, "statuses": getattr(sess, "mcp_status", [])}
-        return {"ok": True, "statuses": []}
+            await sess.refresh_mcp_tools(force=True)
+            return {"ok": True, "statuses": getattr(sess, "mcp_status", []), "tool_names": [t.name for t in (sess.tools or []) if str(t.name).startswith("mcp__")]}
+        try:
+            from app.mcp_manager import build_mcp_tools
+            _, statuses = await build_mcp_tools(settings_store.data.get("mcp_servers") or [])
+            return {"ok": True, "statuses": statuses}
+        except Exception as e:
+            return {"ok": False, "statuses": [{"name":"MCP", "enabled":True, "ok":False, "tools":0, "error":str(e)[:200]}]}
 
     @app.get("/api/background/processes")
     async def background_processes():

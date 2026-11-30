@@ -86,7 +86,7 @@ def select_relevant_memories(
     query: str,
     current_project: str = "",
     max_entries: int = 5,
-    max_total_chars: int = 700,
+    max_total_chars: int = 8000,
 ) -> list[dict[str, Any]]:
     """Wybiera najbardziej trafne wpisy pamięci dla danego zapytania.
     
@@ -95,7 +95,7 @@ def select_relevant_memories(
         query: Zapytanie użytkownika (ostatnia wiadomość)
         current_project: Nazwa aktualnego projektu (jeśli znana)
         max_entries: Maksymalna liczba wpisów (domyślnie 5)
-        max_total_chars: Maksymalna łączna długość (domyślnie ~700 znaków)
+        max_total_chars: Maksymalna łączna długość (domyślnie 8000 znaków)
     
     Returns:
         Lista wybranych wpisów pamięci (posortowana od najbardziej trafnej)
@@ -124,11 +124,18 @@ def select_relevant_memories(
     selected = []
     total_chars = 0
     for score, entry in scored[:max_entries * 2]:  # bierz trochę więcej na start
-        text_len = len(entry.get("text", ""))
-        if total_chars + text_len > max_total_chars and selected:
+        remaining=max_total_chars-total_chars
+        if remaining<=0:
+            break
+        text=str(entry.get("text", ""))
+        if len(text)>remaining:
+            clipped=dict(entry)
+            clipped["text"]=text[:max(0,remaining-24)].rstrip()+"\n[… wpis skrócony …]"
+            selected.append(clipped)
+            total_chars=max_total_chars
             break
         selected.append(entry)
-        total_chars += text_len
+        total_chars += len(text)
         if len(selected) >= max_entries:
             break
     

@@ -546,3 +546,37 @@ html,body{overflow-x:hidden}
 .nemo-plan-retry{color:var(--warn);font-weight:600;}
 
 @media(max-width:480px){.composer{padding-left:8px;padding-right:8px}.plan-first-toggle{font-size:12px;max-width:100%;}.plan-first-row{max-width:100%;}.composer-inner{min-width:0;}}
+
+/* v1.0.1: large-note ergonomics + iPhone safe areas */
+.memory-content,.memory-edit{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;min-width:0;max-width:100%;}
+.memory-content.memory-collapsed{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden;max-height:9em;}
+.memory-item{grid-template-columns:minmax(0,1fr);}
+.memory-meta{min-width:0;overflow-wrap:anywhere;}
+.memory-actions,.memory-edit-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center;}
+.memory-actions button,.memory-edit-actions button{min-height:38px;}
+.memory-edit{width:100%;font:inherit;font-size:16px;line-height:1.45;resize:vertical;min-height:120px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);}
+.memory-counter-row{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;justify-content:space-between;}
+.memory-counter-row #memoryLongHint{flex:1 1 100%;}
+.memory-edit-count{font-variant-numeric:tabular-nums;}
+.reasoning-setting select{min-height:42px;max-width:100%;}
+@media(max-width:768px){
+ html,body{height:100dvh;min-height:100dvh;}
+ .app{height:100dvh;min-height:0;}
+ .topbar{padding-top:calc(5px + env(safe-area-inset-top));}
+ .composer{padding-bottom:calc(8px + env(safe-area-inset-bottom));}
+ #input,textarea,input,select{font-size:16px!important;}
+ button{min-height:40px;}
+ #sendBtn,#stopBtn,#saveBtn,.memory-actions button,.memory-edit-actions button{min-height:44px;}
+ #settingsModal .modal{display:flex;flex-direction:column;height:100dvh;max-height:100dvh;overflow:hidden;}
+ #settingsModal .modal-header,#settingsModal .modal-tabs{flex:0 0 auto;}
+ #settingsModal .modal-tabs{overflow-x:auto;overscroll-behavior-x:contain;}
+ #settingsModal .modal-tab-panel{display:none;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+ #settingsModal .modal-tab-panel.active{display:block;}
+ #settingsModal .modal-footer{flex:0 0 auto;position:sticky;bottom:0;padding-bottom:calc(8px + env(safe-area-inset-bottom));}
+ #nemoUpdateModal .nemo-update-modal{height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));max-height:none;overflow-y:auto;overscroll-behavior:contain;padding-bottom:env(safe-area-inset-bottom);}
+ .memory-item{gap:7px;}
+ .memory-actions{justify-content:flex-start;}
+ .memory-content.memory-collapsed{max-height:8.5em;}
+}
+
+.memory-item button{grid-column:auto;grid-row:auto;align-self:auto;}
