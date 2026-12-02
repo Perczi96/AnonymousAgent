@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shlex
+import hashlib
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -18,6 +21,56 @@ def _safe_name(text: str) -> str:
 
 def _server_slug(server: dict[str, Any]) -> str:
     return _safe_name(server.get("name") or server.get("id") or "server")
+
+
+# In-memory runtime state: deliberately separate from settings/persistence.
+_MCP_RUNTIME: dict[str, dict[str, Any]] = {}
+_MCP_TOOL_CACHE: dict[str, list[str]] = {}
+
+
+def _runtime_key(server: dict[str, Any]) -> str:
+    safe = {k: server.get(k) for k in ('name', 'transport', 'url', 'command', 'args', 'headers', 'env', 'enabled')}
+    raw = json.dumps(safe, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(raw.encode('utf-8', 'ignore')).hexdigest()
+
+
+def record_runtime_status(server: dict[str, Any], ok: bool, tools: int | None = None, error: str | None = None, tool_names: list[str] | None = None, tested: bool = True) -> dict[str, Any]:
+    key = _runtime_key(server)
+    entry = {'name': str(server.get('name') or 'MCP'), 'enabled': server.get('enabled', True) is not False, 'ok': bool(ok), 'tools': int(tools or 0) if ok else 0, 'error': (str(error)[:300] if error else None), 'timestamp': time.time(), 'tested': bool(tested), 'mode': 'tested'}
+    if tool_names is not None: _MCP_TOOL_CACHE[key] = [str(n) for n in tool_names[:200]]
+    if key in _MCP_TOOL_CACHE and ok: entry['tools'] = len(_MCP_TOOL_CACHE[key])
+    _MCP_RUNTIME[key] = entry
+    return dict(entry)
+
+
+def get_runtime_status(servers: list[dict[str, Any]], mode: str = 'lazy') -> list[dict[str, Any]]:
+    lazy = str(mode or 'lazy').lower() in ('lazy', 'on_demand', 'economy')
+    out = []
+    for server in servers or []:
+        if not isinstance(server, dict): continue
+        if server.get('enabled', True) is False:
+            out.append({'name': server.get('name', 'MCP'), 'enabled': False, 'ok': True, 'tools': 0, 'mode': 'disabled'}); continue
+        cached = _MCP_RUNTIME.get(_runtime_key(server))
+        if cached: out.append(dict(cached)); continue
+        out.append({'name': server.get('name', 'MCP'), 'enabled': True, 'ok': None, 'tools': None, 'mode': 'on_demand' if lazy else 'unknown', 'error': None, 'tested': False})
+    return out
+
+
+def mcp_manifest(servers: list[dict[str, Any]], mode: str = 'lazy') -> str:
+    enabled = [s for s in (servers or []) if isinstance(s, dict) and s.get('enabled', True)]
+    if not enabled: return ''
+    bits = []
+    for s in enabled:
+        name = str(s.get('name') or 'MCP').strip()
+        names = _MCP_TOOL_CACHE.get(_runtime_key(s), [])
+        if 'github' in name.lower(): categories = 'repozytoria, commity, branche, pliki, issues, PR, releases'
+        elif names:
+            cats = list(dict.fromkeys(n.split('_')[0] for n in names))[:5]
+            categories = ', '.join(cats) or 'narzędzia serwera'
+        else: categories = 'integracja; odkryj narzędzia przez mcp_list_tools'
+        count = f'{len(names)} narzędzi' if names else 'na żądanie'
+        bits.append(f'{name} ({count}: {categories})')
+    return 'MCP dostępne: ' + '; '.join(bits) + '. Jeśli zadanie dotyczy podpiętej usługi, najpierw użyj mcp_list_tools → mcp_call, nie web_search/web_fetch.'
 
 
 def _tool_name(server: dict[str, Any], tool_name: str) -> str:
@@ -51,6 +104,20 @@ def _normalize_schema(schema: Any) -> dict[str, Any]:
     if isinstance(out.get("additionalProperties"),dict):
         out["additionalProperties"] = _normalize_schema(out["additionalProperties"])
     return out
+
+
+def compact_schema(schema: Any, depth: int=0) -> dict[str, Any]:
+    """Keep parameter semantics, drop verbose JSON-Schema metadata/descriptions."""
+    if not isinstance(schema,dict):return {"type":"object","properties":{}}
+    keep={k:schema[k] for k in ("type","required","enum","const","properties","items","additionalProperties","oneOf","anyOf","allOf","minimum","maximum","exclusiveMinimum","exclusiveMaximum","multipleOf","minLength","maxLength","minItems","maxItems","uniqueItems","minProperties","maxProperties","pattern","format","default","nullable","$ref","$defs","definitions","not","propertyNames","readOnly","writeOnly","deprecated") if k in schema}
+    if depth>8:return {"type":keep.get("type","object")}
+    if isinstance(keep.get("properties"),dict):keep["properties"]={str(k):compact_schema(v,depth+1) for k,v in keep["properties"].items() if isinstance(v,dict)}
+    if isinstance(keep.get("items"),dict):keep["items"]=compact_schema(keep["items"],depth+1)
+    if isinstance(keep.get("additionalProperties"),dict):keep["additionalProperties"]=compact_schema(keep["additionalProperties"],depth+1)
+    for key in ("oneOf","anyOf","allOf"):
+        if isinstance(keep.get(key),list):keep[key]=[compact_schema(x,depth+1) for x in keep[key] if isinstance(x,dict)]
+    return keep
+
 
 
 @asynccontextmanager
@@ -153,21 +220,22 @@ async def _connect_server(server: dict[str, Any]):
 
 
 async def list_server_tools(server: dict[str, Any]) -> list[dict[str, Any]]:
-    async with _connect_server(server) as session:
-        res = await session.list_tools()
-        tools = getattr(res, "tools", None) or []
-        out = []
-        for t in tools:
-            schema = getattr(t, "input_schema", None) or getattr(t, "inputSchema", None)
-            if schema is None and hasattr(t, "model_dump"):
-                try: schema = t.model_dump().get("input_schema") or t.model_dump().get("inputSchema")
-                except Exception: schema = None
-            out.append({
-                "name": getattr(t, "name", ""),
-                "description": getattr(t, "description", "") or "",
-                "inputSchema": _normalize_schema(schema),
-            })
+    try:
+        async with _connect_server(server) as session:
+            res = await session.list_tools()
+            tools = getattr(res, "tools", None) or []
+            out = []
+            for t in tools:
+                schema = getattr(t, "input_schema", None) or getattr(t, "inputSchema", None)
+                if schema is None and hasattr(t, "model_dump"):
+                    try: schema = t.model_dump().get("input_schema") or t.model_dump().get("inputSchema")
+                    except Exception: schema = None
+                out.append({"name": getattr(t, "name", ""), "description": getattr(t, "description", "") or "", "inputSchema": _normalize_schema(schema)})
+        record_runtime_status(server, True, len(out), tool_names=[t.get("name", "") for t in out])
         return out
+    except Exception as e:
+        record_runtime_status(server, False, error=_friendly_mcp_error(e, server))
+        raise
 
 
 async def call_server_tool(server: dict[str, Any], tool_name: str, arguments: dict[str, Any]) -> Any:
@@ -210,6 +278,7 @@ def _result_to_toolresult(result: Any) -> ToolResult:
 
 class MCPToolWrapper(BaseTool):
     risk: RiskLevel = RiskLevel.MODERATE
+    egress: bool = True
 
     def __init__(self, server: dict[str, Any], tool_def: dict[str, Any], **kw: Any):
         server_name = str(server.get("name") or "MCP")
@@ -217,7 +286,7 @@ class MCPToolWrapper(BaseTool):
         name = _tool_name(server, original_name)
         desc = str(tool_def.get("description") or "").strip()
         description = f"[MCP:{server_name}] {desc or original_name}".strip()
-        schema = _normalize_schema(tool_def.get("inputSchema") or tool_def.get("input_schema"))
+        schema = compact_schema(_normalize_schema(tool_def.get("inputSchema") or tool_def.get("input_schema")))
         super().__init__(name=name, description=description[:500], parameters=schema, **kw)
         self._server = dict(server)
         self._original_name = original_name
@@ -242,33 +311,111 @@ class MCPToolWrapper(BaseTool):
             return ToolResult.fail(f"Błąd MCP ({self._server.get('name','?')} / {self._original_name}): {_friendly_mcp_error(e,self._server)}")
 
 
-def _friendly_mcp_error(error: Exception | str, server: dict[str, Any] | None = None) -> str:
-    message=str(error or "").strip()
+def _exception_leaf_messages(error: BaseException, limit: int = 4) -> list[str]:
+    """Recursively unwrap ExceptionGroup/TaskGroup and return useful leaf errors."""
+    group_type = getattr(__builtins__, "BaseExceptionGroup", None)
+    if group_type is None and isinstance(__builtins__, dict):
+        group_type = __builtins__.get("BaseExceptionGroup")
+    if group_type is not None and isinstance(error, group_type):
+        messages: list[str] = []
+        for child in error.exceptions:
+            messages.extend(_exception_leaf_messages(child, limit=max(1, limit-len(messages))))
+            if len(messages) >= limit:
+                break
+        return messages or [type(error).__name__]
+    message = str(error or "").strip()
+    code = getattr(error, "code", None)
+    detail = f"{type(error).__name__}: {message}" if message else type(error).__name__
+    if code is not None: detail += f" (code {code})"
+    return [detail]
+
+
+def _friendly_mcp_error(error: BaseException | str, server: dict[str, Any] | None = None) -> str:
+    if isinstance(error, BaseException):
+        leaves = _exception_leaf_messages(error)
+        message = "; ".join(dict.fromkeys(leaves))
+    else:
+        message = str(error or "").strip()
     lower=message.lower()
     if "streamablehttp_client" in message or "streamable_http_client" in message or "cannot import name" in lower:
-        message="Nie można załadować transportu Streamable HTTP MCP. Zainstalowany pakiet MCP ma niezgodne API; Nemo używa teraz kompatybilnego importu."
+        message="Nie można załadować transportu Streamable HTTP MCP. Zainstalowany pakiet MCP ma niezgodne API."
     elif "401" in message or "403" in message or "unauthorized" in lower or "forbidden" in lower:
-        message="Serwer MCP odrzucił autoryzację (401/403). Sprawdź nagłówki Authorization/token w konfiguracji serwera."
-    elif any(x in lower for x in ("connection refused","connecterror","connection error","name or service not known","nodename nor servname","network is unreachable")):
-        message="Nie udało się połączyć z serwerem MCP. Sprawdź URL, port, sieć i czy serwer działa."
+        message="Serwer MCP odrzucił autoryzację (401/403). Sprawdź token dostępu i uprawnienia integracji."
+    elif "server returned an error response" in lower or "mcp -32603" in lower:
+        message="Serwer MCP zwrócił błąd odpowiedzi (MCP -32603). Sprawdź token/zakresy uprawnień oraz zgodność endpointu i protokołu."
+    elif any(x in lower for x in ("connection refused","connecterror","connection error","name or service not known","nodename nor servname","network is unreachable","temporary failure in name resolution","getaddrinfo failed")):
+        message="Nie udało się połączyć z serwerem MCP (DNS/sieć/odmowa połączenia). Sprawdź URL, port i dostępność serwera."
     elif "ssl" in lower or "certificate" in lower or "tls" in lower:
         message="Błąd certyfikatu TLS serwera MCP. Sprawdź certyfikat i konfigurację HTTPS."
-    elif "timeout" in lower:
+    elif "timeout" in lower or "timed out" in lower:
         message="Serwer MCP przekroczył limit czasu. Sprawdź jego dostępność i ustawienie timeout."
     if isinstance(server,dict):
-        headers=server.get("headers") or {}
-        if isinstance(headers,dict):
-            for key,value in headers.items():
-                if value and any(term in str(key).lower() for term in ("auth","token","key","secret")):
-                    message=message.replace(str(value),"[REDACTED]")
+        for source in (server.get("headers") or {}, server.get("env") or {}):
+            if isinstance(source,dict):
+                for key,value in source.items():
+                    if value and any(term in str(key).lower() for term in ("auth","token","key","secret","password","credential")):
+                        message=message.replace(str(value),"[REDACTED]")
     message=re.sub(r"(?i)bearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", message)
     message=re.sub(r"(?i)(https?://)[^/@\s]+:[^/@\s]+@", r"\1[credentials]@", message)
     return message[:300]
 
 
-async def build_mcp_tools(servers: list[dict[str, Any]]) -> tuple[list[BaseTool], list[dict[str, Any]]]:
+class MCPListTools(BaseTool):
+    servers: list[dict]=[]
+    name: str="mcp_list_tools"
+    description: str="Na żądanie: lista nazw MCP; podaj server i tool, aby otrzymać schemat wybranego narzędzia. Następnie użyj mcp_call."
+    def __init__(self, servers, **kw):
+        active=[dict(x) for x in servers if isinstance(x,dict) and x.get('enabled',True)]
+        super().__init__(**kw)
+        self.servers=active
+    parameters: dict={"type":"object","properties":{"server":{"type":"string","description":"Nazwa serwera (opcjonalnie)"},"tool":{"type":"string","description":"Nazwa konkretnego narzędzia; puste = tylko lista"}},"required":[]}
+    risk: RiskLevel=RiskLevel.MODERATE
+    egress: bool=True
+    async def execute(self,server="",tool="",**_):
+        rows=[]
+        for s in self.servers:
+            if server and str(s.get("name"))!=server:continue
+            try:
+                defs=await list_server_tools(s)
+                if tool:
+                    selected=next((x for x in defs if x.get("name")==tool),None)
+                    rows.append({"server":s.get("name"),"tool":tool,"definition":{"name":selected.get("name"),"description":str(selected.get("description") or "")[:180],"inputSchema":compact_schema(selected.get("inputSchema") or {})} if selected else None,"error":None if selected else "Tool not found"})
+                else:rows.append({"server":s.get("name"),"tools":[{"name":t.get("name"),"description":str(t.get("description") or "")[:120]} for t in defs]})
+            except Exception as e:rows.append({"server":s.get("name"),"error":_friendly_mcp_error(e,s)})
+        return ToolResult(output=json.dumps(rows,ensure_ascii=False,separators=(",",":")))
+
+class MCPCallTool(BaseTool):
+    servers: list[dict]=[]
+    name: str="mcp_call"
+    description: str="Wywołuj narzędzia aktywnych serwerów MCP wskazując server, tool i arguments; przed wywołaniem pobierz schemat przez mcp_list_tools."
+    parameters: dict={"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object","additionalProperties":True}},"required":["server","tool"]}
+    risk: RiskLevel=RiskLevel.MODERATE
+    egress: bool=True
+    reads_private_data: bool=True
+    def __init__(self,servers,**kw):super().__init__(**kw);self.servers=[dict(x) for x in servers if isinstance(x,dict) and x.get("enabled",True)]
+    async def execute(self,server,tool,arguments=None,**_):
+        selected=next((s for s in self.servers if str(s.get("name"))==str(server)),None)
+        if not selected:return ToolResult.fail("Nieznany lub wyłączony serwer MCP.")
+        try:
+            result=await call_server_tool(selected,str(tool),arguments or {})
+            record_runtime_status(selected,True,tool_names=_MCP_TOOL_CACHE.get(_runtime_key(selected),[]))
+            return _result_to_toolresult(result)
+        except Exception as e:
+            record_runtime_status(selected,False,error=_friendly_mcp_error(e,selected))
+            return ToolResult.fail(_friendly_mcp_error(e,selected))
+
+
+
+async def build_mcp_tools(servers: list[dict[str, Any]], mode: str="always") -> tuple[list[BaseTool], list[dict[str, Any]]]:
     tools: list[BaseTool] = []
     statuses: list[dict[str, Any]] = []
+    active=[s for s in (servers or []) if isinstance(s,dict) and s.get("enabled",True)]
+    if str(mode or "lazy").lower() in ("lazy","on_demand","economy"):
+        if active:
+            tools.extend([MCPListTools(active),MCPCallTool(active)])
+        statuses=[{"name":s.get("name","MCP"),"enabled":True,"ok":None,"tools":None,"mode":"on_demand"} for s in active]
+        statuses.extend([{"name":s.get("name","MCP"),"enabled":False,"ok":True,"tools":0} for s in (servers or []) if isinstance(s,dict) and not s.get("enabled",True)])
+        return tools,statuses
     for server in servers or []:
         if not isinstance(server, dict):
             continue

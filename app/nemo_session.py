@@ -88,6 +88,30 @@ class ChatEvent:
     data: dict[str, Any] = field(default_factory=dict)
 
 
+def new_task_tool_budget(app_settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    try:
+        limit = max(10, min(80, int((app_settings or {}).get("max_tool_calls_per_task", 30) or 30)))
+    except Exception:
+        limit = 30
+    return {"tool_calls": 0, "max_tool_calls": limit, "recent_tools": []}
+
+
+def consume_task_tool_budget(budget: dict[str, Any]) -> bool:
+    used = int(budget.get("tool_calls", 0))
+    limit = max(10, min(80, int(budget.get("max_tool_calls", 30))))
+    if used >= limit:
+        return False
+    budget["tool_calls"] = used + 1
+    return True
+
+
+def record_task_tool_result(budget: dict[str, Any], name: str, ok: bool) -> None:
+    rows=budget.setdefault("recent_tools", [])
+    if not isinstance(rows,list): rows=[];budget["recent_tools"]=rows
+    rows.append({"name":str(name or "tool")[:64],"ok":bool(ok)})
+    del rows[:-5]
+
+
 class EventUI:
     """UI that emits events for streaming to frontend."""
     def __init__(self, emit: Callable[[ChatEvent], None]):
@@ -312,8 +336,7 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
     if lang == "pl":
         if is_win:
             base = (
-                "Jesteś Nemo, osobisty agent AI w aplikacji \"Anonymous Agent\" (lokalny program na Windowsie). "
-                "Jesteś oparty na technologiach nanoMuse, ale pracujesz jako Nemo w tym lokalnym środowisku użytkownika. "
+                "Jesteś Nemo, osobisty agent AI w lokalnej aplikacji Anonymous Agent na Windows. "
             )
             shell_hint = (
                 "- Na Windows narzędzie shell używa cmd.exe (nie bash). Nie używaj tail/head/cat/grep/sed/awk; "
@@ -321,8 +344,7 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
             )
         else:
             base = (
-                "Jesteś Nemo, osobisty agent AI w aplikacji \"Anonymous Agent\" (lokalny program na Linuxie). "
-                "Jesteś oparty na technologiach nanoMuse, ale pracujesz jako Nemo w tym lokalnym środowisku użytkownika. "
+                "Jesteś Nemo, osobisty agent AI w lokalnej aplikacji Anonymous Agent na Linux. "
             )
             shell_hint = (
                 "- Na Linuxie narzędzie shell używa bash. Możesz używać standardowych poleceń Linux (ls, cat, grep, sed, awk, find, itp.). "
@@ -331,22 +353,16 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
 
         base += (
             "Rozmawiaj po polsku (chyba że użytkownik poprosi inaczej), jasno i konkretnie. "
-            "Gdy zadanie tego wymaga, korzystaj z dostępnych narzędzi zamiast tylko opisywać co byś zrobił. "
+            "Gdy zadanie tego wymaga, korzystaj z dostępnych narzędzi zamiast tylko opisywać co byś zrobił. Jeśli dotyczy usługi obsługiwanej przez podpięty MCP, zawsze najpierw użyj mcp_list_tools → mcp_call, a nie web_search/web_fetch. "
             "Gdy użytkownik prosi o utworzenie pliku, skryptu, dokumentu lub kodu do zapisania — ZAWSZE najpierw utwórz/zmodyfikuj plik narzędziem (files/shell/python_execute), a dopiero potem krótko potwierdź w wiadomości ścieżkę i co zrobiłeś. NIE wklejaj całego skryptu/kodu do wiadomości, jeśli celem jest plik. To jest obowiązkowe. "
             "Bądź uczciwy: mów, co udało się zrobić, a czego nie."
         )
         env = (
-            "Środowisko pracy:\n"
-            f"- System: {os_name}\n"
-            f"- Folder aplikacji: {app_dir}\n"
-            f"- Twój folder roboczy (workspace) tej sesji: {ws}\n"
-            "- Ten folder jest osobny dla tej sesji. Wszystkie utworzone, pobrane i wynikowe pliki zapisuj tutaj; nie używaj folderów innych sesji.\n"
-            "- Możesz tworzyć i edytować pliki oraz uruchamiać polecenia/narzędzia zgodnie z aktywnym trybem dostępu.\n"
+            "Środowisko:\n"
+            f"- OS: {os_name}; aplikacja: {app_dir}; workspace sesji: {ws}.\n"
+            "- Workspace jest izolowany: zapisuj tam pliki zadania, nie używaj folderów innych sesji.\n"
             f"{shell_hint}\n"
-            "- Dodatkowe narzędzia dostępne w systemie: jq (dane JSON), rg/ripgrep (szybkie szukanie w plikach), fdfind (szybkie szukanie plików, na Mint jako 'fdfind'), "
-            "ruff (sprawdzanie kodu Python, w .venv). Pakiety Python: beautifulsoup4, lxml, readability-lxml (wyciąganie treści ze stron).\n"
-            f"- Aby szybko sprawdzić, jakie narzędzia są dostępne, uruchom jedną komendę: python3 {app_dir}/scripts/check_tools.py\n"
-            f"- Narzędzia instaluj/pobieraj WYŁĄCZNIE do centralnego katalogu $NEMO_TOOLS_DIR (domyślnie narzedzia/). Używaj tools_manager do instalacji, pobierania, rejestracji i kontroli. workspace/ jest tylko na pliki zadania i użytkownika."
+            "- Narzędzia instaluj wyłącznie w $NEMO_TOOLS_DIR (narzedzia/); zarządzaj nimi przez tools_manager. Workspace służy plikom zadania."
         )
         access = (
             "Tryb dostępu: TYLKO folder roboczy (workspace). Pracuj głównie w swoim workspace; poza nim działaj tylko jeśli narzędzia i tryb na to pozwalają."
@@ -371,8 +387,7 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
     else:
         if is_win:
             base = (
-                "You are Nemo, a personal AI agent in the \"Anonymous Agent\" app (a local Windows application). "
-                "You are based on nanoMuse technologies, but you operate here as Nemo in the user's local environment. "
+                "You are Nemo, a personal AI agent in the local Anonymous Agent app on Windows. "
             )
             shell_hint = (
                 "- On Windows, the shell tool uses cmd.exe (not bash). Do not use tail/head/cat/grep/sed/awk; "
@@ -380,8 +395,7 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
             )
         else:
             base = (
-                "You are Nemo, a personal AI agent in the \"Anonymous Agent\" app (a local Linux application). "
-                "You are based on nanoMuse technologies, but you operate here as Nemo in the user's local environment. "
+                "You are Nemo, a personal AI agent in the local Anonymous Agent app on Linux. "
             )
             shell_hint = (
                 "- On Linux, the shell tool uses bash. You can use standard Linux commands (ls, cat, grep, sed, awk, find, etc.). "
@@ -390,22 +404,16 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
 
         base += (
             "Communicate clearly and concretely. "
-            "When needed, use available tools instead of only describing what you would do. "
+            "When needed, use available tools instead of only describing what you would do. If a task concerns a service supported by a connected MCP server, always use mcp_list_tools → mcp_call first, not web_search/web_fetch. "
             "When the user asks you to create a file, script, document, or code to save — ALWAYS create/modify the file using tools (files/shell/python_execute), do not just paste the full content in chat. In chat, briefly say what you did and the file path. "
             "Be honest about what you did and what you could not do."
         )
         env = (
             "Environment:\n"
-            f"- OS: {os_name}\n"
-            f"- App folder: {app_dir}\n"
-            f"- Your session-specific workspace folder: {ws}\n"
-            "- This folder is isolated for this session. Save all created, downloaded, and output files here; do not use other sessions' folders.\n"
-            "- You can create/edit files and run commands/tools according to the active access mode.\n"
+            f"- OS: {os_name}; app: {app_dir}; session workspace: {ws}.\n"
+            "- Workspace is isolated; save task files there and do not use other sessions' folders.\n"
             f"{shell_hint}\n"
-            "- Extra tools available: jq (JSON), rg/ripgrep (fast file search), fdfind (fast file finder, named 'fdfind' on Mint), "
-            "ruff (Python linting, in venv). Python packages: beautifulsoup4, lxml, readability-lxml (extracting web page content).\n"
-            f"- To quickly check available tools, run one command: python3 {app_dir}/scripts/check_tools.py\n"
-            f"- Install/download tools ONLY in the central $NEMO_TOOLS_DIR (narzedzia/). Use tools_manager for install/download/register/check. workspace/ is for user/task files only."
+            "- Install tools only in $NEMO_TOOLS_DIR (narzedzia/) using tools_manager; workspace is for task files."
         )
         access = (
             "Access mode: WORKSPACE ONLY. Work mainly in your workspace unless tools/mode allow otherwise."
@@ -426,11 +434,90 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
             "Step identifier may be step_id/id/step/index/step_index; statuses pending, in_progress, done, retry, failed, skipped. "
             "Batch updates=[{step_id:1,status:done}, ...] or done_steps=[1,2] are supported. The plan is shown as a checklist."
         )
-    parts = [base, env, access, browser, plan_rule]
+    parts = [base, env, access, browser, plan_rule, (f"Dzisiejsza data: {time.strftime('%Y-%m-%d')}.") , "Pliki zapisane w workspace tej sesji dostają automatycznie przycisk pobierania w czacie; nie proś o użycie cat."]
     custom = (custom or "").strip()
     if custom:
         parts.append(f"{custom_label}\n{custom}")
     return "\n\n".join(parts)
+
+
+class IdleStreamTimeout(asyncio.TimeoutError):
+    def __init__(self, idle_seconds: float, elapsed_seconds: float):
+        self.idle_seconds = float(idle_seconds)
+        self.elapsed_seconds = float(elapsed_seconds)
+        super().__init__(f"idle stream timeout after {int(idle_seconds)} s; elapsed {int(elapsed_seconds)} s")
+
+
+class TotalLLMTimeout(asyncio.TimeoutError):
+    def __init__(self, total_seconds: float, elapsed_seconds: float):
+        self.total_seconds = float(total_seconds)
+        self.elapsed_seconds = float(elapsed_seconds)
+        super().__init__(f"total LLM timeout after {int(total_seconds)} s; elapsed {int(elapsed_seconds)} s")
+
+
+class _ActivityStream:
+    """Proxy raw SDK chunks so reasoning/tool-call-only chunks reset the idle clock too."""
+    def __init__(self, stream, activity, last_activity, loop):
+        self._iterator = stream.__aiter__()
+        self._activity = activity
+        self._last_activity = last_activity
+        self._loop = loop
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        chunk = await self._iterator.__anext__()
+        self._last_activity[0] = time.monotonic()
+        self._loop.call_soon_threadsafe(self._activity.set)
+        return chunk
+
+
+def _instrument_raw_stream(llm_obj, activity, last_activity, loop):
+    """Temporarily wrap OpenAI-compatible SDK stream iterator; restore after each request."""
+    try:
+        completions = llm_obj.client.chat.completions
+        original = completions.create
+        async def create_with_activity(*args, **kwargs):
+            stream = await original(*args, **kwargs)
+            if kwargs.get("stream") or (args and isinstance(args[0], dict) and args[0].get("stream")):
+                return _ActivityStream(stream, activity, last_activity, loop)
+            return stream
+        completions.create = create_with_activity
+        return completions, original
+    except Exception:
+        return None, None
+
+
+async def await_stream_with_timeouts(task: "asyncio.Task[Any]", activity: "asyncio.Event", last_activity: list[float], total_timeout: float, idle_timeout: float = 60.0, started: float | None = None):
+    """Enforce total task deadline and 60 s without ANY raw stream chunk."""
+    started = time.monotonic() if started is None else started
+    deadline = started + max(0.1, float(total_timeout))
+    while not task.done():
+        activity.clear()
+        now = time.monotonic()
+        idle_left = idle_timeout - (now - last_activity[0])
+        total_left = deadline - now
+        if total_left <= 0:
+            task.cancel()
+            raise TotalLLMTimeout(total_timeout, time.monotonic() - started)
+        if idle_left <= 0:
+            task.cancel()
+            raise IdleStreamTimeout(idle_timeout, time.monotonic() - started)
+        try:
+            await asyncio.wait_for(activity.wait(), timeout=min(idle_left, total_left))
+        except asyncio.TimeoutError:
+            if task.done():
+                break
+            now = time.monotonic()
+            elapsed = now - started
+            if now >= deadline:
+                task.cancel()
+                raise TotalLLMTimeout(total_timeout, elapsed)
+            if now - last_activity[0] >= idle_timeout:
+                task.cancel()
+                raise IdleStreamTimeout(idle_timeout, elapsed)
+    return await task
 
 
 class NemoSession:
@@ -462,9 +549,12 @@ class NemoSession:
         self.llm_fallback = None
         self.llm_fallbacks: list = []
         self.last_usage: dict = {}
+        self.last_prompt_estimate: int = 0
         self.plan: list = []
         self.plan_first: bool = False
         self.pending_plan: Optional[dict[str, Any]] = None
+        self.attachments: list[dict[str, Any]] = []
+        self.branch_meta: Optional[dict[str, Any]] = None
         self._plan_execution_instruction: str = ""
         self.interrupted: bool = False
         self.tools: Optional[ToolCollection] = None
@@ -478,7 +568,7 @@ class NemoSession:
         self._skill_msg_idx = None
         self._inject_queue = []
         # ETAP 2: Tryb dokładny (Plan + Weryfikacja) - domyślnie WYŁĄCZONY
-        self.exact_mode: bool = False
+        self.exact_mode: bool = bool(app_settings.get("exact_mode", False))
         self._tool_calls_this_turn: list[dict] = []
         self._tool_results_this_turn: list[dict] = []
 
@@ -497,9 +587,13 @@ class NemoSession:
                     self.plan = data.get("plan")
                 self.plan_first = bool(data.get("plan_first", False))
                 self.pending_plan = data.get("pending_plan") if isinstance(data.get("pending_plan"), dict) else None
+                self.exact_mode = bool(data.get("exact_mode", self.exact_mode))
+                self.attachments = data.get("attachments") if isinstance(data.get("attachments"), list) else []
+                self.branch_meta = data.get("branch_meta") if isinstance(data.get("branch_meta"), dict) else None
                 self.interrupted = bool(data.get("interrupted", False))
                 if isinstance(data.get("last_usage"), dict):
                     self.last_usage = data.get("last_usage")
+                self.last_prompt_estimate=int(data.get("last_prompt_estimate") or 0)
                 if isinstance(data.get("llm"), dict) and data.get("llm"):
                     self.llm_config = {**self.llm_config, **data.get("llm")}
                 self.messages = session_persist.load_session_messages(root, session_id)
@@ -542,13 +636,14 @@ class NemoSession:
         # show thinking in UI stream when enabled
         pass_reasoning = bool(extra)
         return LLMSettings(
+            max_retries=0,  # deadline kontrolujemy w aplikacji; nie mnożymy 90 s przez retry biblioteki
             provider=provider,
             model=model,
             base_url=base_url,
             api_key=api_key,
             temperature=float(llm.get("temperature", 0.7) or 0.7),
             max_tokens=int(llm.get("max_tokens", 4096) or 4096),
-            timeout=float(llm.get("timeout", 180) or 180),
+            timeout=min(3600.0, max(10.0, float(llm.get("timeout", 180) or 180))),  # limit całkowity; aplikacja pilnuje też 60 s ciszy
             stream=True,
             tool_mode="auto",
             vision="auto",
@@ -585,7 +680,7 @@ class NemoSession:
         # Modular project tools. tools_manager can manage the central directory in workspace mode.
         try:
             from app.tools.tools_manager import ToolsManager
-            tools.add(ToolsManager(root=self.root))
+            tools.add(ToolsManager(root=self.root, workspace=ws, full_access=self.access_mode == "full"))
         except Exception:
             pass
         try:
@@ -721,7 +816,13 @@ class NemoSession:
             except Exception:
                 max_tokens = 4096
             level = getattr(self, "thinking_level", "auto")
+            seen_fallbacks = {(str(base.model or "").strip(), str(base.base_url or "").strip())}
             for fb in fallback_models_from_config(cfg, profiles):
+                fb_key = (str(fb.get("model") or "").strip(), str(fb.get("base_url") or "").strip())
+                # Nie twórz fallbacków wskazujących dokładnie ten sam model/endpoint.
+                if not fb_key[0] or fb_key in seen_fallbacks:
+                    continue
+                seen_fallbacks.add(fb_key)
                 try:
                     extra = resolve_thinking(level, fb["model"], fb["provider"], max_tokens=max_tokens)
                 except Exception:
@@ -735,7 +836,7 @@ class NemoSession:
                                  provider=fb["provider"] or base.provider,
                                  base_url=fb["base_url"] or base.base_url,
                                  api_key=fb["api_key"] or base.api_key,
-                                 timeout=timeout,
+                                 timeout=min(3600.0, max(10.0, float(timeout or 180))),
                                  context_window=context_window,
                                  temperature=temperature,
                                  max_tokens=max_toks,
@@ -846,14 +947,14 @@ class NemoSession:
         try:
             import json, hashlib
             servers = (self.app_settings.get("mcp_servers") or []) if isinstance(self.app_settings, dict) else []
-            raw = json.dumps(servers, ensure_ascii=False, sort_keys=True)
+            raw = json.dumps({"servers":servers,"mode":self.app_settings.get("mcp_mode","lazy")}, ensure_ascii=False, sort_keys=True)
             return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
         except Exception:
             return ""
 
     async def refresh_mcp_tools(self, force: bool = False) -> None:
         sig = self._mcp_signature()
-        if not force and sig == self._mcp_config_sig and any(str(getattr(t, "name", "")).startswith("mcp__") for t in (self.tools or [])):
+        if not force and sig == self._mcp_config_sig and any(str(getattr(t, "name", "")) in ("mcp_list_tools","mcp_call") or str(getattr(t, "name", "")).startswith("mcp__") for t in (self.tools or [])):
             return
         self._mcp_config_sig = sig
         try:
@@ -861,7 +962,7 @@ class NemoSession:
             servers = (self.app_settings.get("mcp_servers") or []) if isinstance(self.app_settings, dict) else []
             if not isinstance(servers, list):
                 servers = []
-            mcp_tools, statuses = await build_mcp_tools(servers)
+            mcp_tools, statuses = await build_mcp_tools(servers, mode=(self.app_settings.get("mcp_mode") or "lazy"))
             self.mcp_status = statuses
             # rebuild base tools and add mcp
             base = self._build_tools(include_mcp=False)
@@ -874,13 +975,17 @@ class NemoSession:
         except Exception as e:
             self.mcp_status = [{"name": "MCP", "ok": False, "error": str(e)[:200], "tools": 0}]
 
-    async def propose_plan(self, user_text: str, emit: Callable[[ChatEvent], None]) -> dict[str, Any]:
+    async def propose_plan(self, user_text: str, emit: Callable[[ChatEvent], None], image_paths: list[str] | None = None, attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Generate a plan-only response: no tools are exposed or executed."""
         from app.plan import normalize_plan
         self._current_emit = emit
         text = (user_text or "").strip()
         prior = getattr(self, "pending_plan", None)
-        self.messages.append(Message.user(text))
+        plan_user=Message.user(text, images=image_paths or None)
+        if attachments:
+            try:plan_user.meta["attachment_refs"]=[{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars")} for a in attachments]
+            except Exception:pass
+        self.messages.append(plan_user)
         self.user_msg_count = int(getattr(self, "user_msg_count", 0) or 0) + 1
         if (not getattr(self, "title", "")) or self.title in {"Nowa sesja", "New session", ""}:
             self.title = text.replace("\n", " ").strip()[:60] or "Plan zadania"
@@ -892,8 +997,12 @@ class NemoSession:
         )
         if prior:
             prompt += "\nPoprzedni plan do poprawienia: " + json.dumps(prior, ensure_ascii=False)
-        plan_messages = list(self.messages) + [Message.system(prompt)]
+        from app.context_compress import estimate_payload, prune_tool_outputs
+        plan_messages=prune_tool_outputs(self.messages,recent_results=6,max_chars=1400,recent_max_chars=12000,total_tokens=estimate_payload(self.messages,[])["total"]["tokens"])+[Message.system(prompt)]
         resp = await self.llm.ask(plan_messages, tools=None, tool_choice="none")
+        if image_paths and getattr(plan_user,"images",None):
+            try:plan_user.images=None;plan_user.content=(plan_user.content or "")+"\n[Obrazy analizowane w planowaniu; referencje plików zachowane.]"
+            except Exception:pass
         content = str(getattr(resp, "content", "") or getattr(resp.to_message(), "content", "") or "").strip()
         raw = content
         try:
@@ -923,8 +1032,11 @@ class NemoSession:
         emit(ChatEvent("plan_draft", {"title": title, "steps": steps, "text": answer, "raw": raw}))
         return draft
 
-    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None) -> str:
+    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, int] | None = None) -> str:
         ui = EventUI(emit)
+        if _task_budget is None:
+            _task_budget = new_task_tool_budget(self.app_settings)
+            reset_healing_state(self)
         self.interrupted = False
         self._current_emit = emit
         # wykryj komendę /skill i wstrzyknij treść tylko na tę turę
@@ -946,30 +1058,56 @@ class NemoSession:
             await self.refresh_mcp_tools(force=False)
         except Exception:
             pass
+        # Dynamiczny, ultralekki manifest MCP: nazwy aktywnych integracji i skrócone możliwości.
+        try:
+            from app.mcp_manager import mcp_manifest
+            mcp_servers=(self.app_settings.get('mcp_servers') or []) if isinstance(self.app_settings,dict) else []
+            manifest=mcp_manifest(mcp_servers, self.app_settings.get('mcp_mode','lazy'))
+            self.messages=[m for m in self.messages if not (getattr(m,'role',None) and getattr(m.role,'value',str(m.role))=='system' and str(getattr(m,'content','') or '').startswith('[MCP manifest]'))]
+            if manifest: self.messages.append(Message.system('[MCP manifest] '+manifest))
+        except Exception:
+            pass
         # Auto-kompresja przed nową wiadomością i ponownie w trakcie długiej pracy.
         async def _compact_context(force: bool = False) -> bool:
             try:
-                from app.context_compress import should_compress, compress_history, messages_to_archive, estimate_messages_tokens
-                cfg = (getattr(self, "llm_config", None) or self.app_settings.get("llm") or {})
-                max_msgs = int(cfg.get("compress_max_messages", 40) or 40)
-                keep_last = max(12, int(cfg.get("compress_keep_last", 12) or 12))
-                budget = int(cfg.get("compress_token_budget", 150000) or 150000)
-                cw = int(cfg.get("context_window", 0) or 0)
-                if cw > 0:
-                    budget = min(budget, max(3000, int(cw * 0.75)))
-                    # Shorter contexts need compression to start with fewer turns,
-                    # while retaining the historical message+token trigger behavior.
-                    max_msgs = min(max_msgs, max(8, cw // 4096))
-                if self.llm is None or not (force or should_compress(self.messages, max_msgs, budget)):
-                    return False
-                emit(ChatEvent("status", {"state": "compressing", "text": f"🧠 Kompresja kontekstu ({estimate_messages_tokens(self.messages):,} szac. tokenów)…"}))
+                from app.context_compress import should_compress, compress_history, messages_to_archive, compact_tool_params, estimate_payload, prune_tool_outputs
+                cfg=(getattr(self,"llm_config",None) or self.app_settings.get("llm") or {})
+                max_msgs=max(120,int(cfg.get("compress_max_messages",120) or 120))
+                keep_last=max(18,int(cfg.get("compress_keep_last",18) or 18))
+                budget=min(120000,max(12000,int(cfg.get("compress_token_budget",30000) or 30000)))
+                cw=int(cfg.get("context_window",0) or 0)
+                if cw>0:budget=min(budget,max(12000,int(cw*0.85)))
+                current_tools=compact_tool_params(self.tools.to_params() if self.tools else [])
+                payload=estimate_payload(self.messages,current_tools)
+                total_tokens=payload["total"]["tokens"]
+                no_gain_sig=(total_tokens,len(self.messages),sum(1 for m in self.messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="tool"),budget)
+                if self.llm is None:return False
+                if not force and getattr(self,"_compression_no_gain_sig",None)==no_gain_sig:return False
+                if not force and cfg.get("compress_auto_enabled",True) is False:return False
+                if not force and getattr(self,"_compression_last_at",0) and time.time()-self._compression_last_at<60 and total_tokens<getattr(self,"_compression_cooldown_until",budget+int(budget*.10)):return False
+                if not force and not should_compress(self.messages,max_msgs,budget,total_tokens):return False
+                emit(ChatEvent("status", {"state": "compressing", "text": f"🧠 Kompresja kontekstu ({total_tokens:,} tokenów payloadu)…"}))
                 # Najpierw uzyskaj skrót; archiwizuj i zastępuj kontekst dopiero po sukcesie.
                 compacted = await compress_history(self.llm, self.messages, lang=self.lang, keep_last=keep_last)
                 archived = messages_to_archive(self.messages, keep_last=keep_last)
-                if compacted is self.messages or len(compacted) >= len(self.messages):
+                before_est=estimate_payload(self.messages,current_tools)["total"]["tokens"]
+                after_est=estimate_payload(compacted,current_tools)["total"]["tokens"]
+                if after_est>=before_est or after_est>budget:
+                    compacted=prune_tool_outputs(compacted,recent_results=6,max_chars=10000,recent_max_chars=12000)
+                    after_est=estimate_payload(compacted,current_tools)["total"]["tokens"]
+                if after_est>=before_est:
+                    self._compression_no_gain_sig=no_gain_sig
                     return False
-                self.archived_messages.extend(archived)
+                self._compression_no_gain_sig=None
+                if archived:self.archived_messages.extend(archived)
+                from app.context_compress import full_tool_outputs_pruned
+                archived_ids={str(getattr(m,"tool_call_id","") or "") for m in self.archived_messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="tool"}
+                for full_result in full_tool_outputs_pruned(self.messages,compacted):
+                    tid=str(getattr(full_result,"tool_call_id","") or "")
+                    if tid not in archived_ids:self.archived_messages.append(full_result);archived_ids.add(tid)
                 self.messages = compacted
+                self._compression_last_at=time.time()
+                self._compression_cooldown_until=after_est+max(3000,int(budget*.10))
                 self.save(touch=False)
                 emit(ChatEvent("status", {"state": "compressing", "text": "✅ Kontekst skompresowany; pełna historia zachowana w archiwum sesji."}))
                 return True
@@ -984,13 +1122,18 @@ class NemoSession:
             if t:
                 self.title = t[:60]
         if self._should_reinject():
+            self.messages=[m for m in self.messages if not (getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="system" and (str(getattr(m,"content","") or "").startswith("Przypomnienie stałej instrukcji i zasad Nemo:") or str(getattr(m,"content","") or "").startswith("Reminder of Nemo's standing instructions and rules:")))]
             reminder = build_nemo_system_prompt(self.custom_prompt, self.access_mode, self.lang, self.workspace, self.root)
             if self.lang == "pl":
                 self.messages.append(Message.system("Przypomnienie stałej instrukcji i zasad Nemo:\n\n" + reminder))
             else:
                 self.messages.append(Message.system("Reminder of Nemo's standing instructions and rules:\n\n" + reminder))
 
-        self.messages.append(Message.user(user_text))
+        user_message = Message.user(user_text, images=image_paths or None)
+        if attachments:
+            try: user_message.meta["attachment_refs"] = [{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars")} for a in attachments]
+            except Exception: pass
+        self.messages.append(user_message)
         
         # --- Auto-context loading from 4-category memory (ETAP 2) ---
         try:
@@ -1000,9 +1143,11 @@ class NemoSession:
                 self.root, user_text, current_project=current_project,
                 max_entries=5, max_total_chars=700
             )
+            # Replace prior memory injections: memory is durable in data/memory.json,
+            # so keeping repeated system copies in the transcript only wastes tokens.
+            self.messages=[m for m in self.messages if not (getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="system" and "=== KONTEKST PAMIĘCI" in str(getattr(m,"content","") or ""))]
             if relevant_memories:
                 memory_context = format_memory_context(relevant_memories)
-                # Inject as system message (will be included in context sent to LLM)
                 self.messages.append(Message.system(memory_context))
         except Exception:
             pass
@@ -1038,9 +1183,7 @@ class NemoSession:
 
         try:
             while True:
-                # Reset self-healing state at the start of each turn
-                reset_healing_state(self)
-                # Reset tool tracking for verification
+                # Reset tool tracking for this model turn; task-wide loop history/budget persist.
                 self._tool_calls_this_turn = []
                 self._tool_results_this_turn = []
                 resumed_after_model = await _pause_checkpoint()
@@ -1104,15 +1247,51 @@ class NemoSession:
                 # Helper to call LLM with stats recording
                 async def _ask_with_stats(llm_obj, model_name: str, provider_name: str, *a, **kw):
                     start = time.perf_counter()
+                    cfg_timeout = (getattr(getattr(llm_obj, "settings", None), "timeout", None) or (getattr(self, "llm_config", None) or self.app_settings.get("llm") or {}).get("timeout", 180))
                     try:
-                        result = await llm_obj.ask(*a, **kw)
+                        total_timeout = min(3600.0, max(10.0, float(cfg_timeout or 180)))
+                    except Exception:
+                        total_timeout = 180.0
+                    loop = asyncio.get_running_loop()
+                    started = time.monotonic()
+                    activity = asyncio.Event()
+                    last_activity = [started]
+                    instrumented_client, original_create = _instrument_raw_stream(llm_obj, activity, last_activity, loop)
+                    original_delta = kw.get("on_delta")
+                    original_reasoning = kw.get("on_reasoning_delta")
+                    def mark_activity(callback, value):
+                        if value:
+                            last_activity[0] = time.monotonic()
+                            loop.call_soon_threadsafe(activity.set)
+                        if callback:
+                            callback(value)
+                    call_kw = dict(kw)
+                    call_kw["on_delta"] = lambda value: mark_activity(original_delta, value)
+                    call_kw["on_reasoning_delta"] = lambda value: mark_activity(original_reasoning, value)
+                    task = asyncio.create_task(llm_obj.ask(*a, **call_kw))
+                    try:
+                        result = await await_stream_with_timeouts(task, activity, last_activity, total_timeout, 60.0, started=started)
                         latency_ms = int((time.perf_counter() - start) * 1000)
                         record_provider_call(self.root, provider_name, model_name, True, latency_ms)
                         return result
                     except Exception as e:
+                        elapsed = time.monotonic() - started
+                        try:
+                            if isinstance(e, (IdleStreamTimeout, TotalLLMTimeout)):
+                                e.elapsed_seconds = elapsed
+                            elif "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower():
+                                e.nemo_elapsed_s = round(elapsed)
+                        except Exception:
+                            pass
+                        if not task.done(): task.cancel()
                         latency_ms = int((time.perf_counter() - start) * 1000)
-                        record_provider_call(self.root, provider_name, model_name, False, latency_ms, str(e))
+                        from app.error_utils import sanitize_error
+                        record_provider_call(self.root, provider_name, model_name, False, latency_ms, sanitize_error(e,500))
                         raise
+                    finally:
+                        if instrumented_client is not None and original_create is not None:
+                            try: instrumented_client.create = original_create
+                            except Exception: pass
                 
                 # Retry przejściowe ograniczone do 8 prób na provider; błędy trwałe kończą się od razu.
                 from app.fallback import ask_with_fallback_chain, is_retryable_error
@@ -1120,8 +1299,18 @@ class NemoSession:
                 overflow_retries = 0
                 while resp is None and not _cancelled():
                     try:
-                        ask_messages = self.messages + ([Message.system(self._plan_execution_instruction)] if getattr(self, "_plan_execution_instruction", "") else [])
-                        resp = await _ask_with_stats(self.llm, primary_model, primary_provider, ask_messages, **ask_kwargs)
+                        from app.context_compress import compact_tool_params, estimate_payload, prune_tool_outputs, should_compress
+                        current_tools=compact_tool_params(self.tools.to_params() if self.tools else [])
+                        live_payload=estimate_payload(self.messages,current_tools)
+                        cfg_now=dict(getattr(self,"llm_config",None) or self.app_settings.get("llm") or {})
+                        trigger_budget=min(120000,max(12000,int(cfg_now.get("compress_token_budget",30000) or 30000)))
+                        trigger_messages=max(120,int(cfg_now.get("compress_max_messages",120) or 120))
+                        if cfg_now.get("compress_auto_enabled",True) is not False and should_compress(self.messages,max_messages=trigger_messages,token_budget=trigger_budget,total_tokens=live_payload["total"]["tokens"]):
+                            await _compact_context(force=False)
+                            live_payload=estimate_payload(self.messages,current_tools)
+                        ask_messages=prune_tool_outputs(self.messages+([Message.system(self._plan_execution_instruction)] if getattr(self,"_plan_execution_instruction","") else []),recent_results=6,max_chars=1400,recent_max_chars=6000,total_tokens=live_payload["total"]["tokens"])
+                        ask_kwargs["tools"]=current_tools or None
+                        resp=await _ask_with_stats(self.llm,primary_model,primary_provider,ask_messages,**ask_kwargs)
                     except Exception as ask_exc:
                         err_lc = str(ask_exc).lower()
                         is_overflow = any(marker in err_lc for marker in ("context_length_exceeded", "maximum context length", "context window", "too many tokens", "token limit", "prompt is too long", "413"))
@@ -1133,12 +1322,17 @@ class NemoSession:
                                 resp = None
                                 emit(ChatEvent("status", {"state":"compressing","text":"✅ Skróciłem kontekst po błędzie limitu. Ponawiam zapytanie."}))
                                 continue
+                        primary_exc = ask_exc
                         fbs = list(getattr(self, "llm_fallbacks", None) or [])
                         fb_asks = [fb[0] for fb in fbs]
                         fb_names = [f"{fb[1]} ({fb[2]})" for fb in fbs]
+                        last_fallback_name=fb_names[-1] if fb_names else "model zapasowy"
                         if fb_asks:
                             def on_fb(error_msg: str, fb_name: str):
-                                emit(ChatEvent("status", {"state": "fallback", "text": f"⚡ Model zapasowy: {fb_name} — {str(error_msg)[:120]}"}))
+                                nonlocal last_fallback_name
+                                last_fallback_name=fb_name
+                                from app.error_utils import sanitize_error
+                                emit(ChatEvent("status", {"state": "fallback", "text": sanitize_error(f"⚡ Model zapasowy: {fb_name} — {error_msg}",220)}))
                             wrapped_fb_asks = []
                             for fb_llm, fb_model, fb_source in fbs:
                                 provider_from_source = fb_source.split(":")[2] if ":" in fb_source else "unknown"
@@ -1146,31 +1340,47 @@ class NemoSession:
                                     return lambda *a, **kw: _ask_with_stats(llm, model, prov, *a, **kw)
                                 wrapped_fb_asks.append(make_wrapper(fb_llm, fb_model, provider_from_source))
                             try:
+                                async def raise_primary(*a, **kw):
+                                    raise primary_exc
                                 resp = await ask_with_fallback_chain(
-                                    lambda *a, **kw: _ask_with_stats(self.llm, primary_model, primary_provider, *a, **kw),
-                                    wrapped_fb_asks, fb_names, ask_messages,
+                                    raise_primary, wrapped_fb_asks, fb_names, ask_messages,
                                     on_fallback=on_fb, **ask_kwargs
                                 )
                             except Exception as fallback_exc:
                                 ask_exc = fallback_exc
                         if resp is not None:
                             break
+                        from app.error_utils import provider_error, sanitize_error
+                        is_timeout = isinstance(ask_exc, (asyncio.TimeoutError, TimeoutError)) or "timeout" in type(ask_exc).__name__.lower() or "timed out" in str(ask_exc).lower()
+                        if is_timeout:
+                            primary_text=provider_error(primary_exc, "Główny model", primary_model,float(primary_llm_cfg.get("timeout",180) or 180))
+                            if ask_exc is not primary_exc and fbs:
+                                fallback_text=provider_error(ask_exc,"Fallback",last_fallback_name,float(primary_llm_cfg.get("timeout",180) or 180))
+                                err_text=sanitize_error(primary_text+"; "+fallback_text,900)
+                            else: err_text=primary_text
+                            emit(ChatEvent("error", {"text": err_text}))
+                            final_text = err_text
+                            self.interrupted = True
+                            break
                         if not is_retryable_error(ask_exc):
-                            err_text = f"Nie można wywołać modelu: {type(ask_exc).__name__}: {ask_exc}"
+                            main_text=provider_error(primary_exc,"Główny model",primary_model,float(primary_llm_cfg.get("timeout",180) or 180))
+                            err_text=sanitize_error(main_text+(("; "+provider_error(ask_exc,"Fallback",last_fallback_name,float(primary_llm_cfg.get("timeout",180) or 180))) if ask_exc is not primary_exc and fbs else ""),900)
                             emit(ChatEvent("error", {"text": err_text}))
                             final_text = err_text
                             self.interrupted = True
                             break
                         retry_attempt += 1
                         if retry_attempt > 8:
-                            err_text = f"Provider nie odpowiada po 8 próbach: {type(ask_exc).__name__}: {ask_exc}"
+                            from app.error_utils import sanitize_error
+                            err_text = sanitize_error(f"Główny model [{primary_model}]: provider nie odpowiada po 8 próbach: {type(ask_exc).__name__}: {ask_exc}",900)
                             emit(ChatEvent("error", {"text": err_text}))
                             final_text = err_text
                             self.interrupted = True
                             break
                         delay = min(30, 2 ** min(retry_attempt, 5))
                         self.save(touch=False)
-                        await _retry_wait(delay, f"⚠️ Błąd przejściowy: {str(ask_exc)[:160]}. Próba #{retry_attempt}/8.")
+                        from app.error_utils import sanitize_error
+                        await _retry_wait(delay, f"⚠️ Błąd przejściowy: {sanitize_error(ask_exc,160)}. Próba #{retry_attempt}/8.")
                     if resp is not None:
                         try:
                             candidate = resp.to_message()
@@ -1198,6 +1408,13 @@ class NemoSession:
                     emit(ChatEvent("status", {"state": "stopped"}))
                     break
                 assistant = resp.to_message()
+                if image_paths and getattr(user_message, "images", None):
+                    try:
+                        user_message.images = None
+                        image_note = "\n[Obrazy załączone: " + ", ".join(str(a.get("name") or "obraz") for a in (attachments or [])) + "; przeanalizowane w tej turze — referencje plików zachowane.]"
+                        if image_note not in (user_message.content or ""): user_message.content = (user_message.content or "") + image_note
+                        self.save(touch=False)
+                    except Exception: pass
                 assistant_text_this_turn = (getattr(assistant, "content", "") or "")
                 # Persist reasoning received in stream even when the provider omits it in final Message.
                 try:
@@ -1209,6 +1426,7 @@ class NemoSession:
                 try:
                     u = getattr(resp, "usage", None)
                     if u is not None:
+                        self.last_prompt_estimate=int(live_payload["total"]["tokens"])
                         self.last_usage = {
                             "prompt_tokens": int(getattr(u, "prompt_tokens", 0) or 0),
                             "completion_tokens": int(getattr(u, "completion_tokens", 0) or 0),
@@ -1246,7 +1464,26 @@ class NemoSession:
 
                 stopped = False
                 replan_after_takeover = False
+                budget_exhausted = False
                 for tc_index, tc in enumerate(tool_calls):
+                    if not consume_task_tool_budget(_task_budget):
+                        limit = int(_task_budget.get("max_tool_calls", 30))
+                        used = int(_task_budget.get("tool_calls", 0))
+                        for skipped_tc in tool_calls[tc_index:]:
+                            skipped_name = getattr(skipped_tc, "name", "") or (skipped_tc.function.name if getattr(skipped_tc, "function", None) else "tool")
+                            skipped_result = ToolResult.fail(f"Limit narzędzi na zadanie ({limit}) został osiągnięty. Wywołanie pominięte.")
+                            ui.on_tool_result(skipped_tc, skipped_result)
+                            self.messages.append(Message.tool(skipped_result.for_model(1200), getattr(skipped_tc, "id", ""), skipped_name))
+                        recent=_task_budget.get("recent_tools") or []
+                        summary=", ".join(f"{row.get('name')} ({'OK' if row.get('ok') else 'błąd'})" for row in recent[-5:] if isinstance(row,dict))
+                        progress=(f" Ostatnie zakończone działania: {summary}." if summary else "")
+                        final_text = (f"Osiągnięto limit {limit} wywołań narzędzi. Wykonano {used} wywołań.{progress} Ostatni krok: {getattr(tc, 'name', '') or 'narzędzie'} — nie został uruchomiony. Sprawdź dotychczasowe wyniki i kliknij «Kontynuuj» albo dopisz instrukcję, aby świadomie wznowić zadanie.")
+                        emit(ChatEvent("status", {"state": "tool_budget_exhausted", "text": f"🛑 Limit narzędzi {used}/{limit}. Zadanie bezpiecznie zatrzymane; możesz je kontynuować."}))
+                        self.interrupted = True
+                        budget_exhausted = True
+                        stopped = True
+                        self.save(touch=False)
+                        break
                     resumed_before_tool = await _pause_checkpoint()
                     if resumed_before_tool:
                         # Pair the assistant's outstanding tool calls with explicit skipped results,
@@ -1281,6 +1518,7 @@ class NemoSession:
                             # Blokujemy ponowienie tego samego błędnego wywołania
                             feedback = f"🛑 Self-Healing: Zablokowano ponowne wywołanie {name} (osiągnięto limit 3 prób).\n{reason}\nMusisz zmienić parametry, użyć innego narzędzia lub opisać problem użytkownikowi."
                             result = ToolResult.fail(feedback)
+                            record_task_tool_result(_task_budget, name, False)
                             ui.on_tool_result(tc, result)
                             self.messages.append(Message.tool(result.for_model(20000), getattr(tc, "id", ""), name))
                             try: trace_entry.update({"status":"blocked_loop","ok":False,"output":feedback})
@@ -1339,6 +1577,7 @@ class NemoSession:
                         # Wyślij status do UI
                         emit(ChatEvent("status", {"state": "self_healing", "text": f"🔧 Self-Healing: {info.error_type} – {info.hint}"}))
                     
+                    record_task_tool_result(_task_budget, name, bool(result.ok))
                     ui.on_tool_result(tc, result)
                     # --- Track tool calls/results for verification ---
                     try:
@@ -1467,7 +1706,7 @@ class NemoSession:
                         # Actually run the verifier-requested correction (once) instead of only appending it.
                         self.messages.append(Message.user(f"[Verifier] {retry_instr}"))
                         emit(ChatEvent("status", {"state": "verifier_retry", "text": "🔁 Verifier wskazał poprawkę — agent wykonuje ją teraz."}))
-                        retry_result = await self.chat(retry_instr, emit, cancel_event, _verifier_retry_depth + 1, pause_event=pause_event, resume_event=resume_event)
+                        retry_result = await self.chat(retry_instr, emit, cancel_event, _verifier_retry_depth + 1, pause_event=pause_event, resume_event=resume_event, _task_budget=_task_budget)
                         return retry_result or final_text
                     emit(ChatEvent("status", {"state": "verifier", "text": msg}))
         except Exception:

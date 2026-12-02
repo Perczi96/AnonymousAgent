@@ -47,12 +47,19 @@ def choose_browser(browsers=None):
             args=["zenity","--list","--title=Nemo","--text=W której przeglądarce uruchomić Nemo?","--column=Przeglądarka","--column=Executable","--print-column=2"]
             for name,path in browsers:args.extend([_label(name),path])
             import subprocess
-            out=subprocess.run(args,capture_output=True,text=True,timeout=30)
+            try:
+                out=subprocess.run(args,capture_output=True,text=True,timeout=30)
+            except subprocess.TimeoutExpired:
+                # Zenity can be left open indefinitely by the user. After the
+                # bounded wait, continue startup with the first detected browser
+                # instead of opening a second, unbounded Tk dialog.
+                return browsers[0][1]
             if out.returncode==0 and out.stdout.strip():
                 choice=out.stdout.strip().split("|",1)[-1]
                 if any(choice==p for _,p in browsers):return choice
             return None
-        except Exception:pass
+        except Exception:
+            return browsers[0][1]
     try:
         import tkinter as tk
         from tkinter import ttk

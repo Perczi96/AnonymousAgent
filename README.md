@@ -2,6 +2,8 @@
 
 <!-- Demo GIF/video can be added here later. -->
 
+**Release: v1.1.0**
+
 **Nemo is a local-first, tool-using AI agent that can work through a Chromium browser and a lightweight web UI.** You choose the model, provider, tools, and how much autonomy to grant. It is an indie project built to stay practical on modest machines—not a cloud service and not a bundled LLM.
 
 [Polski README](README_PL.md) · **GPL-3.0-or-later**
@@ -17,6 +19,10 @@
 | **Browser CDP Pro** | Browser automation through Chrome DevTools Protocol—no Playwright dependency. DOM-aware actions, forms, dynamic pages, iframe/Shadow DOM support, and browser verification tools. |
 | **Browser picker** | On startup, select from detected Chromium-family browsers; one detected browser is selected automatically. Nemo uses an isolated `data/chrome-agent-profile` profile. |
 | **Plan First** | Ask Nemo to draft a plan, review/edit/approve it, then follow a live checklist as work progresses. |
+| **Vision & attachments** | Attach files and images, preview supported image attachments, and inspect Vision analysis in a collapsible view. |
+| **Workspace downloads** | Download generated files from the local workspace through the UI. |
+| **Branch conversations** | Explore an alternate conversation path without losing the original thread. |
+| **Lazy MCP & context controls** | Load MCP tools on demand and reduce tool/context overhead; token-aware context compression helps longer sessions. |
 | **Human-in-the-Loop** | Use **Take Control** to pause for manual login, MFA, or browser actions; **Return Control** resumes the agent. |
 | **Live split-screen preview** | See the browser viewport beside the chat while the agent works. |
 | **Mobile PWA** | Responsive UI from a phone over intentionally enabled LAN access. HTTPS and optional PIN protection are available through network settings. |
@@ -70,4 +76,4 @@ These are project checks—not a complete security audit or cross-platform GUI t
 
 ## License and attribution
 
-Anonymous Agent is licensed **GNU GPL-3.0-or-later**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for license and nanoMuse attribution. Nemo uses the nanoMuse runtime dependency; this project is independent and is not endorsed by nanoMuse.
+Anonymous Agent is licensed **GNU GPL-3.0-or-later**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for license and attribution details. Nemo directly depends on **nanoMuse** (`nanomuse==1.0.9`) for its agent runtime, message/schema types, tools, LLM integration, Sentinel policy and related components. The installed nanoMuse package metadata identifies its license as **GPL-3.0-or-later**. `app/unrestricted.py` is an active compatibility/runtime patch imported by the server; it is included as source code and is not a private configuration file. This project is independent and is not endorsed by nanoMuse.

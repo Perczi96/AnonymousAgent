@@ -23,7 +23,16 @@ def load_provider_stats(root: Path) -> dict[str, Any]:
     path = provider_stats_path(root)
     if path.exists():
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            stats=json.loads(path.read_text(encoding="utf-8"))
+            from app.error_utils import sanitize_error
+            changed=False
+            if isinstance(stats,dict):
+                for entry in stats.values():
+                    if isinstance(entry,dict) and entry.get("last_error"):
+                        safe=sanitize_error(entry.get("last_error"),500)
+                        if safe!=entry.get("last_error"):entry["last_error"]=safe;changed=True
+            if changed:save_provider_stats(root,stats)
+            return stats if isinstance(stats,dict) else {}
         except Exception:
             pass
     return {}
@@ -38,7 +47,9 @@ def save_provider_stats(root: Path, stats: dict[str, Any]) -> None:
 
 
 def record_provider_call(root: Path, provider: str, model: str, success: bool, latency_ms: int, error: str | None = None) -> None:
-    """Zapisuje statystyki wywołania providera."""
+    """Zapisuje statystyki wywołania providera bez sekretów w last_error."""
+    from app.error_utils import sanitize_error
+    error = sanitize_error(error, 500) if error else None
     stats = load_provider_stats(root)
     key = f"{provider}:{model}"
     if key not in stats:
@@ -67,9 +78,12 @@ def default_settings() -> dict[str, Any]:
         "system_prompt_enabled": True,
         "reinject_every": DEFAULT_REINJECT_EVERY,
         "default_thinking_level": "off",
+        "max_tool_calls_per_task": 30,
         "ask_before_risky": False,  # domyślnie wyłączone; w trybie pełnym użytkownik sam decyduje
         "default_access_mode": "workspace",  # workspace | full
         "exact_mode": False,  # ETAP 2: Tryb dokładny (Plan + Weryfikacja) - domyślnie WYŁĄCZONY
+        "vision_mode": "auto",
+        "vision_models": [],
         "llm": {
             "provider": "openai",
             "base_url": "",
@@ -80,9 +94,10 @@ def default_settings() -> dict[str, Any]:
             "timeout": 180,
             "context_window": 0,  # 0 = auto (domyślny dla modelu)
             "fallback_models": [],  # lista zapasowych: [{provider, base_url, model, api_key}]
-            "compress_max_messages": 40,
-            "compress_keep_last": 12,
-            "compress_token_budget": 150000,
+            "compress_max_messages": 120,
+            "compress_keep_last": 18,
+            "compress_token_budget": 30000,
+            "compress_auto_enabled": True,
             "fallback_chain": {  # ETAP 2: łańcuch fallbacków z profili providerów
                 "enabled": True,
                 "fallback_1": {"profile_id": "", "model": ""},
@@ -97,6 +112,7 @@ def default_settings() -> dict[str, Any]:
             "search_provider": "duckduckgo",
         },
         "mcp_servers": [],
+        "mcp_mode": "lazy",  # lazy = on-demand, always = full schema injection
         "app_network": {"port": 8765, "lan_enabled": False, "pin_hash": "", "pin_salt": "", "notify_browser": True, "notify_sound": False},
     }
 

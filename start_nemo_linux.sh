@@ -19,18 +19,27 @@ if ! "$PYTHON" -c 'import venv' >/dev/null 2>&1; then
   read -r -p "Nacisnij Enter, aby zamknac..." || true
   exit 1
 fi
-if [[ ! -x .venv/bin/python ]]; then
-  echo "Tworze .venv..."
-  "$PYTHON" -m venv .venv
+if [[ "$OSTYPE" == linux* && -x .venv_linux/bin/python ]]; then
+  VENV_PY=".venv_linux/bin/python"
+  echo "Używam istniejącego środowiska Linux: .venv_linux"
+else
+  VENV_PY=".venv/bin/python"
+  if [[ ! -x "$VENV_PY" ]]; then
+    echo "Tworzę .venv..."
+    "$PYTHON" -m venv .venv
+  fi
 fi
-echo "Instaluje / aktualizuje zaleznosci..."
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
+if ! "$VENV_PY" -c 'import uvicorn, fastapi, cryptography, qrcode' >/dev/null 2>&1; then
+  echo "Brak wymaganych bibliotek — instaluję requirements.txt..."
+  "$VENV_PY" -m pip install -r requirements.txt || { echo "Instalacja zależności nie powiodła się."; exit 1; }
+else
+  echo "Zależności są już dostępne; pomijam zbędne pip upgrade/install."
+fi
 export ANONYMOUS_AGENT_LAUNCHER_OPENS_BROWSER=1
 echo "Uruchamiam Nemo..."
 restart_count=0
 while true; do
-  if .venv/bin/python -m app.main; then rc=0; else rc=$?; fi
+  if "$VENV_PY" -m app.main; then rc=0; else rc=$?; fi
   if [[ "$rc" -eq 42 ]]; then
     restart_count=$((restart_count+1))
     if [[ "$restart_count" -gt 3 ]]; then

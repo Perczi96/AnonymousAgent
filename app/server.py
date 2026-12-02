@@ -10,11 +10,16 @@ import hashlib
 import hmac
 import secrets
 import socket
+import uuid
+import re
+import copy
+import shutil
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse
 
 from app.settings_store import AppSettings, new_session_id
 from app.unrestricted import apply_unrestricted_mode
@@ -25,12 +30,18 @@ apply_unrestricted_mode()
 
 ROOT = Path(__file__).resolve().parents[1]
 settings_store = AppSettings(ROOT / "data" / "app_settings.json")
-SESSIONS: Dict[str, Any] = {}
+SESSIONS: Dict[str, Any] = OrderedDict()
+SESSION_CACHE_MAX = max(1, min(32, int(os.environ.get("NEMO_SESSION_CACHE_MAX", "6") or 6)))
 ACTIVE_CHATS: Dict[str, dict[str, Any]] = {}
 INTERRUPTED_SESSIONS: Dict[str, bool] = {}
 LAN_PIN_TRIES: Dict[str, dict[str, float | int]] = {}
 CHAT_LOCKS: Dict[str, asyncio.Lock] = {}
 SESSION_LOCK = threading.Lock()
+MAX_UPLOAD_FILES = 10
+MAX_UPLOAD_BATCH_BYTES = 50 * 1024 * 1024
+LAN_PIN_MAX_ATTEMPTS = 5
+LAN_PIN_BLOCK_SECONDS = 60
+LAN_PIN_PBKDF2_ITERATIONS = 310000
 
 RUNTIME_FILE = ROOT / "data" / "runtime.json"
 UVICORN_SERVER: Any = None  # set by main.py so shutdown/restart can stop Uvicorn gracefully
@@ -182,7 +193,9 @@ def _serialize_history_messages(sess: Any) -> list[dict[str, Any]]:
         if idx in terminate_summary_suppressions and role=="assistant":continue
         if role=="system":continue
         archived_idx = idx < len(archived)
-        if role=="user":out.append({"idx":None if archived_idx else idx-len(archived),"role":"user","content":getattr(m,"content","") or ""})
+        if role=="user":
+            meta=getattr(m,"meta",None) or {};refs=meta.get("attachment_refs",[]) if isinstance(meta,dict) else []
+            out.append({"idx":None if archived_idx else idx-len(archived),"role":"user","content":getattr(m,"content","") or "","attachments":refs})
         elif role=="assistant":
             content=getattr(m,"content","") or "";reasoning=getattr(m,"reasoning","") or ""
             meta=getattr(m,"meta",None) or {}
@@ -218,6 +231,73 @@ def _serialize_history_messages(sess: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _rebind_branch_attachment_owners(messages: list[Any], attachments: list[dict[str, Any]], owner_session_id: str) -> None:
+    """Keep branch attachment links resolvable after the parent session is deleted."""
+    for attachment in attachments or []:
+        if isinstance(attachment, dict):
+            attachment["owner_session_id"] = owner_session_id
+    for message in messages or []:
+        meta = getattr(message, "meta", None)
+        if not isinstance(meta, dict):
+            continue
+        refs = meta.get("attachment_refs")
+        if isinstance(refs, list):
+            for ref in refs:
+                if isinstance(ref, dict):
+                    ref["owner_session_id"] = owner_session_id
+
+
+def _session_has_live_work(session_id: str, sess: Any) -> bool:
+    active = ACTIVE_CHATS.get(session_id)
+    task = active.get("task") if isinstance(active, dict) else None
+    if task is not None and not task.done():
+        return True
+    lock = CHAT_LOCKS.get(session_id)
+    if lock is not None and lock.locked():
+        return True
+    if getattr(sess, "pending_plan", None):
+        return True
+    if getattr(sess, "_current_emit", None) is not None:
+        return True
+    approvals = getattr(sess, "approvals", None)
+    try:
+        pending = getattr(approvals, "pending", None)
+        if callable(pending):
+            pending = pending()
+        if pending:
+            return True
+    except Exception:
+        return True
+    return False
+
+
+def _evict_idle_sessions_locked(exclude_id: str | None = None) -> int:
+    """Persist and evict least-recently-used idle sessions; never evict live/dirty plans."""
+    evicted = 0
+    try:
+        limit = max(1, min(32, int(os.environ.get("NEMO_SESSION_CACHE_MAX", str(SESSION_CACHE_MAX)) or SESSION_CACHE_MAX)))
+    except Exception:
+        limit = SESSION_CACHE_MAX
+    while len(SESSIONS) > limit:
+        candidate = None
+        for sid, sess in list(SESSIONS.items()):
+            if sid == exclude_id or _session_has_live_work(sid, sess):
+                continue
+            candidate = (sid, sess)
+            break
+        if candidate is None:
+            break  # temporary overflow is safer than evicting an active session
+        sid, sess = candidate
+        try:
+            if not callable(getattr(sess, "save", None)) or sess.save(touch=False) is False:
+                break
+        except Exception:
+            break
+        SESSIONS.pop(sid, None)
+        evicted += 1
+    return evicted
+
+
 def get_or_create_session(session_id: str | None, access_mode: str | None = None):
     from app.nemo_session import NemoSession
     if not session_id:
@@ -227,7 +307,6 @@ def get_or_create_session(session_id: str | None, access_mode: str | None = None
         if sess is None:
             mode = access_mode or settings_store.get("default_access_mode", "workspace")
             sess = NemoSession(ROOT, settings_store.data, session_id, mode, load_existing=True)
-            # if loaded from disk, its access_mode may differ
             if access_mode and access_mode != sess.access_mode:
                 sess.update_settings(settings_store.data, access_mode=access_mode, touch=True)
             else:
@@ -237,6 +316,8 @@ def get_or_create_session(session_id: str | None, access_mode: str | None = None
                     pass
             SESSIONS[session_id] = sess
         else:
+            if hasattr(SESSIONS, "move_to_end"):
+                SESSIONS.move_to_end(session_id)
             if access_mode and access_mode != sess.access_mode:
                 sess.update_settings(settings_store.data, access_mode=access_mode, touch=True)
             else:
@@ -244,6 +325,7 @@ def get_or_create_session(session_id: str | None, access_mode: str | None = None
                     sess.update_settings(settings_store.data, touch=False)
                 except Exception:
                     pass
+        _evict_idle_sessions_locked(exclude_id=session_id)
         return session_id, sess
 
 
@@ -305,7 +387,7 @@ def create_app() -> FastAPI:
         network=settings_store.data.get("app_network") or {}
         pin_hash=str(network.get("pin_hash") or "")
         if not _is_local_host(client) and pin_hash:
-            if request.url.path not in ("/api/lan-auth", "/manifest.webmanifest", "/static/nemo-icon.svg", "/static/nemo-icon-180.png", "/static/nemo-icon-512.png"):
+            if request.url.path not in ("/api/lan-auth", "/api/lan-logout", "/manifest.webmanifest", "/static/nemo-icon.svg", "/static/nemo-icon-180.png", "/static/nemo-icon-512.png"):
                 cookie=request.cookies.get("nemo_lan_auth","")
                 expected=_pin_cookie_value()
                 if not expected or not hmac.compare_digest(cookie, expected):
@@ -319,23 +401,59 @@ def create_app() -> FastAPI:
     async def lan_auth(req: Request):
         client=req.client.host if req.client else "unknown"
         now=time.time();attempt=LAN_PIN_TRIES.get(client,{})
-        if float(attempt.get("blocked_until") or 0)>now:
+        blocked_until=float(attempt.get("blocked_until") or 0)
+        if blocked_until>now:
             return JSONResponse({"ok":False,"error":"Za dużo prób. Spróbuj później."},status_code=429)
-        body=await req.json()
-        pin=str(body.get("pin") or "")
+        if blocked_until and blocked_until<=now:
+            attempt={};LAN_PIN_TRIES.pop(client,None)
+        try: body=await req.json()
+        except Exception: body={}
+        pin=str(body.get("pin") or "") if isinstance(body,dict) else ""
         network=settings_store.data.get("app_network") or {}
         salt=str(network.get("pin_salt") or "")
         stored=str(network.get("pin_hash") or "")
         if not stored:
-            return {"ok":True}
-        candidate=hashlib.sha256((salt+pin).encode()).hexdigest()
-        if not hmac.compare_digest(candidate,stored):
+            return {"ok":True,"pin_required":False}
+        algo=str(network.get("pin_hash_algo") or "legacy_sha256")
+        valid=False
+        if algo=="pbkdf2_sha256":
+            try:
+                iterations=max(100000,min(1000000,int(network.get("pin_iterations") or LAN_PIN_PBKDF2_ITERATIONS)))
+                candidate=hashlib.pbkdf2_hmac("sha256",pin.encode(),bytes.fromhex(salt),iterations).hex()
+                valid=hmac.compare_digest(candidate,stored)
+            except Exception: valid=False
+        else:
+            # Backward-compatible legacy verifier; migrate only after successful login.
+            candidate=hashlib.sha256((salt+pin).encode()).hexdigest()
+            valid=hmac.compare_digest(candidate,stored)
+            if valid:
+                new_salt=secrets.token_hex(16)
+                nw=settings_store.data.setdefault("app_network",{})
+                nw["pin_salt"]=new_salt
+                nw["pin_hash"]=hashlib.pbkdf2_hmac("sha256",pin.encode(),bytes.fromhex(new_salt),LAN_PIN_PBKDF2_ITERATIONS).hex()
+                nw["pin_hash_algo"]="pbkdf2_sha256"
+                nw["pin_iterations"]=LAN_PIN_PBKDF2_ITERATIONS
+                settings_store.save()
+        if not valid:
             tries=int(attempt.get("tries") or 0)+1
-            LAN_PIN_TRIES[client]={"tries":tries,"blocked_until":now+120 if tries>=5 else 0}
-            return JSONResponse({"ok":False},status_code=401)
+            blocked_until=now+LAN_PIN_BLOCK_SECONDS if tries>=LAN_PIN_MAX_ATTEMPTS else 0
+            LAN_PIN_TRIES[client]={"tries":tries,"blocked_until":blocked_until}
+            if len(LAN_PIN_TRIES)>1024:
+                for ip,rec in list(LAN_PIN_TRIES.items()):
+                    if float(rec.get("blocked_until") or 0)<now:
+                        LAN_PIN_TRIES.pop(ip,None)
+                while len(LAN_PIN_TRIES)>1024:
+                    LAN_PIN_TRIES.pop(next(iter(LAN_PIN_TRIES)))
+            return JSONResponse({"ok":False,"error":"Nieprawidłowy PIN."},status_code=401)
         LAN_PIN_TRIES.pop(client,None)
         resp=JSONResponse({"ok":True})
-        resp.set_cookie("nemo_lan_auth",_pin_cookie_value(),max_age=2592000,httponly=True,samesite="strict",secure=True,path="/")
+        resp.set_cookie("nemo_lan_auth",_pin_cookie_value(),max_age=2592000,httponly=True,samesite="strict",secure=req.url.scheme=="https",path="/")
+        return resp
+
+    @app.post("/api/lan-logout")
+    async def lan_logout(req: Request):
+        resp=JSONResponse({"ok":True})
+        resp.delete_cookie("nemo_lan_auth",path="/",httponly=True,samesite="strict",secure=req.url.scheme=="https")
         return resp
 
     @app.get("/api/network/info")
@@ -373,25 +491,66 @@ def create_app() -> FastAPI:
         html = (ROOT / "app" / "ui.html").read_text(encoding="utf-8")
         return HTMLResponse(html)
 
+    _SECRET_PLACEHOLDER = "__NEMO_SECRET_STORED__"
+
+    def _is_secret_field(key: Any) -> bool:
+        normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+        return (normalized in {"api_key", "apikey", "secret", "access_token", "token", "password", "authorization", "auth", "client_secret", "private_key", "credential", "credentials"}
+                or normalized.endswith("_token")
+                or any(part in normalized for part in ("api_key", "access_token", "refresh_token", "client_secret", "password", "authorization", "credential")))
+
     def _redact_credentials(payload):
         data=json.loads(json.dumps(payload))
         def scrub(obj):
             if isinstance(obj, dict):
                 for key in list(obj.keys()):
-                    if key.lower() in ("api_key", "apikey", "secret", "access_token"):
-                        was_set=bool(obj.get(key));obj[key]="";obj["_api_key_set"]=was_set
-                    else:scrub(obj[key])
+                    value=obj[key]
+                    if _is_secret_field(key):
+                        was_set=bool(value)
+                        obj[key]="" if str(key).lower() in ("api_key", "apikey") else (_SECRET_PLACEHOLDER if was_set else "")
+                        if str(key).lower() in ("api_key", "apikey"):
+                            obj["_api_key_set"]=was_set
+                    else:
+                        scrub(value)
             elif isinstance(obj,list):
                 for item in obj:scrub(item)
         scrub(data)
         return data
 
+    def _restore_secret_placeholders(incoming, previous):
+        """Restore masked credential values on settings round-trip without exposing them to the UI."""
+        if isinstance(incoming, dict):
+            old=previous if isinstance(previous,dict) else {}
+            for key,value in list(incoming.items()):
+                if _is_secret_field(key) and value == _SECRET_PLACEHOLDER:
+                    incoming[key]=old.get(key, "")
+                elif isinstance(value,(dict,list)):
+                    _restore_secret_placeholders(value,old.get(key))
+        elif isinstance(incoming,list):
+            old=previous if isinstance(previous,list) else []
+            for index,value in enumerate(incoming):
+                _restore_secret_placeholders(value,old[index] if index<len(old) else None)
+        return incoming
+
+    def _provider_key_is_valid(profile_id: str, profile: dict[str, Any]) -> bool:
+        key=str(profile.get("api_key") or "").strip()
+        if not key:return False
+        # OpenRouter credentials have a provider-specific prefix. This also prevents
+        # a NVIDIA NIM key accidentally copied into an empty OpenRouter profile.
+        if str(profile_id).lower()=="openrouter":return key.startswith("sk-or-v1-")
+        return True
+
     @app.get("/api/settings")
     async def get_settings():
         data=_redact_credentials(settings_store.data)
+        raw_profiles=settings_store.data.get("provider_profiles") or {}
+        safe_profiles=data.get("provider_profiles") or {}
+        for pid, raw_profile in raw_profiles.items():
+            if isinstance(raw_profile,dict) and isinstance(safe_profiles.get(pid),dict):
+                safe_profiles[pid]["_api_key_set"]=_provider_key_is_valid(str(pid),raw_profile)
         nw=data.setdefault("app_network",{})
         nw["pin_set"]=bool(nw.get("pin_hash"))
-        nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin",None)
+        nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin_hash_algo",None); nw.pop("pin_iterations",None); nw.pop("pin",None)
         return data
 
     def _secret_missing(value):
@@ -415,15 +574,28 @@ def create_app() -> FastAPI:
                 if "pin" in network_patch:
                     if pin:
                         if not (4 <= len(pin) <= 8): return JSONResponse({"ok":False,"error":"PIN musi mieć 4–8 znaków."},status_code=400)
-                        salt=secrets.token_hex(16); mergednw["pin_salt"]=salt; mergednw["pin_hash"]=hashlib.sha256((salt+pin).encode()).hexdigest()
-                    else: mergednw["pin_salt"]=""; mergednw["pin_hash"]=""
+                        salt=secrets.token_hex(16); mergednw["pin_salt"]=salt
+                        mergednw["pin_hash"]=hashlib.pbkdf2_hmac("sha256",pin.encode(),bytes.fromhex(salt),LAN_PIN_PBKDF2_ITERATIONS).hex()
+                        mergednw["pin_hash_algo"]="pbkdf2_sha256"; mergednw["pin_iterations"]=LAN_PIN_PBKDF2_ITERATIONS
+                    else:
+                        mergednw["pin_salt"]=""; mergednw["pin_hash"]=""; mergednw["pin_hash_algo"]=""; mergednw["pin_iterations"]=0
                 mergednw.pop("pin",None); settings_store.data["app_network"]=mergednw
                 body={**body,"app_network":mergednw}
-            for k in ("ui_language", "ui_theme", "custom_system_prompt", "reinject_every", "default_access_mode", "default_thinking_level", "browser", "system_prompt_enabled", "ask_before_risky", "app_network", "auto_update_check"):
+            for k in ("ui_language", "ui_theme", "custom_system_prompt", "reinject_every", "default_access_mode", "default_thinking_level", "max_tool_calls_per_task", "browser", "system_prompt_enabled", "ask_before_risky", "app_network", "auto_update_check", "mcp_mode", "vision_mode", "vision_models"):
                 if k in body:
                     settings_store.data[k] = body[k]
             if "mcp_servers" in body and isinstance(body["mcp_servers"], list):
-                settings_store.data["mcp_servers"] = body["mcp_servers"]
+                previous_servers=settings_store.data.get("mcp_servers") or []
+                incoming_servers=[dict(x) for x in body["mcp_servers"] if isinstance(x,dict)]
+                # Match by stable server identity first; preserve secrets represented by UI placeholders.
+                for index,server in enumerate(incoming_servers):
+                    identity=(str(server.get("name") or ""),str(server.get("transport") or "stdio"),str(server.get("command") or ""),str(server.get("url") or ""))
+                    previous=next((x for x in previous_servers if isinstance(x,dict) and (str(x.get("name") or ""),str(x.get("transport") or "stdio"),str(x.get("command") or ""),str(x.get("url") or ""))==identity),None)
+                    if previous is None and index<len(previous_servers):
+                        candidate=previous_servers[index]
+                        if isinstance(candidate,dict) and str(candidate.get("transport") or "stdio")==identity[1]:previous=candidate
+                    _restore_secret_placeholders(server,previous)
+                settings_store.data["mcp_servers"] = incoming_servers
             if "llm" in body and isinstance(body["llm"], dict):
                 incoming_llm=dict(body["llm"])
                 incoming_llm.pop("_api_key_set",None)
@@ -495,12 +667,12 @@ def create_app() -> FastAPI:
             for s in active_sessions:
                 try:
                     s.update_settings(settings_store.data, thinking_level=settings_store.data.get("default_thinking_level"), llm_config=settings_store.data.get("llm"), touch=False)
-                    if "mcp_servers" in body:
+                    if "mcp_servers" in body or "mcp_mode" in body:
                         await s.refresh_mcp_tools(force=True)
                 except Exception:
                     pass
         out=_redact_credentials(settings_store.data)
-        nw=out.setdefault("app_network",{}); nw["pin_set"]=bool(nw.get("pin_hash")); nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin",None)
+        nw=out.setdefault("app_network",{}); nw["pin_set"]=bool(nw.get("pin_hash")); nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin_hash_algo",None); nw.pop("pin_iterations",None); nw.pop("pin",None)
         return {"ok": True, "settings": out}
 
     @app.get("/api/memory")
@@ -589,8 +761,58 @@ def create_app() -> FastAPI:
             "plan": getattr(sess, "plan", []) or [],
             "plan_first": bool(getattr(sess, "plan_first", False)),
             "pending_plan": getattr(sess, "pending_plan", None),
+            "exact_mode": bool(getattr(sess, "exact_mode", False)),
+            "branch_meta": getattr(sess, "branch_meta", None),
             "interrupted": bool(INTERRUPTED_SESSIONS.get(sid) or getattr(sess, "interrupted", False)),
         }
+
+    @app.post("/api/sessions/{session_id}/branch")
+    async def branch_session(session_id: str, req: Request):
+        body=await req.json() if (await req.body()) else {}
+        idx=body.get("message_index",body.get("index"))
+        if not isinstance(idx,int): return JSONResponse({"ok":False,"error":"message_index_required"},status_code=400)
+        with SESSION_LOCK:
+            active=ACTIVE_CHATS.get(session_id)
+        if active and active.get("task") and not active["task"].done(): return JSONResponse({"ok":False,"error":"task_active"},status_code=409)
+        data=session_persist.load_session_data(ROOT,session_id)
+        if not data: return JSONResponse({"ok":False,"error":"session_not_found"},status_code=404)
+        with SESSION_LOCK:parent=SESSIONS.get(session_id)
+        if parent is None:
+            from app.nemo_session import NemoSession
+            parent=NemoSession(ROOT,settings_store.data,session_id,data.get("access_mode") or "workspace",load_existing=True)
+        msgs=list(parent.messages or [])
+        if idx<0 or idx>=len(msgs): return JSONResponse({"ok":False,"error":"bad_index"},status_code=400)
+        from app.branching import branch_messages
+        sliced,branch_error=branch_messages(msgs,idx)
+        if branch_error:return JSONResponse({"ok":False,"error":branch_error},status_code=400)
+        new_id=new_session_id()
+        _,child=get_or_create_session(new_id,getattr(parent,"access_mode","workspace"))
+        normalized=[]
+        for item in sliced:
+            if isinstance(item,dict):
+                parsed=session_persist._load_message(item)
+                if parsed is None:return JSONResponse({"ok":False,"error":"invalid_branch_message"},status_code=422)
+                normalized.append(parsed)
+            else:normalized.append(item)
+        child.messages=normalized;child.archived_messages=[];child.user_msg_count=sum(1 for m in sliced if getattr(m,"role",None)=="user" or (isinstance(m,dict) and m.get("role")=="user"))
+        child.plan=copy.deepcopy(getattr(parent,"plan",[]) or []);child._plan_title=getattr(parent,"_plan_title","Plan");child.pending_plan=copy.deepcopy(getattr(parent,"pending_plan",None));child.plan_first=bool(getattr(parent,"plan_first",False));child.exact_mode=bool(getattr(parent,"exact_mode",False))
+        child.attachments=copy.deepcopy(getattr(parent,"attachments",[]) or [])
+        _rebind_branch_attachment_owners(child.messages,child.attachments,new_id)
+        parent_title=str(getattr(parent,"title","") or "Rozmowa")
+        child.title=(str(body.get("title") or ("🌿 "+parent_title+" (gałąź)")))[:80]
+        source_ws=Path(getattr(parent,"workspace",ROOT/"workspace"/"sessions"/session_id)).resolve()
+        dest_ws=Path(getattr(child,"workspace",ROOT/"workspace"/"sessions"/new_id)).resolve()
+        workspace_copy=False;workspace_size=0
+        try:
+            if source_ws.is_dir():
+                for item in source_ws.rglob("*"):
+                    if item.is_file() and not item.is_symlink():workspace_size+=item.stat().st_size
+                if workspace_size<=80*1024*1024:
+                    shutil.copytree(source_ws,dest_ws,dirs_exist_ok=True,symlinks=True);workspace_copy=True
+        except Exception:workspace_copy=False
+        child.branch_meta={"branched_from_session_id":session_id,"branched_from_title":parent_title,"branched_at_index":idx,"branched_at":time.time(),"workspace_copied":workspace_copy,"workspace_size_bytes":workspace_size}
+        child.save(touch=True)
+        return {"ok":True,"session_id":new_id,"title":child.title,"branch_meta":child.branch_meta,"messages_count":len(sliced)}
 
     @app.post("/api/session/new")
     async def new_session(req: Request):
@@ -603,7 +825,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": "Invalid access_mode"}, status_code=400)
         sid = new_session_id()
         sid, sess = get_or_create_session(sid, access_mode)
-        return {"ok": True, "session_id": sid, "access_mode": access_mode, "thinking_level": getattr(sess, "thinking_level", settings_store.get("default_thinking_level", "off")), "llm": getattr(sess, "llm_config", settings_store.data.get("llm") or {})}
+        return {"ok": True, "session_id": sid, "access_mode": access_mode, "thinking_level": getattr(sess, "thinking_level", settings_store.get("default_thinking_level", "off")), "llm": _redact_credentials(getattr(sess, "llm_config", settings_store.data.get("llm") or {}))}
 
     @app.post("/api/session/reset")
     async def reset_session(req: Request):
@@ -642,11 +864,60 @@ def create_app() -> FastAPI:
         body = await req.json()
         sid = body.get("session_id")
         exact = bool(body.get("exact_mode", False))
-        with SESSION_LOCK:
-            sess = SESSIONS.get(sid)
-            if sess:
-                sess.update_settings(settings_store.data, exact_mode=exact, touch=True)
+        _, sess = get_or_create_session(sid)
+        sess.update_settings(settings_store.data, exact_mode=exact, touch=True)
         return {"ok": True, "exact_mode": exact}
+
+    @app.post("/api/model/quick-switch")
+    async def quick_switch_model(req: Request):
+        try: body=await req.json()
+        except Exception: return JSONResponse({"ok":False,"error":"Nieprawidłowe żądanie."},status_code=400)
+        if not isinstance(body,dict): return JSONResponse({"ok":False,"error":"Nieprawidłowe żądanie."},status_code=400)
+        source=str(body.get("source") or "profile");profile_id=str(body.get("profile_id") or "");model=str(body.get("model") or "").strip()
+        if not model or len(model)>200:return JSONResponse({"ok":False,"error":"Nieprawidłowa nazwa modelu."},status_code=400)
+        cfg=None
+        if source=="fallback":
+            try:index=int(body.get("index"))
+            except Exception:index=-1
+            fallbacks=(settings_store.data.get("llm") or {}).get("fallback_models") or []
+            if index<0 or index>=len(fallbacks) or not isinstance(fallbacks[index],dict):return JSONResponse({"ok":False,"error":"Nie znaleziono skonfigurowanego modelu fallback."},status_code=404)
+            item=fallbacks[index]
+            if str(item.get("model") or "")!=model:return JSONResponse({"ok":False,"error":"Model fallback zmienił się — odśwież selektor."},status_code=409)
+            profile_id=str(item.get("provider") or "openai_compatible")
+            cfg={"template":profile_id,"base_url":str(item.get("base_url") or ""),"api_key":item.get("api_key") or "","model":model}
+        else:
+            profile=(settings_store.data.get("provider_profiles") or {}).get(profile_id)
+            if not isinstance(profile,dict):return JSONResponse({"ok":False,"error":"Nie znaleziono zapisanego profilu dostawcy."},status_code=404)
+            allowed={str(profile.get("model") or "")}
+            cache=settings_store.data.get("models_cache") or {}
+            cache_url=str(profile.get("base_url") or "").strip().rstrip("/")
+            cached_models=cache.get(cache_url,[]) if isinstance(cache,dict) else []
+            for cached_model in cached_models if isinstance(cached_models,list) else []:
+                value=cached_model if isinstance(cached_model,str) else (cached_model.get("id") or cached_model.get("name") or "") if isinstance(cached_model,dict) else ""
+                if value:allowed.add(str(value))
+            chain=(settings_store.data.get("llm") or {}).get("fallback_chain") or {}
+            for entry in chain.values():
+                if isinstance(entry,dict) and str(entry.get("profile_id") or "")==profile_id and entry.get("model"):allowed.add(str(entry["model"]))
+            if model not in allowed:return JSONResponse({"ok":False,"error":"Model nie należy do zapisanego profilu ani jego fallbacków."},status_code=400)
+            if profile_id not in ("ollama","lmstudio") and not _provider_key_is_valid(profile_id,profile):
+                return JSONResponse({"ok":False,"error":"Ten profil nie ma prawidłowego klucza API dla wybranego providera."},status_code=403)
+            cfg=dict(profile);cfg["template"]=profile_id;cfg["model"]=model
+        old_provider=settings_store.data.get("provider") or {}
+        if not cfg.get("api_key"):
+            cfg["api_key"]=(settings_store.data.get("provider_profiles") or {}).get(profile_id,{}).get("api_key") or (old_provider.get("api_key","") if str(old_provider.get("template") or "")==profile_id else "")
+        if profile_id not in ("ollama","lmstudio") and not _provider_key_is_valid(profile_id,{"api_key":cfg.get("api_key") or ""}):
+            return JSONResponse({"ok":False,"error":"Brak prawidłowego klucza API dla wybranego providera."},status_code=403)
+        cfg.pop("_api_key_set",None);settings_store.data["provider"]=cfg
+        if profile_id:settings_store.data.setdefault("provider_profiles",{}).setdefault(profile_id,{}).update({**cfg,"model":model})
+        llm=settings_store.data.setdefault("llm",{})
+        for key in ("provider","base_url","api_key","model","temperature","max_tokens","timeout","context_window"):
+            if key in cfg:llm[key]=cfg[key]
+        settings_store.save()
+        with SESSION_LOCK:active_sessions=list(SESSIONS.values())
+        for sess in active_sessions:
+            try:sess.update_settings(settings_store.data,llm_config=llm,touch=False)
+            except Exception:pass
+        return {"ok":True,"profile_id":profile_id,"provider":cfg.get("template"),"model":model}
 
     @app.post("/api/provider/models")
     async def list_provider_models(req: Request):
@@ -686,7 +957,14 @@ def create_app() -> FastAPI:
     @app.delete("/api/session/{session_id}")
     async def delete_session(session_id: str):
         with SESSION_LOCK:
+            active=ACTIVE_CHATS.get(session_id)
+            task=active.get("task") if isinstance(active,dict) else None
+            if task is not None and not task.done():
+                return JSONResponse({"ok":False,"error":"task_active"},status_code=409)
             SESSIONS.pop(session_id, None)
+            ACTIVE_CHATS.pop(session_id, None)
+            CHAT_LOCKS.pop(session_id, None)
+            INTERRUPTED_SESSIONS.pop(session_id, None)
         ok = session_persist.delete_session(ROOT, session_id)
         return {"ok": ok}
 
@@ -810,6 +1088,93 @@ def create_app() -> FastAPI:
         sess.save(touch=False)
         return {"ok": True}
 
+    @app.post("/api/attachments/upload")
+    async def upload_attachments(req: Request):
+        try: form=await req.form(max_files=MAX_UPLOAD_FILES,max_fields=30)
+        except Exception as e:
+            msg=str(e)
+            if "Too many files" in msg or "Too many fields" in msg:
+                return JSONResponse({"ok":False,"error":"upload_batch_limit"},status_code=413)
+            return JSONResponse({"ok":False,"error":"multipart_unavailable: "+msg[:100]},status_code=400)
+        sid=str(form.get("session_id") or "").strip()
+        if not sid: sid,_=get_or_create_session(None)
+        _,sess=get_or_create_session(sid)
+        files=[v for _,v in form.multi_items() if hasattr(v,"read") and hasattr(v,"filename")]
+        if not files:return JSONResponse({"ok":False,"error":"no_files"},status_code=400)
+        from app.attachments import prepare_upload
+        out=[];prepared=[];total_bytes=0
+        def rollback_uploads():
+            ids={str(a.get("id")) for a in prepared}
+            sess.attachments=[a for a in (sess.attachments or []) if str(a.get("id")) not in ids]
+            for a in prepared:
+                for key in ("path","preview_path"):
+                    value=a.get(key)
+                    if value:
+                        try:Path(value).unlink(missing_ok=True)
+                        except Exception:pass
+        for f in files:
+            raw=await f.read(20*1024*1024+1)
+            if len(raw)>20*1024*1024:
+                rollback_uploads()
+                return JSONResponse({"ok":False,"error":"file_too_large","name":f.filename},status_code=413)
+            total_bytes+=len(raw)
+            if total_bytes>MAX_UPLOAD_BATCH_BYTES:
+                rollback_uploads()
+                return JSONResponse({"ok":False,"error":"upload_batch_too_large"},status_code=413)
+            try:a=await asyncio.to_thread(prepare_upload,ROOT,sid,f.filename or "plik",raw,f.content_type or "")
+            except Exception as e:
+                rollback_uploads()
+                return JSONResponse({"ok":False,"error":str(e)},status_code=400)
+            prepared.append(a);sess.attachments.append(a);out.append({k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text","text_chars")})
+        sess.save(touch=False)
+        return {"ok":True,"session_id":sid,"attachments":out}
+
+    @app.get("/api/attachment/{session_id}/{attachment_id}")
+    async def get_attachment(session_id: str, attachment_id: str):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",session_id) or not re.fullmatch(r"[a-f0-9]{32}",attachment_id):return JSONResponse({"ok":False,"error":"bad_id"},status_code=400)
+        meta=session_persist.load_session_data(ROOT,session_id)
+        refs=(meta or {}).get("attachments") or []
+        a=next((x for x in refs if x.get("id")==attachment_id),None)
+        if not a:return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
+        path=Path(str(a.get("path") or "")).resolve();base=(ROOT/"data"/"uploads").resolve()
+        if base not in path.parents or not path.is_file():return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
+        return FileResponse(path,media_type=a.get("mime") or "application/octet-stream",filename=a.get("name") or path.name)
+
+    @app.get("/api/sessions/{session_id}/workspace/download")
+    async def download_session_workspace_file(session_id: str, path: str, req: Request):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+            return JSONResponse({"ok": False, "error": "bad_session_id"}, status_code=400)
+        try:
+            _, sess = get_or_create_session(session_id)
+            base = Path(sess.workspace).resolve()
+            candidate = (base / path).resolve()
+            if not candidate.is_relative_to(base) or candidate == base or not candidate.is_file():
+                return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+            # FileResponse sets a safe RFC-compatible Content-Disposition filename.
+            return FileResponse(candidate, filename=candidate.name, media_type="application/octet-stream")
+        except (ValueError, OSError):
+            return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+
+    @app.post("/api/vision/test")
+    async def test_vision(req: Request):
+        body=await req.json() if (await req.body()) else {};sid=str(body.get("session_id") or "")
+        settings=settings_store.data; submitted=body.get("vision_models") if isinstance(body,dict) else None; candidates=[x for x in (submitted if isinstance(submitted,list) else (settings.get("vision_models") or [])) if isinstance(x,dict) and x.get("enabled",True)]
+        test_settings=dict(settings); test_settings["vision_models"]=candidates; test_mode=str(body.get("vision_mode") or "dedicated") if isinstance(body,dict) else "dedicated"
+        if not candidates:return {"ok":False,"error":"Brak aktywnych modeli Vision."}
+        from app.attachments import analyze_images
+        from PIL import Image
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".png",delete=False,dir="/tmp") as f: test_path=f.name
+        try:
+            Image.new("RGB",(1,1),(255,255,255)).save(test_path)
+            a={"id":"vision-test","name":"test-1x1.png","kind":"image","path":test_path,"owner_session_id":sid}
+            _,_,label=await analyze_images(ROOT,test_settings,(settings.get("llm") or {}),[a],"Odpowiedz tylko: TEST OK",mode="dedicated")
+            return {"ok":True,"model":label}
+        except Exception as e:return {"ok":False,"error":str(e)[:600]}
+        finally:
+            try:Path(test_path).unlink(missing_ok=True)
+            except Exception:pass
+
     @app.post("/api/chat")
     async def chat(req: Request):
         body = await req.json()
@@ -817,22 +1182,53 @@ def create_app() -> FastAPI:
         text = (body.get("text") or "").strip()
         access_mode = body.get("access_mode")
         sid, sess = get_or_create_session(sid, access_mode)
-        if not text:
+        if not text and not (body.get("attachment_ids") or []):
             return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
 
         sess.plan_first = bool(body.get("plan_first", getattr(sess, "plan_first", False)))
+        sess.exact_mode = bool(body.get("exact_mode", getattr(sess, "exact_mode", False)))
+        attach_ids=body.get("attachment_ids") if isinstance(body.get("attachment_ids"),list) else []
+        attachments=[a for a in (getattr(sess,"attachments",[]) or []) if a.get("id") in attach_ids]
+        attach_blocks=[]; image_paths=[]; vision_label=""
+        for a in attachments:
+            if a.get("text"):
+                attach_blocks.append(f"\n\n[Załącznik: {a.get('name')} | {a.get('path')} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
+            elif a.get("kind")=="image": attach_blocks.append(f"\n[Obraz: {a.get('name')} | lokalny plik {a.get('path')}]")
+        vision_summary=""
+        vision_pending=any(a.get("kind")=="image" for a in attachments)
+        base_text=text+"".join(attach_blocks)
         if bool(body.get("plan_first", False)):
+            plan_run_id = str(uuid.uuid4())
             async def plan_gen():
-                yield "data: " + json.dumps({"type":"meta","session_id":sid,"access_mode":getattr(sess,"access_mode","workspace")},ensure_ascii=False) + "\n\n"
+                yield "data: " + json.dumps({"type":"meta","session_id":sid,"run_id":plan_run_id,"access_mode":getattr(sess,"access_mode","workspace")},ensure_ascii=False) + "\n\n"
                 try:
-                    draft = await sess.propose_plan(text, lambda ev: None)
+                    plan_text=base_text
+                    # Text-only planning must have a defined image list as well.
+                    vision_summary=""
+                    image_paths=[]
+                    vision_label=""
+                    if vision_pending:
+                        yield "data: "+json.dumps({"type":"status","state":"working","text":"Analizuję obraz — uruchamiam modele Vision…","run_id":plan_run_id},ensure_ascii=False)+"\n\n"
+                        from app.attachments import analyze_images
+                        def vision_status(msg):
+                            # status event yielded via queue-like list, flushed below
+                            progress_messages.append(msg)
+                        progress_messages=[]
+                        vision_summary,image_paths,vision_label=await analyze_images(ROOT,settings_store.data,getattr(sess,"llm_config",{}) or {},attachments,text,mode=settings_store.data.get("vision_mode","auto"),on_status=vision_status)
+                        for msg in progress_messages: yield "data: "+json.dumps({"type":"status","state":"working","text":msg,"run_id":plan_run_id},ensure_ascii=False)+"\n\n"
+                        if vision_summary:plan_text += "\n\n[Analiza obrazów przez Vision: "+vision_label+"]\n"+vision_summary
+                        elif vision_label:plan_text += "\n[Obraz wysłany do modelu Vision: "+vision_label+"]"
+                        yield "data: "+json.dumps({"type":"status","state":"working","text":"Przekazuję opis do głównego modelu…","run_id":plan_run_id},ensure_ascii=False)+"\n\n"
+                    draft = await sess.propose_plan(plan_text, lambda ev: None, image_paths=image_paths, attachments=attachments)
                     answer = "## " + str(draft.get("title") or "Plan") + "\n" + "\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(draft.get("steps") or [])) + "\n\nZatwierdź plan, popraw go albo anuluj — nie rozpocząłem żadnych działań."
-                    yield "data: " + json.dumps({"type":"plan_draft","title":draft.get("title"),"steps":draft.get("steps",[]),"text":answer},ensure_ascii=False) + "\n\n"
+                    yield "data: " + json.dumps({"type":"plan_draft","run_id":plan_run_id,"title":draft.get("title"),"steps":draft.get("steps",[]),"text":answer},ensure_ascii=False) + "\n\n"
                 except Exception as e:
-                    yield "data: " + json.dumps({"type":"error","text":"Planowanie nie powiodło się: "+str(e)},ensure_ascii=False) + "\n\n"
-                yield "data: " + json.dumps({"type":"done","session_id":sid},ensure_ascii=False) + "\n\n"
+                    from app.error_utils import sanitize_error
+                    yield "data: " + json.dumps({"type":"error","run_id":plan_run_id,"text":"Planowanie nie powiodło się: "+sanitize_error(f"{type(e).__name__}: {e}",900)},ensure_ascii=False) + "\n\n"
+                yield "data: " + json.dumps({"type":"done","session_id":sid,"run_id":plan_run_id},ensure_ascii=False) + "\n\n"
             return StreamingResponse(plan_gen(),media_type="text/event-stream")
 
+        run_id = str(uuid.uuid4())
         queue: asyncio.Queue = asyncio.Queue(maxsize=500)
         cancel_event = asyncio.Event()
         pause_event = asyncio.Event()
@@ -843,7 +1239,8 @@ def create_app() -> FastAPI:
         def emit(ev):
             if not stream_connected:
                 return
-            item={"type": ev.type, **(ev.data or {})}
+            if cancel_event.is_set(): return
+            item={"type": ev.type, **(ev.data or {}), "run_id": run_id}
             try:
                 queue.put_nowait(item)
             except asyncio.QueueFull:
@@ -866,16 +1263,43 @@ def create_app() -> FastAPI:
 
         INTERRUPTED_SESSIONS[sid]=False
         async def run_and_stream():
+            from app.nemo_session import ChatEvent
             had_error=False
             try:
                 async with chat_lock:
-                    await sess.chat(text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event)
+                    if cancel_event.is_set(): return
+                    task_text=base_text
+                    # Local worker variable must exist even for text-only messages.
+                    image_paths=[]
+                    vision_label=""
+                    if vision_pending:
+                        emit(ChatEvent("status",{"state":"working","text":"Analizuję obraz — uruchamiam modele Vision…"}))
+                        from app.attachments import analyze_images
+                        vision_summary,image_paths,vision_label=await analyze_images(ROOT,settings_store.data,getattr(sess,"llm_config",{}) or {},attachments,text,mode=settings_store.data.get("vision_mode","auto"),on_status=lambda msg:emit(ChatEvent("status",{"state":"working","text":msg})))
+                        if vision_summary:task_text += "\n\n[Analiza obrazów przez Vision: "+vision_label+"]\n"+vision_summary
+                        elif vision_label:task_text += "\n[Obraz wysłany do modelu Vision: "+vision_label+"]"
+                        emit(ChatEvent("status",{"state":"working","text":"Przekazuję opis do głównego modelu…"}))
+                    if sess.exact_mode and not sess.plan_first and not body.get("skip_exact_plan",False):
+                        draft=await sess.propose_plan(text,lambda ev:None,image_paths=image_paths,attachments=attachments)
+                        emit(ChatEvent("plan_draft",{"title":draft.get("title"),"steps":draft.get("steps"),"text":"## "+str(draft.get("title") or "Plan")+"\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(draft.get("steps") or []))+"\n\nTryb dokładny: plan wykonuję automatycznie, a na końcu weryfikuję wynik."}))
+                        sess.plan=draft.get("steps") or [];sess._plan_title=draft.get("title") or "Plan";sess.pending_plan=None;sess._plan_execution_instruction="Realizuj plan po kolei; aktualizuj plan_update przed i po każdym kroku. Weryfikuj rezultat końcowy."
+                        sess._emit_plan(sess._plan_title,sess.plan)
+                        execute_text="Zrealizuj zadanie użytkownika: "+task_text+"\n\nPlan wykonania:\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(sess.plan))+"\nAktualizuj checklistę plan_update. Wykonaj plan i podaj wynik."
+                        await sess.chat(execute_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths)
+                    else:
+                        await sess.chat(task_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths)
             except asyncio.CancelledError:
-                try:await queue.put({"type":"status","state":"stopped"})
+                try:await queue.put({"type":"status","state":"stopped","run_id":run_id})
                 except Exception:pass
             except Exception as e:  # noqa: BLE001
                 had_error=True
-                await queue.put({"type":"error","text":f"{type(e).__name__}: {e}"})
+                from app.error_utils import sanitize_error
+                safe_text=sanitize_error(f"{type(e).__name__}: {e}",900)
+                try:
+                    import traceback
+                    print("NEMO_CHAT_TASK_EXCEPTION: "+sanitize_error(traceback.format_exc(),4000),flush=True)
+                except Exception: pass
+                await queue.put({"type":"error","text":safe_text,"run_id":run_id})
             finally:
                 resume_event.set()
                 pause_event.clear()
@@ -887,16 +1311,22 @@ def create_app() -> FastAPI:
                 with SESSION_LOCK:
                     cur=ACTIVE_CHATS.get(sid)
                     if cur and cur.get("task") is task:ACTIVE_CHATS.pop(sid,None)
-                await queue.put({"type":"done","session_id":sid,"access_mode":getattr(sess,"access_mode","workspace")})
+                try:
+                    queue.put_nowait({"type":"done","session_id":sid,"access_mode":getattr(sess,"access_mode","workspace"),"run_id":run_id})
+                except asyncio.QueueFull:
+                    try: queue.get_nowait()
+                    except Exception: pass
+                    try: queue.put_nowait({"type":"done","session_id":sid,"access_mode":getattr(sess,"access_mode","workspace"),"run_id":run_id})
+                    except Exception: pass
 
         task=asyncio.create_task(run_and_stream())
         with SESSION_LOCK:
-            ACTIVE_CHATS[sid]={"task":task,"cancel":cancel_event,"pause":pause_event,"resume":resume_event,"paused":False,"emit":emit}
+            ACTIVE_CHATS[sid]={"task":task,"cancel":cancel_event,"pause":pause_event,"resume":resume_event,"paused":False,"emit":emit,"run_id":run_id}
 
         async def gen():
             nonlocal stream_connected
             completed=False
-            yield "data: "+json.dumps({"type":"meta","session_id":sid,"access_mode":getattr(sess,"access_mode","workspace"),"thinking_level":getattr(sess,"thinking_level","off")},ensure_ascii=False)+"\n\n"
+            yield "data: "+json.dumps({"type":"meta","session_id":sid,"run_id":run_id,"access_mode":getattr(sess,"access_mode","workspace"),"thinking_level":getattr(sess,"thinking_level","off")},ensure_ascii=False)+"\n\n"
             try:
                 while True:
                     item=await queue.get()
@@ -1136,27 +1566,63 @@ def create_app() -> FastAPI:
 
     @app.post("/api/mcp/test")
     async def mcp_test(req: Request):
+        server = None
         try:
             body = await req.json() if (await req.body()) else {}
-            server = body.get("server") if isinstance(body, dict) else None
-            if not isinstance(server, dict):
+            incoming = body.get("server") if isinstance(body, dict) else None
+            if not isinstance(incoming, dict):
                 return JSONResponse({"ok": False, "error": "Brak konfiguracji serwera MCP."}, status_code=400)
-            from app.mcp_manager import list_server_tools
+            # The settings API deliberately sends credential placeholders to the browser.
+            # Resolve them against the server-side saved configuration before connecting.
+            server = json.loads(json.dumps(incoming))
+            servers = settings_store.data.get("mcp_servers") or []
+            identity = (str(server.get("name") or ""), str(server.get("transport") or "stdio"),
+                        str(server.get("command") or ""), str(server.get("url") or ""))
+            stored = next((item for item in servers if isinstance(item, dict) and
+                           (str(item.get("name") or ""), str(item.get("transport") or "stdio"),
+                            str(item.get("command") or ""), str(item.get("url") or "")) == identity), None)
+            if stored is None:
+                stored = next((item for item in servers if isinstance(item, dict) and
+                               str(item.get("name") or "") == identity[0] and
+                               str(item.get("transport") or "stdio") == identity[1]), None)
+            if stored is not None:
+                _restore_secret_placeholders(server, stored)
+            from app.mcp_manager import list_server_tools, record_runtime_status
             tools = await list_server_tools(server)
-            return {"ok": True, "tools": [{"name": t.get("name",""), "description": t.get("description","")} for t in tools]}
+            status = record_runtime_status(server, True, len(tools), tool_names=[t.get('name','') for t in tools])
+            return {"ok": True, "tools": [{"name": t.get("name",""), "description": t.get("description","")} for t in tools], "status": status}
         except FileNotFoundError as e:
-            return {"ok": False, "error": f"Nie znaleziono pliku: {e}"}
+            safe_error=f"Nie znaleziono pliku: {e}"
+            if isinstance(server,dict):
+                try:
+                    from app.mcp_manager import record_runtime_status
+                    record_runtime_status(server,False,error=safe_error)
+                except Exception: pass
+            return {"ok": False, "error": safe_error}
         except PermissionError as e:
-            return {"ok": False, "error": f"Brak uprawnien: {e}"}
+            safe_error=f"Brak uprawnien: {e}"
+            if isinstance(server,dict):
+                try:
+                    from app.mcp_manager import record_runtime_status
+                    record_runtime_status(server,False,error=safe_error)
+                except Exception: pass
+            return {"ok": False, "error": safe_error}
         except TimeoutError as e:
-            return {"ok": False, "error": f"Timeout polaczenia z serwerem MCP: {e}"}
+            safe_error=f"Timeout polaczenia z serwerem MCP: {e}"
+            if isinstance(server,dict):
+                try:
+                    from app.mcp_manager import record_runtime_status
+                    record_runtime_status(server,False,error=safe_error)
+                except Exception: pass
+            return {"ok": False, "error": safe_error}
         except Exception as e:
             try:
-                from app.mcp_manager import _friendly_mcp_error
+                from app.mcp_manager import _friendly_mcp_error, record_runtime_status
                 safe_error=_friendly_mcp_error(e, server if isinstance(server,dict) else None)
+                if isinstance(server,dict): record_runtime_status(server, False, error=safe_error)
             except Exception:
                 safe_error="Błąd połączenia z serwerem MCP."
-            return {"ok": False, "error": safe_error}
+            return {"ok": False, "error": safe_error, "status": record_runtime_status(server, False, error=safe_error) if isinstance(server,dict) else None}
 
     @app.get("/api/mcp/status")
     async def mcp_status(session_id: str | None = None):
@@ -1165,8 +1631,9 @@ def create_app() -> FastAPI:
             await sess.refresh_mcp_tools(force=True)
             return {"ok": True, "statuses": getattr(sess, "mcp_status", []), "tool_names": [t.name for t in (sess.tools or []) if str(t.name).startswith("mcp__")]}
         try:
-            from app.mcp_manager import build_mcp_tools
-            _, statuses = await build_mcp_tools(settings_store.data.get("mcp_servers") or [])
+            from app.mcp_manager import get_runtime_status
+            servers=settings_store.data.get('mcp_servers') or []
+            statuses=get_runtime_status(servers, mode=settings_store.data.get('mcp_mode','lazy'))
             return {"ok": True, "statuses": statuses}
         except Exception as e:
             return {"ok": False, "statuses": [{"name":"MCP", "enabled":True, "ok":False, "tools":0, "error":str(e)[:200]}]}
@@ -1367,7 +1834,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/session/{session_id}/context")
     async def session_context(session_id: str):
-        from app.context_compress import estimate_messages_tokens
+        from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, prune_tool_outputs
         from app.reasoning_config import context_window_for_model
         data = session_persist.load_session_data(ROOT, session_id)
         if not data:
@@ -1380,14 +1847,22 @@ def create_app() -> FastAPI:
         default_cw = context_window_for_model(model)
         window = override if override > 0 else default_cw
         msgs = getattr(sess, "messages", []) or []
-        est = estimate_messages_tokens(msgs)
-        usage = getattr(sess, "last_usage", {}) or {}
-        prompt_tokens = int(usage.get("prompt_tokens") or 0) or est
-        return {"ok": True, "estimated_tokens": est, "usage_prompt_tokens": prompt_tokens,
-                "context_window": window, "default_context_window": default_cw,
-                "context_window_override": override,
-                "percent": round(100.0 * prompt_tokens / max(1, window), 1),
-                "model": model}
+        tools=compact_tool_params(sess.tools.to_params() if getattr(sess,"tools",None) else [])
+        send_msgs=prune_tool_outputs(msgs,recent_results=2,max_chars=1400,recent_max_chars=6000)
+        breakdown=estimate_payload(send_msgs,tools)
+        breakdown["history_raw"]=estimate_payload(msgs,tools)["history"]
+        est=breakdown["total"]["tokens"]
+        usage=getattr(sess,"last_usage",{}) or {}
+        actual=int(usage.get("prompt_tokens") or 0)
+        previous_est=int(getattr(sess,"last_prompt_estimate",0) or 0)
+        calibration=round(actual/max(1,previous_est),4) if actual and previous_est else None
+        calibrated_est=round(est*calibration) if calibration else est
+        for part in breakdown.values():
+            if isinstance(part,dict) and "tokens" in part:part["calibrated_tokens"]=round(part["tokens"]*calibration) if calibration else part["tokens"]
+        return {"ok":True,"estimated_tokens":est,"calibrated_estimate_tokens":calibrated_est,"usage_prompt_tokens":actual or calibrated_est,"actual_prompt_tokens":actual,"calibration_ratio":calibration,
+                "breakdown":breakdown,"context_window":window,"default_context_window":default_cw,
+                "context_window_override":override,"percent":round(100.0*calibrated_est/max(1,window),1),
+                "model":model}
 
     @app.post("/api/session/{session_id}/compress")
     async def session_compress(session_id: str):
@@ -1395,24 +1870,33 @@ def create_app() -> FastAPI:
         if not data:
             return JSONResponse({"ok": False, "error": "Session not found"}, status_code=404)
         _, sess = get_or_create_session(session_id)
-        from app.context_compress import compress_history
+        from app.context_compress import compress_history, compact_tool_params, estimate_payload
         if sess.llm is None:
-            return JSONResponse({"ok": False, "error": "Brak aktywnego modelu"}, status_code=400)
-        llm = getattr(sess, "llm_config", None) or settings_store.data.get("llm") or {}
-        keep_last = max(12, int((llm.get("compress_keep_last", 12) or 12)))
+            return JSONResponse({"ok":False,"error":"Brak aktywnego modelu"},status_code=400)
         try:
+            keep_last=max(18,int((getattr(sess,"llm_config",None) or settings_store.data.get("llm") or {}).get("compress_keep_last",18) or 18))
+            tools=compact_tool_params(sess.tools.to_params() if getattr(sess,"tools",None) else [])
+            from app.context_compress import prune_tool_outputs
+            before=estimate_payload(sess.messages,tools)["total"]["tokens"]
             from app.context_compress import messages_to_archive
-            compacted = await compress_history(sess.llm, sess.messages, lang=sess.lang, keep_last=keep_last)
-            archived = messages_to_archive(sess.messages, keep_last=keep_last)
+            compacted=await compress_history(sess.llm,sess.messages,lang=sess.lang,keep_last=keep_last)
+            archived=messages_to_archive(sess.messages,keep_last=keep_last)
+            after=estimate_payload(compacted,tools)["total"]["tokens"]
+            if after>=before or after>int((getattr(sess,"llm_config",None) or settings_store.data.get("llm") or {}).get("context_window",0) or 120000):
+                compacted=prune_tool_outputs(compacted,recent_results=6,max_chars=10000,recent_max_chars=12000)
+                after=estimate_payload(compacted,tools)["total"]["tokens"]
+            if after>=before:
+                return JSONResponse({"ok":False,"error":f"Nie udało się zmniejszyć payloadu ({before:,} → {after:,} tokenów)."},status_code=422)
             sess.archived_messages.extend(archived)
-            sess.messages = compacted
-            if not sess.save(touch=True):
-                return JSONResponse({"ok": False, "error": "Kompresja wykonana, ale zapis sesji nie powiódł się."}, status_code=500)
-        except Exception as e:
-            return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
-        from app.context_compress import estimate_messages_tokens
-        return {"ok": True, "messages": len(sess.messages),
-                "estimated_tokens": estimate_messages_tokens(sess.messages)}
+            from app.context_compress import full_tool_outputs_pruned
+            archived_ids={str(getattr(m,"tool_call_id","") or "") for m in sess.archived_messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="tool"}
+            for full_result in full_tool_outputs_pruned(sess.messages,compacted):
+                tid=str(getattr(full_result,"tool_call_id","") or "")
+                if tid not in archived_ids:sess.archived_messages.append(full_result);archived_ids.add(tid)
+            sess.messages=compacted
+            if not sess.save(touch=True):return JSONResponse({"ok":False,"error":"Kompresja wykonana, ale zapis sesji nie powiódł się."},status_code=500)
+        except Exception as e:return JSONResponse({"ok":False,"error":str(e)},status_code=500)
+        return {"ok":True,"messages":len(sess.messages),"before_tokens":before,"after_tokens":after,"saved_tokens":before-after,"estimated_tokens":after}
 
     @app.get("/api/session/{session_id}/plan")
     async def session_plan(session_id: str):
@@ -1456,5 +1940,24 @@ def create_app() -> FastAPI:
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
     except Exception:
         pass
+
+    @app.on_event("startup")
+    async def _warm_active_provider_model_cache():
+        async def _refresh():
+            try:
+                llm=settings_store.data.get("llm") or {}
+                provider=settings_store.data.get("provider") or {}
+                base=str(llm.get("base_url") or provider.get("base_url") or "").strip()
+                key=str(llm.get("api_key") or provider.get("api_key") or "")
+                if not base:return
+                models=await provider_models.fetch_provider_models(base,key)
+                if models:
+                    cache=settings_store.data.setdefault("models_cache",{})
+                    if isinstance(cache,dict):
+                        cache[base.rstrip("/")]=models
+                        settings_store.save()
+            except Exception:
+                return
+        asyncio.create_task(_refresh())
 
     return app

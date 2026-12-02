@@ -179,12 +179,25 @@ def _startup_lock(timeout: float = 40.0):
                 pass
 
 
-def _find_free_port(host: str = "127.0.0.1") -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((host, 0))
-        return int(s.getsockname()[1])
+def _find_free_port(host: str = "127.0.0.1", start_port: int | None = None) -> int:
+    """Find a free TCP port; optionally scan upward from a preferred port."""
+    if start_port is None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((host, 0))
+            return int(s.getsockname()[1])
+    start=max(1,min(65535,int(start_port)))
+    for candidate in range(start,65536):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind((host,candidate))
+            return candidate
+        except OSError:
+            continue
+    raise OSError(f"Brak wolnego portu TCP od {start} wzwyż na {host}")
 
 def _port_available(port: int, host: str) -> bool:
+    # Do not set SO_REUSEADDR here: it can make a probe misleading when a
+    # previous listener is still bound. This is only a probe, not a reservation.
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -192,6 +205,64 @@ def _port_available(port: int, host: str) -> bool:
         return True
     except OSError:
         return False
+
+
+def _listener_processes(port: int) -> list[tuple[int, str, str]]:
+    """Return listener PID/cmdline/cwd without touching unrelated processes."""
+    found: list[tuple[int, str, str]] = []
+    if not IS_LINUX:
+        return found
+    try:
+        out=subprocess.run(["ss","-ltnp"],capture_output=True,text=True,timeout=2,check=False).stdout
+        for line in out.splitlines():
+            if f":{int(port)}" not in line or "LISTEN" not in line:
+                continue
+            for match in __import__("re").finditer(r"pid=(\d+)",line):
+                pid=int(match.group(1))
+                try:
+                    cmd=Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\0",b" ").decode(errors="replace").strip()
+                    cwd=str(Path(f"/proc/{pid}/cwd").resolve())
+                    found.append((pid,cmd,cwd))
+                except Exception:
+                    found.append((pid,"<unreadable>",""))
+    except Exception as exc:
+        log(f"Nie mogę ustalić właściciela portu {port}: {exc}")
+    return found
+
+
+def _is_nemo_listener(item: tuple[int, str, str]) -> bool:
+    pid,cmd,cwd=item
+    return cwd==str(ROOT) and ("app.main" in cmd or "nemo_direct_server.py" in cmd)
+
+
+def _cleanup_stale_nemo_listener(port: int) -> bool:
+    """Terminate only an unresponsive Nemo process in this exact project folder."""
+    cleaned=False
+    for item in _listener_processes(port):
+        pid,cmd,cwd=item
+        if not _is_nemo_listener(item) or pid==os.getpid():
+            continue
+        lan_ip=_lan_ip()
+        lan_url=f"https://{lan_ip}:{port}/"
+        local_ok=False
+        for local_port in range(port+1,min(port+32,65536)):
+            if _is_healthy(f"http://127.0.0.1:{local_port}/",timeout=0.6):
+                local_ok=True;break
+        if local_ok and _is_healthy(lan_url,timeout=0.8):
+            log(f"Port {port} zajmuje działający Nemo (PID {pid}, local HTTP {local_port}); pozostawiam proces bez zmian.")
+            continue
+        log(f"Port {port} zajmuje nieodpowiadający stary Nemo (PID {pid}); kończę bezpiecznie. CMD={cmd[:180]}")
+        try:
+            os.kill(pid, __import__("signal").SIGTERM)
+            deadline=time.time()+2.5
+            while time.time()<deadline and Path(f"/proc/{pid}").exists():time.sleep(0.1)
+            if Path(f"/proc/{pid}").exists():
+                os.kill(pid,__import__("signal").SIGKILL)
+            cleaned=True
+        except Exception as exc:
+            log(f"Nie udało się zakończyć starego Nemo PID {pid}: {exc}")
+    return cleaned
+
 
 def _startup_network_settings() -> tuple[int, str]:
     try:
@@ -208,8 +279,18 @@ def _startup_network_settings() -> tuple[int, str]:
     host = "0.0.0.0" if network.get("lan_enabled", False) else "127.0.0.1"
     if desired<1 or desired>65535: desired=8765
     if _port_available(desired,host): return desired,host
+    owners=_listener_processes(desired)
+    if owners:
+        for pid,cmd,cwd in owners:
+            log(f"Port {desired} zajęty; właściciel PID={pid}, cwd={cwd or '?'} CMD={cmd[:180]}")
+    else:
+        log(f"Port {desired} zajęty, ale nie udało się ustalić właściciela (możliwy proces zombie/ACL).")
+    _cleanup_stale_nemo_listener(desired)
+    if _port_available(desired,host):
+        log(f"Port {desired} zwolniony po czyszczeniu starej instancji Nemo; używam portu docelowego.")
+        return desired,host
     fallback=_find_free_port(host)
-    log(f"Port {desired} jest zajęty na {host}; bezpieczny fallback na wolny port {fallback}. Ustaw ANONYMOUS_AGENT_PORT lub zmień port w Ustawieniach.")
+    log(f"Port {desired} nadal zajęty przez inny proces; uruchamiam bezpieczny fallback {fallback}. LAN HTTPS będzie dostępny na tym porcie. Zmień port po zwolnieniu {desired}.")
     return fallback,host
 
 
@@ -649,15 +730,74 @@ def _is_healthy(url: str, timeout: float = 2.0) -> bool:
         return False
 
 
+def _runtime_lan_url() -> str | None:
+    try:
+        data=json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+        return str(data.get("lan_url") or "") or None
+    except Exception:
+        return None
+
+
+def _lan_enabled_from_settings() -> bool:
+    try:
+        data=json.loads((ROOT/"data"/"app_settings.json").read_text(encoding="utf-8"))
+        return bool((data.get("app_network") or {}).get("lan_enabled",False))
+    except Exception:
+        return False
+
+
 def _healthy_runtime_url(retries: int = 3, delay: float = 0.4) -> str | None:
     url = _read_runtime_url()
+    lan_enabled=_lan_enabled_from_settings()
+    lan_url=_runtime_lan_url()
+    # Runtime marker may be lost/stale after a crash. Detect the configured
+    # listener pair directly before spawning another instance.
+    if not url and lan_enabled:
+        try:
+            cfg=json.loads((ROOT/"data"/"app_settings.json").read_text(encoding="utf-8"))
+            port=int((cfg.get("app_network") or {}).get("port") or 8765)
+        except Exception:port=8765
+        candidate_lan=f"https://{_lan_ip()}:{port}/"
+        # The local HTTP listener may have moved upward when port+1 was in
+        # TIME_WAIT. Probe a short contiguous range; don't spawn a duplicate.
+        for local_port in range(port+1,min(port+32,65536)):
+            candidate_local=f"http://127.0.0.1:{local_port}/"
+            if _is_healthy(candidate_local,timeout=0.6) and _is_healthy(candidate_lan,timeout=1.2):
+                _write_runtime(candidate_local,port,lan_url=candidate_lan)
+                log(f"Brak runtime.json, ale wykryto kompletną, zdrową instancję Nemo (local + LAN HTTPS): {candidate_local}")
+                return candidate_local
+        return None
     if not url:
         return None
     for i in range(max(1, retries)):
-        if _is_healthy(url):
+        local_ok=_is_healthy(url)
+        lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5))
+        if local_ok and lan_ok:
             return url
+        if local_ok and lan_enabled and not lan_ok:
+            log(f"Stary runtime odpowiada lokalnie, ale LAN HTTPS ({lan_url or 'brak URL'}) nie odpowiada; nie uznaję go za zdrowy.")
         if i < retries - 1:
             time.sleep(delay)
+    # When stale runtime points to an old Nemo PID, terminate it only after
+    # verifying its command line and project cwd; then clear its stale marker.
+    try:
+        data=json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+        pid=int(data.get("pid") or 0)
+        if pid and pid!=os.getpid():
+            cmd=Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\0",b" ").decode(errors="replace")
+            cwd=str(Path(f"/proc/{pid}/cwd").resolve())
+            item=(pid,cmd,cwd)
+            if _is_nemo_listener(item):
+                log(f"Runtime PID {pid} jest niezdrowy (LAN/local health failed); zamykam stary proces Nemo.")
+                try:
+                    os.kill(pid,__import__("signal").SIGTERM)
+                    deadline=time.time()+2.5
+                    while time.time()<deadline and Path(f"/proc/{pid}").exists():time.sleep(0.1)
+                    if Path(f"/proc/{pid}").exists():os.kill(pid,__import__("signal").SIGKILL)
+                except Exception as exc:log(f"Cleanup stale runtime PID {pid} failed: {exc}")
+    except Exception as exc:
+        log(f"Nie mogę zweryfikować starego runtime PID: {exc}")
+    _clear_runtime()
     return None
 
 
@@ -789,7 +929,14 @@ def _local_http_port(primary_port: int) -> int:
     return _find_free_port("127.0.0.1", candidate)
 
 
+SERVER_INSTANCE = None
+SERVER_START_ERROR: str | None = None
+
 def run_server(port: int) -> None:
+    global SERVER_INSTANCE, SERVER_START_ERROR
+    SERVER_START_ERROR = None
+    local_server = None
+    local_thread = None
     try:
         from app.server import create_app
         import logging
@@ -835,8 +982,6 @@ def run_server(port: int) -> None:
         except Exception: net={}
         bind_host = "0.0.0.0" if net.get("lan_enabled", False) else "127.0.0.1"
         bind_host = bind_host.strip() or "127.0.0.1"
-        local_server = None
-        local_thread = None
         lan_enabled = bool(net.get("lan_enabled", False))
         if lan_enabled:
             tls_cert, tls_key = _ensure_tls_certificate()
@@ -861,6 +1006,7 @@ def run_server(port: int) -> None:
                 log_level="warning", access_log=False, log_config=log_config,
             )
         server = uvicorn.Server(config)
+        SERVER_INSTANCE = server
         try:
             from app.server import set_uvicorn_server
             set_uvicorn_server(server)
@@ -879,8 +1025,14 @@ def run_server(port: int) -> None:
                 os._exit(42)
         except Exception:
             pass
-    except Exception:
-        log("SERVER ERROR:\n" + traceback.format_exc())
+    except Exception as exc:
+        SERVER_START_ERROR = repr(exc)
+        log("SERVER ERROR (startup/serve):\n" + traceback.format_exc())
+        if local_server is not None:
+            try:
+                local_server.should_exit = True
+                if local_thread is not None: local_thread.join(timeout=3.0)
+            except Exception: pass
 
 
 def _lan_ip() -> str:
@@ -1169,21 +1321,32 @@ def main() -> None:
             t.start()
 
             ready = False
+            lan_url = f"https://{_lan_ip()}:{port}/" if lan_enabled else None
             deadline = time.time() + 35.0
             while time.time() < deadline and t.is_alive():
-                if _is_healthy(url, timeout=1.5):
-                    ready = True
+                local_ok=_is_healthy(url,timeout=1.5)
+                lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5))
+                server_started=bool(SERVER_INSTANCE and SERVER_INSTANCE.started)
+                if local_ok and lan_ok and server_started:
+                    ready=True
+                    break
+                if SERVER_START_ERROR:
+                    log(f"Start serwera przerwany: {SERVER_START_ERROR}")
                     break
                 time.sleep(0.5)
-            log(f"Serwer gotowy: {ready} (dziala={t.is_alive()})")
-            if not ready:
-                deadline = time.time() + 20.0
+            log(f"Serwer gotowy: {ready} (local={_is_healthy(url,timeout=0.5)}, lan={_is_healthy(lan_url,timeout=0.5) if lan_url else 'n/a'}, uvicorn_started={bool(SERVER_INSTANCE and SERVER_INSTANCE.started)}, thread={t.is_alive()})")
+            if not ready and t.is_alive() and not SERVER_START_ERROR:
+                deadline = time.time() + 10.0
                 while time.time() < deadline and t.is_alive():
-                    if _is_healthy(url, timeout=1.5):
-                        ready = True
+                    local_ok=_is_healthy(url,timeout=1.5)
+                    lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5))
+                    if local_ok and lan_ok and SERVER_INSTANCE and SERVER_INSTANCE.started:
+                        ready=True
                         break
+                    if SERVER_START_ERROR:break
                     time.sleep(0.5)
-                log(f"Serwer gotowy (ponownie): {ready} (dziala={t.is_alive()})")
+            if not ready:
+                log(f"Serwer nie spełnił pełnego readiness check (LAN HTTPS required={lan_enabled}). Error={SERVER_START_ERROR or 'brak'}")
 
             if ready:
                 bind_host = configured_host
@@ -1201,16 +1364,19 @@ def main() -> None:
         if not IS_WINDOWS:
             # Linux: simple flow - open browser with CDP, fallback to default browser
             if ready:
-                if not _cdp_responds(timeout=1.0):
-                    opened = _open_browser_cdp_linux(url)
-                    log(f"Linux: otwieram przeglądarkę z CDP: {opened}")
-                    for _ in range(12):
-                        if _cdp_responds(timeout=1.0):
-                            log("Linux: CDP odpowiada.")
-                            break
-                        time.sleep(1)
-                if not _cdp_responds(timeout=1.0):
-                    log("Linux: CDP nie odpowiada. Nie otwieram drugiej przeglądarki; sprawdź wybraną aplikację.")
+                if os.environ.get("NEMO_SKIP_BROWSER") == "1":
+                    log("NEMO_SKIP_BROWSER=1 — pomijam automatyczne otwieranie Chromium (serwer i LAN pozostają aktywne).")
+                else:
+                    if not _cdp_responds(timeout=1.0):
+                        opened = _open_browser_cdp_linux(url)
+                        log(f"Linux: otwieram przeglądarkę z CDP: {opened}")
+                        for _ in range(12):
+                            if _cdp_responds(timeout=1.0):
+                                log("Linux: CDP odpowiada.")
+                                break
+                            time.sleep(1)
+                    if not _cdp_responds(timeout=1.0):
+                        log("Linux: CDP nie odpowiada. Nie otwieram drugiej przeglądarki; sprawdź wybraną aplikację.")
                 print(f"Anonymous Agent (Nemo): {url}")
             else:
                 log(f"Serwer nie uruchomil sie poprawnie. Log: {LOG_FILE}")

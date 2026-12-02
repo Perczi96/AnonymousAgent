@@ -30,6 +30,7 @@ class SelfHealingState:
     error_history: dict[str, ToolErrorInfo] = field(default_factory=dict)
     # Licznik prób naprawy dla konkretnego kroku (tool + args hash)
     retry_counts: dict[str, int] = field(default_factory=dict)
+    error_sequence: list[str] = field(default_factory=list)
     MAX_RETRIES: int = 3
 
 
@@ -132,6 +133,9 @@ def record_tool_error(session: Any, tool_name: str, args: dict[str, Any], error_
         hint=hint,
     )
     state.error_history[key] = info
+    state.error_sequence.append(key)
+    if len(state.error_sequence) > 16:
+        del state.error_sequence[:-16]
     return info
 
 
@@ -139,7 +143,15 @@ def is_loop_detected(session: Any, tool_name: str, args: dict[str, Any]) -> bool
     """Sprawdza czy agent próbuje powtórzyć to samo błędne wywołanie."""
     state = get_healing_state(session)
     key = make_error_key(tool_name, args)
-    return key in state.error_history
+    if key in state.error_history:
+        return True
+    seq = state.error_sequence
+    # Detect failed alternating cycles A → B → A → B across model turns.
+    if len(seq) >= 3 and seq[-3] == seq[-1] and seq[-2] == key:
+        a = state.error_history.get(seq[-1])
+        b = state.error_history.get(key)
+        return bool(a and b)
+    return False
 
 
 def get_retry_count(session: Any, tool_name: str, args: dict[str, Any]) -> int:
@@ -158,6 +170,9 @@ def should_allow_retry(session: Any, tool_name: str, args: dict[str, Any]) -> tu
     state = get_healing_state(session)
     key = make_error_key(tool_name, args)
     count = state.retry_counts.get(key, 0)
+    seq = state.error_sequence
+    if len(seq) >= 3 and seq[-3] == seq[-1] and seq[-2] == key:
+        return False, "Wykryto naprzemienną pętlę błędów A → B → A → B. Zmień strategię lub parametry zamiast powtarzać ten cykl."
     
     if count >= state.MAX_RETRIES:
         return False, f"Osiągnięto limit {state.MAX_RETRIES} prób dla tego wywołania. Zmień parametry, użyj innego narzędzia lub opisz problem użytkownikowi."

@@ -53,12 +53,13 @@ def test_static_and_dynamic_ids_labels():
     assert len(dynamic_templates)==7 and len(set(dynamic_templates))==7, dynamic_templates
     assert 'id="nemo-plan"' not in js and "el.className = 'nemo-plan'" in js
     assert 'id="nemo-ctx-bar"' not in js and "el.className = 'nemo-ctx-bar'" in js
-    assert '20261129-uxfix2' in ui and '20261129-uxfix2' in (ROOT/'app/static/nemo-sw.js').read_text()
+    cache=re.search(r'20261202-[a-z0-9-]+',ui)
+    assert cache and cache.group(0) in (ROOT/'app/static/nemo-sw.js').read_text()
     assert 'backdrop-filter' not in (ROOT/'app/static/nemo_addons.css').read_text()
     generated=[f'mcp-{idx}-{suffix}' for idx in (0,1) for suffix in dynamic_templates]
     generated += [f'mcpStatus_{idx}' for idx in (0,1)]
     assert len(generated)==len(set(generated))
-    for field_id in ('temperature','maxTokens','llmTimeout','contextWindow','thinkingLevelModal'):
+    for field_id in ('temperature','maxTokens','llmTimeout','contextWindow'):
         assert f'for="{field_id}"' in ui and f'id="{field_id}"' in ui, field_id
     for suffix in dynamic_templates:
         expected_label=f'for="mcp-${{i}}-{suffix}"'

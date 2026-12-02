@@ -33,9 +33,12 @@ class ToolsManager(BaseTool):
     risk: RiskLevel = RiskLevel.MODERATE;egress: bool = True
     root:Path
     tools_dir:Path
-    def __init__(self,root:Path,**kwargs):
+    workspace:Path
+    full_access:bool=False
+    def __init__(self,root:Path,workspace:Path|None=None,full_access:bool=False,**kwargs):
         d=root/'narzedzia'
-        super().__init__(root=root,tools_dir=d,**kwargs)
+        ws=workspace or (root/'workspace')
+        super().__init__(root=root,tools_dir=d,workspace=ws,full_access=full_access,**kwargs)
         for p in (d/'bin',d/'scripts',d/'packages'/'python',d/'packages'/'npm',d/'repos',d/'downloads'):p.mkdir(parents=True,exist_ok=True)
     @property
     def registry(self):return self.tools_dir/'registry.json'
@@ -116,7 +119,11 @@ class ToolsManager(BaseTool):
                 if kind in ('script','binary'):
                     if not source:return ToolResult.fail('install script/binary wymaga source URL lub lokalnej ścieżki.')
                     local=Path(source).expanduser()
+                    if not local.is_absolute():local=self.workspace/local
+                    local=local.resolve()
                     if local.exists() and local.is_file():
+                        if not (self.full_access or _inside(local,self.workspace) or _inside(local,self.tools_dir)):
+                            return ToolResult.fail('Odmowa: lokalny plik źródłowy musi znajdować się w workspace (lub narzedzia/).')
                         target_dir=self.tools_dir/'bin' if kind=='binary' else self.tools_dir/'scripts'
                         target_dir.mkdir(parents=True,exist_ok=True)
                         dest=(target_dir/nm).resolve()

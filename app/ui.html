@@ -140,14 +140,13 @@
     .fallback-card select,.fallback-card input{padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font:inherit}
   
     .nemo-update-banner{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;margin:0 0 6px;border:1px solid var(--border);border-radius:9px;background:var(--panel2);font-size:12px}
-    .nemo-update-banner[hidden]{display:none!important}.nemo-update-banner button{padding:4px 8px;font-size:11px}.nemo-update-banner #nemoUpdateBannerClose{margin-left:auto}
-    #settingsBtn.nemo-update-dot{position:relative}#settingsBtn.nemo-update-dot:after{content:"";position:absolute;right:8px;top:7px;width:7px;height:7px;border-radius:50%;background:#e0a322;border:1px solid var(--panel)}
+        #settingsBtn.nemo-update-dot{position:relative}#settingsBtn.nemo-update-dot:after{content:"";position:absolute;right:8px;top:7px;width:7px;height:7px;border-radius:50%;background:#e0a322;border:1px solid var(--panel)}
     .nemo-update-overlay{position:fixed;inset:0;z-index:3000;background:rgba(15,18,22,.62);display:none;align-items:center;justify-content:center;padding:12px}
     .nemo-update-overlay.open{display:flex}.nemo-update-modal{width:min(540px,100%);max-height:90vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 38px rgba(0,0,0,.28)}
     .nemo-update-modal header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.nemo-update-modal h2{font-size:16px;margin:0}.nemo-update-modal header button{font-size:22px;background:transparent;border:0;color:var(--muted)}.nemo-update-body{padding:14px 16px}.nemo-update-changelog{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;padding:10px;background:var(--panel2);border-radius:8px;font-size:12px}.nemo-update-body button{margin-top:8px}.nemo-update-body #nemoUpdateProgress{font-size:12px;min-height:1.4em}.nemo-update-body a{display:inline-block;margin:8px 0;color:var(--accent)}
     .nemo-update-inline-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.nemo-update-inline-actions button{margin:0}.nemo-update-inline-error{color:var(--danger,#b42318);font-weight:600;margin:6px 0}.nemo-update-inline-link{display:inline-block;margin:6px 0;color:var(--accent)}.nemo-update-inline-progress{min-height:1.3em;font-size:12px;margin:4px 0}
 </style>
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261130-updater-fix01">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261202-v1.1.0">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -178,11 +177,10 @@
         <option value="local">Pełny dostęp do komputera</option>
         <option value="full">Pełny dostęp (bez ograniczeń)</option>
       </select>
-      <label class="inline-check" title="Tryb dokładny: plan + weryfikacja (kosztuje 1 dodatkowe wywołanie LLM)" style="font-size:11px">
-        <input type="checkbox" id="exactMode" /> 🔍 Tryb dokładny
-      </label>
+      <label class="exact-mode-toggle" title="Najpierw tworzy plan, realizuje go, a na końcu weryfikuje wynik (plan + weryfikator = dodatkowe wywołania LLM)."><input type="checkbox" id="exactMode" /><span>🔍 Tryb dokładny</span></label>
       <div class="status">
         <span id="statusText">Gotowy</span>
+        <select id="quickModelSelect" class="quick-model-select" aria-label="Szybki wybór modelu" title="Zmień aktywny model" disabled><option>Model…</option></select>
         <span id="sessionInfo" class="pill"></span>
         <span class="connection-status-cluster"><span id="serverStatus" class="pill">Serwer: —</span><span id="browserStatus" class="pill">Przeglądarka: —</span></span>
         <span id="taskTimer" class="pill task-timer" style="display:none">⏱ 00:00</span>
@@ -225,11 +223,12 @@
       </div>
     </div>
     <div class="composer">
-      <div id="resumeBar" class="resume-bar" style="display:none"><span id="resumeText">Zadanie przerwane</span><button id="resumeBtn" type="button">▶ Kontynuuj</button><button id="resumeHideBtn" type="button" aria-label="Ukryj">×</button></div>
+      <div id="resumeBar" class="resume-bar" hidden style="display:none"><span id="resumeText">Zadanie przerwane</span><button id="resumeBtn" type="button">▶ Kontynuuj</button><button id="resumeHideBtn" type="button" aria-label="Ukryj">×</button></div>
       <div id="backgroundProcessBar" class="background-process-bar" style="display:none"><button id="backgroundProcessToggle" type="button" class="small">Procesy w tle: 0</button><div id="backgroundProcessList" style="display:none"></div></div>
       <div id="queueBar" class="queue-bar" style="display:none"></div>
-      <div class="plan-first-row"><label class="plan-first-toggle" for="planFirstToggle"><input id="planFirstToggle" type="checkbox" /><span>📋 Najpierw plan</span></label><span id="planFirstHint">Najpierw pokaż plan do zatwierdzenia</span></div>
-      <div class="composer-inner">
+      <div class="composer-tools-row"><label class="plan-first-toggle" for="planFirstToggle" title="Najpierw pokaż plan do zatwierdzenia"><input id="planFirstToggle" type="checkbox" /><span>📋 Plan</span></label><span id="planFirstHint" class="composer-tool-hint" aria-live="polite">Najpierw pokaż plan do zatwierdzenia</span></div>
+      <div id="attachmentDropHint" class="attachment-drop-hint" aria-hidden="true">Upuść pliki tutaj, aby dodać do wiadomości</div><div id="attachmentChips" class="attachment-chips"></div><div class="composer-inner">
+        <button id="attachBtn" type="button" class="attach-btn" title="Dodaj pliki" aria-label="Dodaj pliki">＋</button><input id="attachmentInput" type="file" multiple accept="image/*,.pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.yaml,.yml,.log,.html,.css,.sh,.sql,.xml,.toml,.ini,.cfg,.diff,.patch" hidden />
         <textarea id="input" placeholder="Napisz wiadomość do Nemo..."></textarea>
         <div style="width:140px;display:flex;flex-direction:column;gap:8px">
           <button id="sendBtn" class="primary">Wyślij</button>
@@ -243,6 +242,8 @@
 <script>let settings = null;
 let sessionId = null;
 let planFirstEnabled = false;
+let pendingAttachments=[];
+let currentBranchMeta=null;
 let accessMode = 'workspace';
 let busy = false;
 let sendLock = false;
@@ -254,6 +255,9 @@ let pendingMsgs = [];
 let currentToolFold = null;
 let currentToolCount = 0;
 let currentThinkFold = null;
+let activeRunId = null, activeRunContainer = null, activeAssistantBubble = null, activeToolBlock = null;
+let activeRunEpoch = 0;
+let sealedRunIds = new Set();
 let chatPinnedUp = false;
 function chatIsNearBottom(el){
   el = el || document.getElementById('chat');
@@ -277,7 +281,7 @@ const i18n = {
     history:'Historia sesji', historyHint:'Kliknij sesję, aby ją otworzyć. Rozmowa jest zapisywana automatycznie.',
     model:'Model AI (dostawca)', provider:'Szablon dostawcy', base:'Adres API (base URL)', key:'Klucz API', modelName:'Nazwa modelu', modelHint:'Możesz podpiąć dowolnego dostawcę zgodnego z OpenAI API.', llmTimeout:'Timeout LLM (s)', contextWindow:'Limit kontekstu (tokeny)', contextWindowHint:'0 = domyślny limit dla modelu. Ustaw większą/mniejszą wartość, jeśli chcesz.',
     prompt:'Stała instrukcja dla Nemo', custom:'Treść instrukcji (system prompt)', reinject:'Powtarzaj instrukcję co ile Twoich wiadomości', promptHint:'Wczytywana na początku sesji i przypominana co podaną liczbę Twoich wiadomości.',
-    mcp:'Serwery MCP', mcpHint:'Podłącz zewnętrzne serwery MCP (narzędzia). Obsługa: stdio, SSE, HTTP.', mcpAdd:'Dodaj serwer MCP', mcpName:'Nazwa', mcpTransport:'Transport', mcpCommand:'Komenda (stdio)', mcpArgs:'Argumenty (stdio, jedna linia lub JSON)', mcpUrl:'URL (SSE/HTTP)', mcpEnv:'Zmienne env (JSON, opcjonalnie)', mcpHeaders:'Nagłówki (JSON, opcjonalnie)', mcpEnabled:'Włączony', mcpRemove:'Usuń', mcpTest:'Testuj', mcpTesting:'Testuję...', mcpOk:'OK', mcpTools:'narzędzia',
+    mcp:'Serwery MCP', mcpHint:'Podłącz zewnętrzne serwery MCP (narzędzia). Obsługa: stdio, SSE, HTTP.', mcpModeLabel:'Sposób ładowania narzędzi', mcpModeHint:'Tryb oszczędny odkrywa schematy dopiero na żądanie. Tryb zawsze wstrzykuje pełne definicje.', mcpAdd:'Dodaj serwer MCP', mcpName:'Nazwa', mcpTransport:'Transport', mcpCommand:'Komenda (stdio)', mcpArgs:'Argumenty (stdio, jedna linia lub JSON)', mcpUrl:'URL (SSE/HTTP)', mcpEnv:'Zmienne env (JSON, opcjonalnie)', mcpHeaders:'Nagłówki (JSON, opcjonalnie)', mcpEnabled:'Włączony', mcpRemove:'Usuń', mcpTest:'Testuj', mcpTesting:'Testuję...', mcpOk:'OK', mcpTools:'narzędzia',
     app:'Aplikacja', lang:'Język interfejsu', theme:'Wygląd', save:'Zapisz ustawienia', saved:'Zapisano.', saveErr:'Błąd zapisu ustawień.', delErr:'Błąd usuwania sesji.', sysPromptEnable:'Włącz system prompt',
     newSession:'Nowa sesja', send:'Wyślij', stop:'Stop', ready:'Gotowy', thinking:'Myślę...', working:'Pracuję...', actThinking:'Myślę...', actTool:'Używam narzędzia: ', actDone:'Gotowe', actError:'Błąd', queue:'W kolejce', queueCancel:'Anuluj z kolejki', queueSendNow:'Wyślij teraz',
     serverOk:'Serwer: Działa', serverDown:'Serwer: Brak połączenia', serverLabel:'Serwer', browser:'Przeglądarka', browserConnected:'Przeglądarka: Połączona', browserDisconnected:'Przeglądarka: Brak połączenia', browserNewTab:'Nowa karta robocza', browserNewTabOpening:'Otwieram kartę...', browserPreviewShow:'Pokaż podgląd', browserPreviewHide:'Ukryj podgląd', browserPreviewTitle:'Podgląd przeglądarki', browserPreviewRefresh:'Odśwież', browserPreviewNo:'Brak podglądu.',
@@ -293,7 +297,7 @@ const i18n = {
     fallback:'Modele zapasowe (fallback)', fbProvider:'Dostawca', fbBase:'Base URL', fbModel:'Model', fbKey:'API key',
     presetMgmt:'Zarządzanie presetami', presetSave:'Zapisz obecny jako nowy', presetOverwrite:'Nadpisz wybrany', presetDelete:'Usuń wybrany', presetName:'Nazwa presetu:', presetSelectFirst:'Najpierw wybierz preset z listy.', confirmDeletePreset:'Usunąć preset',
     welcomeTitle:'Cześć, jestem Nemo 👋', welcomeSub:'Twój lokalny agent AI. W czym mogę pomóc?',
-    tile1:'🔍 Zrób research na jakiś temat', tile2:'🌐 Otwórz stronę i podsumuj jej treść', tile3:'💻 Napisz i uruchom skrypt', tile4:'📋 Zaplanuj zadanie krok po kroku',
+    tile1:'Zrób research na jakiś temat', tile2:'Otwórz stronę i podsumuj jej treść', tile3:'Napisz i uruchom skrypt', tile4:'Zaplanuj zadanie krok po kroku',
     connect:'Połącz'
   },
   en: {
@@ -302,7 +306,7 @@ const i18n = {
     history:'Session history', historyHint:'Click a session to open it. Conversation is saved automatically.',
     model:'AI model (provider)', provider:'Provider template', base:'API base URL', key:'API key', modelName:'Model name', modelHint:'You can connect any OpenAI-compatible provider.', llmTimeout:'LLM Timeout (s)', contextWindow:'Context limit (tokens)', contextWindowHint:'0 = default model limit. Set a higher/lower value if you want.',
     prompt:'Standing instruction for Nemo', custom:'Instruction content (system prompt)', reinject:'Reinject instruction every N of your messages', promptHint:'Loaded at session start and reminded every N messages.',
-    mcp:'MCP servers', mcpHint:'Connect external MCP servers (tools). Supports: stdio, SSE, HTTP.', mcpAdd:'Add MCP server', mcpName:'Name', mcpTransport:'Transport', mcpCommand:'Command (stdio)', mcpArgs:'Args (stdio, line or JSON)', mcpUrl:'URL (SSE/HTTP)', mcpEnv:'Env vars (JSON, optional)', mcpHeaders:'Headers (JSON, optional)', mcpEnabled:'Enabled', mcpRemove:'Remove', mcpTest:'Test', mcpTesting:'Testing...', mcpOk:'OK', mcpTools:'tools',
+    mcp:'MCP servers', mcpHint:'Connect external MCP servers (tools). Supports: stdio, SSE, HTTP.', mcpModeLabel:'Tool loading mode', mcpModeHint:'Economy mode discovers schemas on demand. Always mode injects all definitions.', mcpAdd:'Add MCP server', mcpName:'Name', mcpTransport:'Transport', mcpCommand:'Command (stdio)', mcpArgs:'Args (stdio, line or JSON)', mcpUrl:'URL (SSE/HTTP)', mcpEnv:'Env vars (JSON, optional)', mcpHeaders:'Headers (JSON, optional)', mcpEnabled:'Enabled', mcpRemove:'Remove', mcpTest:'Test', mcpTesting:'Testing...', mcpOk:'OK', mcpTools:'tools',
     app:'App', lang:'Interface language', theme:'Appearance', save:'Save settings', saved:'Saved.', saveErr:'Settings save error.', delErr:'Session delete error.', sysPromptEnable:'Enable system prompt',
     newSession:'New session', send:'Send', stop:'Stop', ready:'Ready', thinking:'Thinking...', working:'Working...', actThinking:'Thinking...', actTool:'Using tool: ', actDone:'Done', actError:'Error', queue:'Queued', queueCancel:'Cancel queued message', queueSendNow:'Send now',
     serverOk:'Server: Running', serverDown:'Server: Disconnected', browser:'Browser', browserConnected:'Browser: Connected', browserDisconnected:'Browser: Disconnected', browserNewTab:'New work tab', browserNewTabOpening:'Opening tab...', browserPreviewShow:'Show preview', browserPreviewHide:'Hide preview', browserPreviewTitle:'Browser preview', browserPreviewRefresh:'Refresh', browserPreviewNo:'No preview.',
@@ -318,7 +322,7 @@ const i18n = {
     fallback:'Fallback models', fbProvider:'Provider', fbBase:'Base URL', fbModel:'Model', fbKey:'API key',
     presetMgmt:'Manage presets', presetSave:'Save current as new', presetOverwrite:'Overwrite selected', presetDelete:'Delete selected', presetName:'Preset name:', presetSelectFirst:'Select a preset first.', confirmDeletePreset:'Delete preset',
     welcomeTitle:"Hi, I'm Nemo 👋", welcomeSub:'Your local AI agent. How can I help?',
-    tile1:'🔍 Research a topic', tile2:'🌐 Open a website and summarize it', tile3:'💻 Write and run a script', tile4:'📋 Plan a task step by step',
+    tile1:'Research a topic', tile2:'Open a website and summarize it', tile3:'Write and run a script', tile4:'Plan a task step by step',
     connect:'Connect'
   }
 };
@@ -433,19 +437,22 @@ async function mcpTest(i){
   try{
     const r=await fetch('/api/mcp/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server:s})});
     const d=await r.json();
-    if(d.ok){ if(el) el.textContent=`Połączono · ${(d.tools||[]).length} narzędzi`; }
-    else { if(el) el.textContent='Błąd: '+(d.error||''); }
+    if(d.ok){ if(el){el.textContent=`Połączono · ${(d.tools||[]).length} narzędzi`;if(d.status&&d.status.timestamp)el.title='Ostatni test: '+new Date(d.status.timestamp*1000).toLocaleString();} }
+    else { if(el){el.textContent='Błąd połączenia: '+(d.error||'nieznany powód');if(d.status&&d.status.timestamp)el.title='Ostatni test: '+new Date(d.status.timestamp*1000).toLocaleString();} }
   }catch(e){ if(el) el.textContent='Błąd: '+e; }
 }
 async function mcpRefreshStatus(){
   const servers=getMcpServers(); if(!servers.length)return;
-  servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(el)el.textContent=s.enabled===false?'Wyłączony':'Sprawdzam połączenie…';});
+  servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(el)el.textContent=s.enabled===false?'Wyłączony':'Gotowy (na żądanie)';});
   try{
     const r=await fetch('/api/mcp/status',{cache:'no-store'});const d=await r.json();const statuses=d.statuses||[];
     servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(!el)return;const st=statuses.find(x=>x.name===s.name)||statuses[i];
-      if(s.enabled===false){el.textContent='Wyłączony';return;}
-      if(st&&st.ok)el.textContent='Połączono · '+(st.tools||0)+' narzędzi';
-      else el.textContent='Błąd połączenia: '+((st&&st.error)||'brak statusu');
+      if(s.enabled===false){el.textContent='Wyłączony';el.title='';return;}
+      if(st&&st.timestamp)el.title='Ostatni test: '+new Date(st.timestamp*1000).toLocaleString();else el.title='';
+      if(st&&st.ok===true)el.textContent='Połączono · '+(st.tools||0)+' narzędzi';
+      else if(st&&st.ok===null&&st.mode==='on_demand')el.textContent='Gotowy (na żądanie)';
+      else if(st&&st.ok===false)el.textContent='Błąd połączenia: '+((st&&st.error)||'nieznany powód');
+      else el.textContent='Status nieznany';
     });
   }catch(e){servers.forEach((s,i)=>{const el=document.getElementById('mcpStatus_'+i);if(el)el.textContent='Błąd statusu: '+e.message;});}
 }
@@ -588,6 +595,32 @@ function providerSwitch(id){
  document.getElementById('providerHelp').textContent=catalog.help;
  const sel=document.getElementById('providerTemplate');if(sel){Array.from(sel.options).forEach(o=>{const label=(PROVIDER_CATALOG[o.value]||{}).name||o.text.replace(/^● /,'');o.text=((settings.provider_profiles?.[o.value]?._api_key_set||settings.provider_profiles?.[o.value]?.api_key)?'● ':'')+label;});}
 }
+function refreshQuickModelOptions(){
+  const sel=document.getElementById('quickModelSelect');if(!sel||!settings)return;
+  const provider=settings.provider||{};const currentId=String(provider.template||'openai_compatible');const rows=[];const seen=new Set();
+  const add=(source,pid,model,label,index)=>{model=String(model||'').trim();if(!model)return;const key=source+'|'+pid+'|'+model+'|'+(index??'');if(seen.has(key))return;seen.add(key);rows.push({source,profile_id:pid,model,label,index});};
+  const activeProfile=(settings.provider_profiles||{})[currentId]||provider;
+  const activeBase=String(activeProfile.base_url||provider.base_url||'').replace(/\/$/,'');
+  const cache=settings.models_cache||{};const cached=cache[activeBase]||cache[activeBase.replace(/\/$/,'')]||[];
+  add('profile',currentId,provider.model,'● '+(provider.model||'Model aktywny'));
+  (Array.isArray(cached)?cached:[]).forEach(m=>add('profile',currentId,(typeof m==='string'?m:(m.id||m.name)),(typeof m==='string'?m:(m.id||m.name))));
+  const profiles=settings.provider_profiles||{};
+  Object.keys(profiles).sort().forEach(pid=>{const profile=profiles[pid]||{};const configured=!!(profile._api_key_set||(['ollama','lmstudio'].includes(pid)&&profile.base_url));if(!configured&&pid!==currentId)return;if(profile.model)add('profile',pid,profile.model,pid+' · '+profile.model);if(pid!==currentId)return;const url=String(profile.base_url||'').replace(/\/$/,'');(cache[url]||[]).forEach(m=>add('profile',pid,(typeof m==='string'?m:(m.id||m.name)),(typeof m==='string'?m:(m.id||m.name))));});
+  const chain=settings.llm?.fallback_chain||{};
+  Object.keys(chain).sort().forEach(k=>{const item=chain[k];if(!item||!item.profile_id||!item.model)return;const profile=profiles[item.profile_id]||{};const configured=!!(profile._api_key_set||profile.api_key||(['ollama','lmstudio'].includes(item.profile_id)&&profile.base_url));if(configured)add('profile',String(item.profile_id),item.model,'↳ '+String(item.profile_id)+' · '+item.model);});
+  (settings.llm?.fallback_models||[]).forEach((item,index)=>{if(!item||!item.model)return;const prof=Object.values(profiles).find(p=>p&&p.base_url===item.base_url);if(prof&& (prof._api_key_set||['ollama','lmstudio'].includes(prof.template)))add('fallback',String(item.provider||''),item.model,'↳ Fallback · '+item.model,index);});
+  sel.replaceChildren();rows.forEach(row=>{const opt=document.createElement('option');opt.value=JSON.stringify(row);opt.textContent=row.label;sel.appendChild(opt);});
+  const match=Array.from(sel.options).find(o=>{try{const x=JSON.parse(o.value);return x.source==='profile'&&x.profile_id===currentId&&x.model===String(provider.model||'');}catch{return false;}});
+  if(match)sel.value=match.value;else if(sel.options.length)sel.selectedIndex=0;sel.disabled=rows.length===0;sel.title=rows.length?'Szybka zmiana modelu':'Brak skonfigurowanych modeli';
+}
+
+async function quickSwitchModel(value){
+  let choice;try{choice=JSON.parse(value);}catch{return;}const sel=document.getElementById('quickModelSelect');if(sel)sel.disabled=true;
+  try{const r=await fetch('/api/model/quick-switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(choice)});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||('HTTP '+r.status));
+    settings=await fetch('/api/settings',{cache:'no-store'}).then(x=>x.json());if(document.getElementById('modelName'))document.getElementById('modelName').value=d.model||'';const mp=document.getElementById('modelPicker');if(mp)mp.value=d.model||'';refreshQuickModelOptions();toast('Aktywny model: '+d.model,'info');
+  }catch(e){toast('Nie udało się zmienić modelu: '+e.message,'err');refreshQuickModelOptions();}finally{if(sel)sel.disabled=false;}
+}
+
 function loadForm(){
   document.getElementById('uiLang').value=settings.ui_language||'pl';
   document.getElementById('theme').value=settings.ui_theme||'light';
@@ -606,9 +639,13 @@ function loadForm(){
   const cw = (prov.context_window ?? settings.llm?.context_window ?? 0);
   document.getElementById('contextWindow').value = parseInt(cw||0,10) || 0;
   document.getElementById('accessMode').value=accessMode||settings.default_access_mode||'workspace';
-  document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';
+  document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';const thinkingQuick=document.getElementById('thinkingQuickLevel');if(thinkingQuick)thinkingQuick.value=document.getElementById('thinkingLevel').value;
   const abr=document.getElementById('askBeforeRisky'); if(abr) abr.checked = settings.ask_before_risky===true;
+  const vm=document.getElementById('visionMode');if(vm)vm.value=settings.vision_mode||'auto';renderVisionModels();
   const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;
+  const toolBudget=document.getElementById('maxToolCallsPerTask');if(toolBudget)toolBudget.value=Math.max(10,Math.min(80,parseInt(settings.max_tool_calls_per_task||30,10)||30));
+  const cct=document.getElementById('contextCompressThreshold');if(cct)cct.value=Math.min(120000,Math.max(12000,parseInt(settings.llm?.compress_token_budget||30000,10)||30000));
+  const cca=document.getElementById('contextCompressAuto');if(cca)cca.checked=settings.llm?.compress_auto_enabled!==false;
   const autoUpdate=document.getElementById('nemoAutoUpdateCheck');if(autoUpdate)autoUpdate.checked=settings.auto_update_check!==false;
   const nw=settings.app_network||{};
   const browserCfg=settings.browser||{};
@@ -618,9 +655,11 @@ function loadForm(){
   document.getElementById('notifyBrowser').checked=nw.notify_browser!==false;
   document.getElementById('notifySound').checked=!!nw.notify_sound;
   document.getElementById('lanPinStatus').textContent=nw.pin_set?'PIN jest ustawiony.':'PIN nie jest ustawiony.';
+  const lanWarning=document.getElementById('lanSecurityWarning');if(lanWarning){lanWarning.hidden=!(nw.lan_enabled!==false&&!nw.pin_set);}
   document.getElementById('lanPin').value='';document.getElementById('clearLanPin').checked=false;
   refreshNetworkInfo();
   renderFallbackChain(settings);
+  const mm=document.getElementById('mcpMode');if(mm)mm.value=settings.mcp_mode||'lazy';
   renderMcpServers();
   loadPresetManage();
   if(window.NemoAddons&&window.NemoAddons.refreshThinking) window.NemoAddons.refreshThinking();
@@ -642,13 +681,19 @@ async function saveSettings(){
   settings.provider_profiles[settings.provider.template]={...settings.provider};
   settings.llm = settings.llm || {};
   settings.llm.context_window = settings.provider.context_window;
+  settings.llm.compress_token_budget=Math.min(120000,Math.max(12000,parseInt(document.getElementById('contextCompressThreshold')?.value||'30000',10)||30000));
+  settings.llm.compress_max_messages=120;settings.llm.compress_keep_last=18;settings.llm.compress_auto_enabled=document.getElementById("contextCompressAuto")?.checked!==false;
   settings.custom_system_prompt=document.getElementById('customPrompt').value;
   settings.reinject_every=parseInt(document.getElementById('reinjectEvery').value||'4',10);
   settings.system_prompt_enabled=document.getElementById('systemPromptEnabled').checked;
   settings.default_access_mode=document.getElementById('accessMode').value;
   settings.default_thinking_level=document.getElementById('thinkingLevel').value;
+  settings.max_tool_calls_per_task=Math.max(10,Math.min(80,parseInt(document.getElementById('maxToolCallsPerTask')?.value||'30',10)||30));
   const abr=document.getElementById('askBeforeRisky'); if(abr) settings.ask_before_risky=abr.checked;
+  settings.exact_mode=document.getElementById('exactMode')?.checked===true;
+  settings.vision_mode=document.getElementById('visionMode')?.value||'auto';settings.vision_models=visionModels.slice();
   settings.mcp_servers=getMcpServers();
+  settings.mcp_mode=document.getElementById('mcpMode')?.value||'lazy';
   settings.auto_update_check=document.getElementById('nemoAutoUpdateCheck')?.checked!==false;
   settings.browser=settings.browser||{};
   settings.browser.preferred_browser=document.getElementById('browserChoice')?.value||'auto';
@@ -685,7 +730,7 @@ async function saveSettings(){
     const d=await r.json();
     if(!r.ok||!d.ok) throw new Error(d.error||r.status);
     settings=d.settings||settings;
-    applyTheme(); applyLang(); loadForm();
+    applyTheme(); applyLang(); loadForm();refreshQuickModelOptions();
     hint.textContent=t('saved')+' Zmiany portu/LAN wymagają restartu; wybór przeglądarki wymaga ponownego uruchomienia Chromium.';
     refreshNetworkInfo();
     if(typeof mcpRefreshStatus==='function') mcpRefreshStatus();
@@ -736,8 +781,9 @@ async function monitorSessionTask(id){
 }
 
 async function openSession(id){
-  sessionId=id; await syncTakeoverState(id);
-  if(busy&&sessionId&&sessionId!==id){try{await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});}catch(_e){}}
+  const previousSessionId=sessionId;
+  if(previousSessionId&&previousSessionId!==id)await stopAndDetachActiveRun(previousSessionId);
+  pendingAttachments=[];renderAttachmentChips();sessionId=id; await syncTakeoverState(id);
   pendingMsgs.length=0;renderQueue();
   const r=await fetch('/api/session/'+encodeURIComponent(id)); const d=await r.json();
   if(!d.ok) return;
@@ -750,7 +796,7 @@ async function openSession(id){
     else if(window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();
     if(d.pending_plan&&window.NemoAddons.showPlanDraft){const assistants=document.querySelectorAll('#chat .msg.assistant');const last=assistants.length?assistants[assistants.length-1]:null;window.NemoAddons.showPlanDraft(d.pending_plan,last);}
   }
-  planFirstEnabled=!!d.plan_first;const pft=document.getElementById('planFirstToggle');if(pft)pft.checked=planFirstEnabled;const pfh=document.getElementById('planFirstHint');if(pfh)pfh.textContent=planFirstEnabled?'Wiadomość najpierw utworzy plan — bez narzędzi':'Najpierw pokaż plan do zatwierdzenia';
+  planFirstEnabled=!!d.plan_first;const exm=document.getElementById("exactMode");if(exm)exm.checked=!!d.exact_mode;renderBranchBanner(d.branch_meta||null);const pft=document.getElementById('planFirstToggle');if(pft)pft.checked=planFirstEnabled;const pfh=document.getElementById('planFirstHint');if(pfh)pfh.textContent=planFirstEnabled?'Wiadomość najpierw utworzy plan — bez narzędzi':'Najpierw pokaż plan do zatwierdzenia';
   renderQueue();
   updateSessionPill(d.title, sessionId);
   updateResumeBar(d.plan||[],!!d.interrupted);
@@ -759,10 +805,13 @@ async function openSession(id){
 }
 
 async function newSession(){
-  if(busy&&sessionId){try{await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});}catch(_e){}}
+  const previousSessionId=sessionId;
+  if(busy&&previousSessionId)await stopAndDetachActiveRun(previousSessionId);
+  pendingAttachments=[];renderAttachmentChips();
   pendingMsgs.length=0;renderQueue();sessionId=null;busy=false;setBusy(false);
+  updateResumeBar([],false);
   accessMode=document.getElementById('accessMode').value||accessMode;
-  renderMessages([]);if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();updateSessionPill('', '');
+  renderMessages([]);renderBranchBanner(null);if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();updateSessionPill('', '');
 }
 async function renameSession(id, curTitle=''){
   const name=prompt(t('rename'), curTitle||'');
@@ -775,7 +824,7 @@ async function deleteSession(id){
   try{
     const r=await fetch('/api/session/'+encodeURIComponent(id),{method:'DELETE'});
     if(!r.ok){ throw new Error('Delete failed: '+r.status); }
-    if(id===sessionId){ sessionId=null; renderMessages([]); if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan(); updateSessionPill('', ''); }
+    if(id===sessionId){ sessionId=null; renderMessages([]); updateResumeBar([],false);if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan(); updateSessionPill('', ''); }
   }catch(e){ alert(t('delErr')+' '+e); }
   await loadSessions();
 }
@@ -799,9 +848,9 @@ function renderMessages(msgs){
     const m=msgs[i];
     const realIdx = (m.idx !== undefined && m.idx !== null) ? m.idx : null;
     if(m.role==='user'){
-      currentToolFold = null; currentToolCount = 0; currentThinkFold = null;
+      currentToolFold = null; currentToolCount = 0; currentThinkFold = null; activeRunContainer=null;
       lastAssistantTextDiv = null;
-      appendMessage('user', m.content||'', realIdx);
+      appendMessage('user', m.content||'', realIdx, m.attachments||[]);
     } else if(m.role==='assistant'){
       const hasText = (m.content||'').trim()!=='';
       const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : [];
@@ -811,7 +860,7 @@ function renderMessages(msgs){
         const details=document.createElement('details');
         details.className='fold think';
         details.innerHTML=`<summary><span class="think-indicator"></span> Tok myślenia <span class="think-status">na żywo</span></summary><div class="fold-body"></div>`;
-        chatEl.appendChild(details);
+        (activeRunContainer||chatEl).appendChild(details);
         details.querySelector('.fold-body').textContent = reasoning;
         currentThinkFold = details;
       }
@@ -819,7 +868,7 @@ function renderMessages(msgs){
       for(const tc of tcs){
         const name=(typeof tc==='string')?(tc):(tc&&(tc.name||tc.function?.name||tc.tool))||'tool';
         const args=(typeof tc==='object'&&tc)?(tc.args||tc.arguments||tc.function?.arguments):undefined;
-        const card=appendTool(name,{name:name,args:args,id:tc&&tc.id,step:tc&&tc.step});
+        const card=appendTool(name,{name:name,args:args,id:tc&&tc.id,step:tc&&tc.step,messageIndex:realIdx});
         if(tc&&tc.status){finishTool(card,{status:tc.status,ok:tc.ok,output:tc.output,error:tc.error});}
         else if(tc&&tc.output!==undefined){finishTool(card,{ok:tc.ok!==false,output:tc.output,error:tc.error});}
       }
@@ -886,22 +935,62 @@ function formatMsg(text){
   return s;
 }
 const msgRawContent = {};
-function appendMessage(role, content, idx){
+function splitVisionUserContent(raw){
+  let display=String(raw||''), vision='';
+  const marker=display.search(/\[Analiza obrazów przez Vision:/i);
+  if(marker>=0){
+    const close=display.indexOf(']',marker);
+    if(close>=0){
+      const label=display.slice(marker+1,close).replace(/^Analiza obrazów przez Vision:\s*/i,'').trim();
+      vision=(label?label+'\n':'')+display.slice(close+1).replace(/^\s*\n?/,'').trim();
+      display=display.slice(0,marker).trim();
+    }
+  }else{
+    const legacy=/(?:📸|📷)\s*([^\n]+?)\s+Analiza\s+[^:\n]+:\s*/i.exec(display) || /\bAnaliza\s+[^\n:]+:\s*/i.exec(display);
+    if(legacy){vision=display.slice(legacy.index+legacy[0].length).trim();display=display.slice(0,legacy.index).trim();}
+  }
+  display=display.replace(/\[Obraz:\s*([^|\]]+)(?:\|\s*lokalny plik[^\]]*)?\]/gi,'📷 $1').replace(/\s{2,}/g,' ').trim();
+  // Older payloads may include an image filename prefix immediately before the OCR block.
+  display=display.replace(/(?:📸|📷)\s*[^\n]+$/,'').trim();
+  return {display,vision};
+}
+function isInternalSystemUserMessage(raw){return /^\s*\[System:\s*(?:Self-Healing|[^\]]+)\]/i.test(String(raw||''));}
+function appendMessage(role, content, idx, attachments=[]){
   const chat=document.getElementById('chat');
-  const div=document.createElement('div'); div.className='msg '+(role==='user'?'user':'assistant');
+  const raw=String(content||'');
+  const internal=role==='user'&&isInternalSystemUserMessage(raw);
+  const div=document.createElement('div'); div.className='msg '+(internal?'system-note':(role==='user'?'user':'assistant'));
   if(idx!==null && idx!==undefined) {
     div.dataset.msgIdx=String(idx);
-    msgRawContent[Number(idx)] = String(content||'');
+    msgRawContent[Number(idx)] = raw;
   }
-  const actions = (idx!==null && idx!==undefined) ? `<div class="actions"><button class="small" onclick="editMsg(${Number(idx)})">${esc(t('edit'))}</button><button class="small danger" onclick="deleteMsg(${Number(idx)})">${esc(t('del'))}</button></div>` : '';
+  const actions = (idx!==null && idx!==undefined && !internal) ? `<div class="actions"><button class="small" onclick="editMsg(${Number(idx)})">${esc(t('edit'))}</button><button class="small danger" onclick="deleteMsg(${Number(idx)})">${esc(t('del'))}</button><button class="small branch-btn" onclick="branchMsg(${Number(idx)})">🌿 Rozgałęź</button></div>` : '';
+  if(internal){
+    const label=/^\s*\[System:\s*Self-Healing\]/i.test(raw)?'⚙ Auto-korekta narzędzia (rozwiń)':'⚙ Komunikat systemowy (rozwiń)';
+    div.innerHTML='<details class="system-note-fold"><summary>'+esc(label)+'</summary><div class="system-note-body"></div></details>';
+    div.querySelector('.system-note-body').textContent=raw.replace(/^\s*\[System:\s*[^\]]+\]\s*/i,'');
+    (activeRunContainer||chat).appendChild(div); maybeScrollChat(); return div;
+  }
   div.innerHTML=`<div class="role">${esc(role==='user'?'Ty':'Nemo')}</div><div class="content"></div>${actions}`;
   const contentNode=div.querySelector('.content');
-  contentNode.innerHTML = role==='assistant' ? formatMsg(content||'') : esc(content||'').replace(/\n/g,'<br>');
+  let displayContent=raw,visionDetails='';
+  if(role==='user'){
+    const split=splitVisionUserContent(displayContent);displayContent=split.display;visionDetails=split.vision;
+  }
+  contentNode.innerHTML = role==='assistant' ? formatMsg(displayContent) : esc(displayContent).replace(/\n/g,'<br>');
+  if(role==='assistant' && sessionId){
+    const found=new Set();
+    const re=new RegExp('workspace/sessions/'+String(sessionId)+'/([^\\s`"<>]+)','g');
+    let match;while((match=re.exec(raw))!==null){let rel=String(match[1]||'').replace(/[),.;:]+$/,'');if(rel&&!rel.split('/').includes('..'))found.add(rel);}
+    if(found.size){const box=document.createElement('div');box.className='workspace-downloads';found.forEach(rel=>{const a=document.createElement('a');a.className='workspace-download-chip';a.href='/api/sessions/'+encodeURIComponent(sessionId)+'/workspace/download?path='+encodeURIComponent(rel);a.textContent='⬇ Pobierz '+rel.split('/').pop();a.setAttribute('download',rel.split('/').pop());box.appendChild(a);});div.appendChild(box);}
+  }
+  if(Array.isArray(attachments)&&attachments.length){const box=document.createElement("div");box.className="message-attachments";attachments.forEach(a=>{const card=document.createElement("a");card.className="message-attachment";card.href="/api/attachment/"+encodeURIComponent(a.owner_session_id||sessionId)+"/"+encodeURIComponent(a.id);card.target="_blank";card.rel="noopener";if(a.kind==="image"){const im=document.createElement("img");im.src=card.href;im.alt=a.name||"Obraz";im.loading="lazy";card.appendChild(im);}else{const ic=document.createElement("span");ic.textContent="📎";card.appendChild(ic);}const nm=document.createElement("span");nm.textContent=(a.name||"plik")+" · "+formatBytes(a.size||0);card.appendChild(nm);box.appendChild(card);});div.appendChild(box);}
+  if(role==='user' && visionDetails){const details=document.createElement('details');details.className='vision-analysis-fold';const summary=document.createElement('summary');summary.textContent='👁️ Analiza Vision';const pre=document.createElement('pre');pre.textContent=visionDetails;details.append(summary,pre);div.appendChild(details);}
   contentNode.querySelectorAll('.code-copy').forEach(btn=>btn.addEventListener('click',async()=>{
     try{await navigator.clipboard.writeText(btn.parentElement.querySelector('code').textContent);btn.textContent='Skopiowano';setTimeout(()=>btn.textContent='Kopiuj',1200);}
     catch(e){btn.textContent='Błąd kopiowania';setTimeout(()=>btn.textContent='Kopiuj',1400);}
   }));
-  chat.appendChild(div); maybeScrollChat(); return div;
+  (role==='assistant'&&activeRunContainer?activeRunContainer:chat).appendChild(div); maybeScrollChat(); return div;
 }
 function ensureToolFold(){
   if(currentToolFold) return currentToolFold;
@@ -909,7 +998,7 @@ function ensureToolFold(){
   const details=document.createElement('details');
   details.className='fold tools';
   details.innerHTML=`<summary>🔧 Użyte narzędzia <span class="tool-count">(0)</span></summary><div class="fold-body"></div>`;
-  chat.appendChild(details);
+  (activeRunContainer||chat).appendChild(details);
   currentToolFold = details;
   currentToolCount = 0;
   return details;
@@ -932,6 +1021,7 @@ function appendTool(text, meta){
   const name=(meta&&meta.name)||String(text||'').replace(/^🛠\s*/,'').replace(/^↳\s*/,'').split(' — ')[0]||'Narzędzie';
   summary.innerHTML='<span class="tool-icon">'+toolLabel(name)+'</span><span class="tool-name">'+esc(name)+'</span><span class="tool-step">'+esc((meta&&meta.step)||'')+'</span><span class="tool-state">⟳</span>';
   item.appendChild(summary);
+  if(meta&&meta.messageIndex!==null&&meta.messageIndex!==undefined){const branch=document.createElement('button');branch.type='button';branch.className='small branch-btn tool-branch-action';branch.textContent='🌿 Rozgałęź';branch.onclick=e=>{e.preventDefault();e.stopPropagation();branchMsg(Number(meta.messageIndex));};item.appendChild(branch);}
   const detail=document.createElement('div');detail.className='tool-details';
   if(meta&&meta.args!==undefined){const h=document.createElement('div');h.className='tool-detail-label';h.textContent='Argumenty';const pre=document.createElement('pre');pre.textContent=typeof meta.args==='string'?meta.args:JSON.stringify(meta.args,null,2);detail.append(h,pre);}
   item.appendChild(detail);fold.querySelector('.fold-body').appendChild(item);
@@ -957,6 +1047,7 @@ function finishTool(item, meta){
     }
     pre.textContent = output;
     detail.append(h,pre);
+    if(sessionId){const re=new RegExp('workspace/sessions/'+String(sessionId)+'/([^\\s`\"<>]+)','g');const files=new Set();let m;while((m=re.exec(output))!==null){const rel=String(m[1]||'').replace(/[),.;:]+$/,'');if(rel&&!rel.split('/').includes('..'))files.add(rel);}files.forEach(rel=>{const a=document.createElement('a');a.className='workspace-download-chip';a.href='/api/sessions/'+encodeURIComponent(sessionId)+'/workspace/download?path='+encodeURIComponent(rel);a.textContent='⬇ Pobierz '+rel.split('/').pop();a.setAttribute('download',rel.split('/').pop());detail.appendChild(a);});}
   }
 }
 
@@ -967,6 +1058,18 @@ function setToolRetryInfo(toolId, retryText){
   const card = document.querySelector('.tool-card[data-tool-id="'+CSS.escape(toolId)+'"]');
   if(card) card.dataset.retryInfo = retryText;
 }
+function renderBranchBanner(meta){currentBranchMeta=meta||null;const chat=document.getElementById("chat");if(!chat)return;const old=document.getElementById("branchReturnBanner");if(old)old.remove();if(!meta||!meta.branched_from_session_id)return;const bar=document.createElement("div");bar.id="branchReturnBanner";bar.className="branch-return-banner";const label=document.createElement("span");label.textContent="🌿 Gałąź rozmowy — od: "+(meta.branched_from_title||"wątek nadrzędny")+(meta.workspace_copied?" · kontekst roboczy skopiowany":(meta.workspace_size_bytes>0?" · kontekst roboczy za duży do kopiowania":""));const btn=document.createElement("button");btn.type="button";btn.className="small";btn.textContent="↩ Wróć do wątku głównego";btn.onclick=()=>openSession(meta.branched_from_session_id);bar.append(label,btn);chat.insertBefore(bar,chat.firstChild);}
+async function branchMsg(idx){if(!sessionId)return;try{const r=await fetch('/api/sessions/'+encodeURIComponent(sessionId)+'/branch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_index:Number(idx)})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);await loadSessions();await openSession(d.session_id);toast('Utworzono gałąź rozmowy.','info');}catch(e){toast('Branch nie powiódł się: '+e.message,'err');}}
+function formatBytes(n){n=Number(n)||0;if(n<1024)return n+' B';if(n<1024*1024)return (n/1024).toFixed(1)+' KB';return (n/1024/1024).toFixed(1)+' MB';}
+function renderAttachmentChips(){const box=document.getElementById('attachmentChips');if(!box)return;box.replaceChildren();box.style.display=pendingAttachments.length?'flex':'none';pendingAttachments.forEach((a,i)=>{const chip=document.createElement('div');chip.className='attachment-chip';if(a.kind==='image'){const img=document.createElement('img');img.src='/api/attachment/'+encodeURIComponent(a.owner_session_id||sessionId)+'/'+encodeURIComponent(a.id);img.alt=a.name;chip.appendChild(img);}else{const icon=document.createElement('span');icon.textContent='📎';chip.appendChild(icon);}const name=document.createElement('span');name.textContent=a.name+' · '+formatBytes(a.size);chip.appendChild(name);const x=document.createElement('button');x.type='button';x.title='Usuń załącznik';x.setAttribute('aria-label','Usuń '+a.name);x.textContent='×';x.onclick=()=>{pendingAttachments.splice(i,1);renderAttachmentChips();};chip.appendChild(x);box.appendChild(chip);});}
+async function uploadAttachmentFiles(files){if(!files?.length)return;if(!sessionId){const d=await fetch('/api/session/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_mode:accessMode})}).then(r=>r.json());if(!d.ok)throw new Error('Nie można utworzyć sesji');sessionId=d.session_id;updateResumeBar([],false);updateSessionPill('Nowa sesja',sessionId);await loadSessions();}
+ for(const f of files){if(f.size>20*1024*1024){toast(f.name+': limit 20 MB','err');continue;}const fd=new FormData();fd.append('session_id',sessionId);fd.append('file',f,f.name);const r=await fetch('/api/attachments/upload',{method:'POST',body:fd});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);pendingAttachments.push(...(d.attachments||[]));}renderAttachmentChips();}
+const visionModels=[];
+function renderVisionModels(){const list=document.getElementById('visionModelsList');if(!list)return;visionModels.splice(0,visionModels.length,...((settings?.vision_models||[]).map(x=>({...x}))));list.replaceChildren();visionModels.forEach((m,i)=>{const row=document.createElement('div');row.className='vision-model-item';const label=document.createElement('span');label.textContent=(i+1)+'. '+m.provider+' / '+(m.model||m.model_id);const up=document.createElement('button');up.className='small';up.textContent='↑';up.disabled=i===0;up.onclick=()=>{[visionModels[i-1],visionModels[i]]=[visionModels[i],visionModels[i-1]];settings.vision_models=visionModels.slice();renderVisionModels();};const down=document.createElement('button');down.className='small';down.textContent='↓';down.disabled=i===visionModels.length-1;down.onclick=()=>{[visionModels[i+1],visionModels[i]]=[visionModels[i],visionModels[i+1]];settings.vision_models=visionModels.slice();renderVisionModels();};const del=document.createElement('button');del.className='small danger';del.textContent='×';del.onclick=()=>{visionModels.splice(i,1);settings.vision_models=visionModels.slice();renderVisionModels();};row.append(label,up,down,del);list.appendChild(row);});}
+function updateVisionHints(){const provider=document.getElementById('visionProvider')?.value||'nvidia',dl=document.getElementById('visionModelHints');if(!dl)return;dl.replaceChildren();const prof=(settings?.provider_profiles||{})[provider]||Object.values(settings?.provider_profiles||{}).find(p=>p?.template===provider)||{};const url=(prof.base_url||'').replace(/\/$/,'');const models=(settings?.models_cache||{})[url]||[];models.forEach(m=>{const o=document.createElement('option');o.value=typeof m==='string'?m:(m.id||m.name||'');if(o.value)dl.appendChild(o);});}
+function addVisionModel(){const provider=document.getElementById('visionProvider')?.value||'nvidia';const model=document.getElementById('visionModelId')?.value.trim();if(!model){toast('Wpisz model Vision.','err');return;}visionModels.push({provider,model,enabled:true});settings.vision_models=visionModels.slice();document.getElementById('visionModelId').value='';renderVisionModels();}
+async function testVisionModels(){const status=document.getElementById('visionTestStatus');if(status)status.textContent='Testuję…';try{const r=await fetch('/api/vision/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);if(status)status.textContent='✓ Połączono: '+d.model;}catch(e){if(status)status.textContent='✕ '+e.message;}}
+function setupAttachmentUI(){const input=document.getElementById('attachmentInput'),btn=document.getElementById('attachBtn'),chat=document.getElementById('chat'),hint=document.getElementById('attachmentDropHint');btn?.addEventListener('click',()=>input?.click());input?.addEventListener('change',async()=>{try{await uploadAttachmentFiles(input.files);input.value='';}catch(e){toast('Upload: '+e.message,'err');}});chat?.addEventListener('dragover',e=>{if(e.dataTransfer?.types?.includes('Files')){e.preventDefault();hint?.classList.add('visible');}});chat?.addEventListener('dragleave',e=>{if(!chat.contains(e.relatedTarget))hint?.classList.remove('visible');});chat?.addEventListener('drop',async e=>{if(e.dataTransfer?.files?.length){e.preventDefault();hint?.classList.remove('visible');try{await uploadAttachmentFiles(e.dataTransfer.files);}catch(err){toast('Upload: '+err.message,'err');}}});document.addEventListener('paste',async e=>{const files=[];for(const it of e.clipboardData?.items||[]){if(it.kind==='file'){const f=it.getAsFile();if(f)files.push(f);}}if(files.length){e.preventDefault();try{await uploadAttachmentFiles(files);}catch(err){toast('Upload: '+err.message,'err');}}});}
 async function editMsg(idx){
   if(!sessionId) return;
   const content = (msgRawContent && msgRawContent[idx] !== undefined) ? msgRawContent[idx] : ((document.querySelector(`.msg[data-msg-idx="${idx}"] .content`)||{}).textContent || '');
@@ -990,19 +1093,22 @@ async function deleteMsg(idx){
   }catch(e){ alert(t('delErr')+' '+e); }
 }
 
-let originalPageTitle=document.title||"Anonymous Agent — Nemo", taskResultTitleTimer=null, taskWasHidden=false;
-function beginTaskTitle(){taskWasHidden=false;document.title="⏳ Pracuje… — Nemo";}
-function finishTaskNotice(kind){
+let originalPageTitle=document.title||"Anonymous Agent — Nemo", taskResultTitleTimer=null, taskWasHidden=false, taskErrorText="";
+function sanitizeTaskError(value){let s=String(value||"Błąd zadania");s=s.replace(/nvapi-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+/gi,"[SECRET MASKED]").replace(/Bearer\s+[^\s,;]+/gi,"Bearer [SECRET MASKED]").replace(/(api[_-]?key|token|secret)\s*[:=]\s*[^\s,;]+/gi,"$1=[SECRET MASKED]");return s.slice(0,900);}
+function beginTaskTitle(){taskWasHidden=false;taskErrorText="";document.title="⏳ Pracuje… — Nemo";}
+function finishTaskNotice(kind, detail=taskErrorText){
  const hidden=document.hidden||taskWasHidden;
  document.title=kind==="error"?"⚠ Błąd — Nemo":"✓ Gotowe — Nemo";
  if(hidden && settings?.app_network?.notify_browser && "Notification" in window && Notification.permission==="granted"){
-   const n=new Notification(kind==="error"?"Nemo — błąd":"Nemo — zadanie gotowe",{body:kind==="error"?"Wystąpił błąd podczas zadania.":"Agent zakończył zadanie.",icon:"/static/nemo-icon-180.png"});
+   const n=new Notification(kind==="error"?"Nemo — błąd":"Nemo — zadanie gotowe",{body:kind==="error"?sanitizeTaskError(detail||"Błąd zadania"):"Agent zakończył zadanie.",icon:"/static/nemo-icon-180.png"});
    n.onclick=()=>{window.focus();n.close();};
  }
  if(hidden && settings?.app_network?.notify_sound){try{const c=new (window.AudioContext||window.webkitAudioContext)();const o=c.createOscillator(),g=c.createGain();o.type="sine";o.frequency.value=660;g.gain.setValueAtTime(.0001,c.currentTime);g.gain.exponentialRampToValueAtTime(.07,c.currentTime+.03);g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+.22);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+.24);o.onended=()=>c.close();}catch{}}
  clearTimeout(taskResultTitleTimer);taskResultTitleTimer=setTimeout(()=>{document.title=originalPageTitle;},6000);
 }
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&document.title!==originalPageTitle){document.title=originalPageTitle;taskWasHidden=false;}});
+async function logoutLanDevice(){try{await fetch('/api/lan-logout',{method:'POST'});toast('Wylogowano to urządzenie z dostępu LAN.','info');location.reload();}catch(e){toast('Nie udało się wylogować: '+e.message,'err');}}
+
 async function refreshNetworkInfo(){
  const urls=document.getElementById("networkUrlList"),qr=document.getElementById("networkQr");if(!urls||!qr)return;
  try{const r=await fetch("/api/network/info",{cache:"no-store"});const d=await r.json();
@@ -1033,8 +1139,8 @@ async function refreshBackgroundProcesses(){
 function updateResumeBar(plan,interrupted){
  const bar=document.getElementById("resumeBar");if(!bar)return;
  const steps=Array.isArray(plan)?plan:[];const unfinished=steps.filter(x=>!["done","skipped"].includes(String(x.status||"pending")));
- const should=!!interrupted;
- bar.style.display=should?"flex":"none";
+ const should=!!interrupted && !!sessionId;
+ bar.hidden=!should;bar.style.display=should?"flex":"none";
  const completed=steps.length-unfinished.length;
  const label=steps.length?("Zadanie przerwane ("+completed+"/"+steps.length+")"):"Zadanie przerwane";
  document.getElementById("resumeText").textContent=label;
@@ -1050,16 +1156,18 @@ async function continueTask(){
  await _sendNow(prompt);
 }
 let taskTimerStartedAt=0, taskTimerInterval=null;
+const pendingLiveInjected=[];
 function updateTaskTimer(){const el=document.getElementById('taskTimer');if(!el)return;if(!taskTimerStartedAt){el.style.display='none';return;}const sec=Math.max(0,Math.floor((Date.now()-taskTimerStartedAt)/1000));el.textContent='⏱ '+String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');el.style.display='inline-flex';}
 function setBusy(v){ busy=v; const sb=document.getElementById('sendBtn'); const stop=document.getElementById('stopBtn'); if(sb) sb.disabled=false; if(stop) stop.disabled=!v; document.getElementById('statusText').textContent=v ? (t('working') + (pendingMsgs.length?' (+'+pendingMsgs.length+' '+t('queue').toLowerCase()+')':'')) : t('ready'); const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn'); if(take)take.style.display=v?'inline-flex':'none'; if(inlineTake)inlineTake.style.display=v?'inline-flex':'none'; if(v){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);if(!browserPreviewPinned&&document.querySelector('.main')?.classList.contains('preview-open'))setPreviewOpen(false);} }
 async function injectQueuedMessage(i){
-  const msg = pendingMsgs[i];
+  const item = pendingMsgs[i];const msg=typeof item==='string'?item:item?.text;const attachments=typeof item==='object'?(item.attachments||[]):[];
   if(!msg || !sessionId) return;
   try{
-    const r = await fetch('/api/chat/inject', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, text: msg})});
+    const r = await fetch('/api/chat/inject', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, text: msg, attachment_ids:attachments.map(a=>a.id)})});
     const d = await r.json().catch(()=>({}));
     if(!r.ok){ alert((d.error||r.status)+''); return; }
     pendingMsgs.splice(i,1);
+    if(busy){appendMessage('user',msg,null,attachments);pendingLiveInjected.push(msg);if(activeRunContainer)activeRunContainer.dataset.segmentSealed='true';}
     renderQueue();
     setBusy(busy);
   }catch(e){ alert(String(e)); }
@@ -1071,10 +1179,10 @@ function renderQueue(){
   bar.style.display='flex';
   pendingMsgs.forEach((m,i)=>{
     const el=document.createElement('div'); el.className='queue-item';
-    el.innerHTML=`<span class="q-label">⏳ ${esc(t('queue'))} (${i+1})</span><span class="q-text">${esc(m)}</span>`;
+    const qtext=typeof m==='string'?m:m.text;el.innerHTML=`<span class="q-label">⏳ ${esc(t('queue'))} (${i+1})</span><span class="q-text">${esc(qtext)} ${(typeof m==='object'&&m.attachments?.length)?'📎 '+m.attachments.length:''}</span>`;
     const sendNow=document.createElement('button'); sendNow.className='small'; sendNow.textContent=t('queueSendNow');
     sendNow.title=t('queueSendNow');
-    sendNow.onclick=()=>{ injectQueuedMessage(i); };
+    sendNow.onclick=()=>{ if(typeof m==='object'&&m.attachments?.length){toast('Załączniki zostaną wysłane po zakończeniu bieżącego zadania.','info');return;} injectQueuedMessage(i); };if(typeof m==='object'&&m.attachments?.length){sendNow.textContent='Po zadaniu';sendNow.title='Ta wiadomość z załącznikami zostanie wysłana po zakończeniu zadania';}
     const x=document.createElement('button'); x.className='q-x'; x.title=t('queueCancel'); x.textContent='✕';
     x.onclick=()=>{ pendingMsgs.splice(i,1); renderQueue(); setBusy(busy); };
     el.appendChild(sendNow);
@@ -1089,26 +1197,64 @@ function setActivity(txt){
   else { el.style.display='none'; el.textContent='';if(strip)strip.style.display='none'; }
 }
 
-async function _sendNow(text){
+function sealAssistantRun(label){
+  if(activeRunContainer){
+    activeRunContainer.dataset.runSealed='true';
+    if(label&&!activeRunContainer.querySelector('.run-seal')){const note=document.createElement('div');note.className='run-seal';note.textContent=label;activeRunContainer.appendChild(note);}
+    activeRunContainer.querySelectorAll('.tool-running').forEach(card=>finishTool(card,{status:'stopped',output:'Przerwano'}));
+    activeRunContainer.querySelectorAll('.think-status').forEach(el=>el.textContent=label||'Zakończono');
+    activeRunContainer.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
+  }
+  if(activeRunId){sealedRunIds.add(activeRunId);if(sealedRunIds.size>200)sealedRunIds.delete(sealedRunIds.values().next().value);}
+  currentToolFold=null;currentToolCount=0;currentThinkFold=null;activeAssistantBubble=null;activeToolBlock=null;activeRunContainer=null;activeRunId=null;
+}
+async function stopAndDetachActiveRun(previousSessionId){
+  if(!busy||!previousSessionId)return;
+  try{await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:previousSessionId})});}catch(_e){}
+  // Invalidate the old SSE consumer before switching the shared chat DOM/session state.
+  activeRunEpoch++;
+  try{if(currentChatAbort)currentChatAbort.abort();}catch(_e){}
+  try{if(currentChatReader)await currentChatReader.cancel();}catch(_e){}
+  sealAssistantRun('Przerwano — przełączono sesję');
+  busy=false;setBusy(false);
+}
+async function _sendNow(text, attachments=[], options={}){
   chatPinnedUp = false;
   const w=document.getElementById('welcomeScreen'); if(w) w.style.display='none';
-  const umsg = appendMessage('user', text, null);
+  const umsg = appendMessage('user', text, null, attachments);
   if(text.trim().startsWith('/') && window.NemoAddons){ try{ window.NemoAddons.onUserMsg(text, umsg); }catch(_e){} }
+  const resumeBarNow=document.getElementById('resumeBar');if(resumeBarNow){resumeBarNow.hidden=true;resumeBarNow.style.display='none';}
   setBusy(true);
   beginTaskTitle();
   setActivity(t('working'));
   currentToolFold = null; currentToolCount = 0; currentThinkFold = null;
-  const assistantDiv=appendMessage('assistant','',null);
-  const contentEl=assistantDiv.querySelector('.content');
+  const myRunEpoch=++activeRunEpoch;
+  const runAbort=new AbortController();
+  let runReader=null,runThinkFold=null;
+  activeRunId=null;activeRunContainer=document.createElement('div');activeRunContainer.className='assistant-run';document.getElementById('chat').appendChild(activeRunContainer);
+  const runContainer=activeRunContainer;
+  const runContainers=[runContainer];
+  let assistantDiv=null,contentEl=null;
+  function startInjectedContinuation(){
+    flushStreamFrame();
+    if(activeRunContainer)activeRunContainer.dataset.segmentSealed='true';
+    activeRunContainer=document.createElement('div');activeRunContainer.className='assistant-run assistant-continuation';
+    document.getElementById('chat').appendChild(activeRunContainer);runContainers.push(activeRunContainer);
+    assistantDiv=null;contentEl=null;activeAssistantBubble=null;activeToolBlock=null;
+    currentToolFold=null;currentToolCount=0;currentThinkFold=null;runThinkFold=null;
+    streamed=false;pendingTextDelta='';pendingReasoningDelta='';
+    maybeScrollChat();
+  }
+  function ensureAssistantContent(){if(!assistantDiv){assistantDiv=appendMessage('assistant','',null);activeAssistantBubble=assistantDiv;}contentEl=assistantDiv.querySelector('.content');return contentEl;}
   let streamed=false, taskHadError=false, taskCompleted=false;
   let pendingTextDelta='';let pendingReasoningDelta='';let streamFrame=null;
-  const flushStreamFrame=()=>{if(streamFrame!==null){cancelAnimationFrame(streamFrame);streamFrame=null;}if(pendingTextDelta){contentEl.textContent+=pendingTextDelta;pendingTextDelta='';}if(pendingReasoningDelta&&currentThinkFold){const b=currentThinkFold.querySelector('.fold-body');if(b)b.textContent+=pendingReasoningDelta;pendingReasoningDelta='';}maybeScrollChat();};
+  const flushStreamFrame=()=>{if(streamFrame!==null){cancelAnimationFrame(streamFrame);streamFrame=null;}if(pendingTextDelta){ensureAssistantContent().textContent+=pendingTextDelta;pendingTextDelta='';}if(pendingReasoningDelta&&runThinkFold){const b=runThinkFold.querySelector('.fold-body');if(b)b.textContent+=pendingReasoningDelta;pendingReasoningDelta='';}maybeScrollChat();};
   const queueStreamFrame=()=>{if(streamFrame===null)streamFrame=requestAnimationFrame(()=>{streamFrame=null;flushStreamFrame();});};
-  currentChatAbort=new AbortController();
+  currentChatAbort=runAbort;
   try{
-    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, text:text, access_mode:document.getElementById('accessMode').value, plan_first:planFirstEnabled}), signal:currentChatAbort.signal});
-    if(!r.ok){ const e=await r.text(); taskHadError=true;contentEl.textContent='Błąd: '+e; finishTaskNotice('error');setBusy(false); return; }
-    const reader=r.body.getReader(); currentChatReader=reader; const dec=new TextDecoder();
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, text:text, access_mode:document.getElementById('accessMode').value, plan_first:planFirstEnabled, exact_mode:document.getElementById('exactMode')?.checked===true, skip_exact_plan:options.skipExactPlan===true, attachment_ids:attachments.map(a=>a.id)}), signal:runAbort.signal});
+    if(!r.ok){ const e=sanitizeTaskError(await r.text()||('HTTP '+r.status)); taskHadError=true;taskErrorText=e;ensureAssistantContent().textContent='Błąd: '+e;toast(e,'err');finishTaskNotice('error',e);setBusy(false); return; }
+    const reader=r.body.getReader(); currentChatReader=reader;runReader=reader; const dec=new TextDecoder();
     let buf='';
     while(true){
       const {value,done}=await reader.read(); if(done) break;
@@ -1121,11 +1267,13 @@ async function _sendNow(text){
         if(!data) continue;
         let payload; try{ payload=JSON.parse(data); }catch{ continue; }
         const ev=payload.type||'';
+        if(myRunEpoch!==activeRunEpoch)continue;
+        if(payload.run_id){if(sealedRunIds.has(payload.run_id))continue;if(!activeRunId){if(ev!=='meta')continue;activeRunId=payload.run_id;}if(payload.run_id!==activeRunId)continue;}
         if(ev==='meta'){
           if(payload.session_id){ sessionId=payload.session_id; document.getElementById('sessionInfo').textContent=sessionId; }
           if(payload.thinking_level) document.getElementById('thinkingLevel').value=payload.thinking_level;
         } else if(ev==='delta'){
-          streamed=true;pendingTextDelta+=(payload.text||'');queueStreamFrame();setActivity('');
+          streamed=true;ensureAssistantContent();pendingTextDelta+=(payload.text||'');queueStreamFrame();setActivity('');
         } else if(ev==='reasoning_delta'){
           const ttxt = payload.text||'';
           if(ttxt){
@@ -1134,39 +1282,53 @@ async function _sendNow(text){
               const details=document.createElement('details');
               details.className='fold think';
               details.innerHTML=`<summary><span class="think-indicator"></span> Tok myślenia <span class="think-status">na żywo</span></summary><div class="fold-body"></div>`;
-              chat.appendChild(details);
-              currentThinkFold = details;
+              (activeRunContainer||chat).appendChild(details);
+              currentThinkFold = details;runThinkFold=details;
             }
             pendingReasoningDelta+=ttxt;queueStreamFrame();
           }
           setActivity(t('actThinking'));
         } else if(ev==='plan_draft'){
-          flushStreamFrame(); contentEl.textContent=payload.text||'Plan gotowy.'; if(window.NemoAddons?.showPlanDraft)window.NemoAddons.showPlanDraft(payload,assistantDiv); setActivity('');
+          flushStreamFrame();
+          const exactActive=document.getElementById('exactMode')?.checked===true;
+          if(exactActive){
+            ensureAssistantContent().textContent='Plan przygotowany. Tryb dokładny rozpoczyna realizację i weryfikację — plan jest widoczny w checkliście postępu.';
+          }else{
+            ensureAssistantContent().textContent=payload.text||'Plan gotowy.';
+            if(window.NemoAddons?.showPlanDraft)window.NemoAddons.showPlanDraft(payload,assistantDiv);
+          }
+          setActivity('');
         } else if(ev==='assistant'){
           flushStreamFrame();
           const c = payload.content||'';
-          if(c && !streamed){ contentEl.textContent = c; }
-          else if(c && streamed && contentEl.textContent.trim()===''){ contentEl.textContent=c; }
+          if(c && !streamed){ ensureAssistantContent().textContent = c; }
+          else if(c && streamed && ensureAssistantContent().textContent.trim()===''){ ensureAssistantContent().textContent=c; }
           setActivity('');
-        } else if(ev==='tool_call'){
+        } else if(ev==='tool_call'||ev==='tool_start'){
+          currentThinkFold=null;
           const name=payload.name||'tool';
           if(name){appendTool(name,{name:name,step:payload.step,args:payload.args,id:payload.id});setActivity(t('actTool')+name);}
         } else if(ev==='tool_result'){
+          currentThinkFold=null;
           const card=payload.id?document.querySelector('.tool-card[data-tool-id="'+CSS.escape(payload.id)+'"]'):null;
           if(card)finishTool(card,{ok:payload.ok,output:payload.output,error:payload.error});
           else {const fallback=appendTool(payload.name||'tool',{name:payload.name||'tool'});finishTool(fallback,{ok:payload.ok,output:payload.output,error:payload.error});}
+          flushStreamFrame();assistantDiv=null;contentEl=null;streamed=false;pendingTextDelta='';runThinkFold=null;
           setActivity(payload.ok ? t('actDone') : t('actError'));
         } else if(ev==='user_injected'){
           const itxt = payload.text||'';
           if(itxt){
-            appendMessage('user', itxt, null);
-            currentToolFold=null;currentToolCount=0;currentThinkFold=null;
+            flushStreamFrame();
+            const pendingIndex=pendingLiveInjected.indexOf(itxt);
+            if(pendingIndex>=0)pendingLiveInjected.splice(pendingIndex,1);else appendMessage('user', itxt, null);
+            startInjectedContinuation();
             setActivity(t('working'));
           }
         } else if(ev==='status'){
-          if(payload.state==='working') setBusy(true);
+          if(payload.state==='working'){setBusy(true);if(payload.text)setActivity(payload.text);}
           if(payload.text && ['retrying','compression_error','persistence_error','fallback','verifier_retry','compressing'].includes(payload.state)) setActivity(payload.text);
-          if(payload.state==='stopped' || payload.state==='idle') { /* final handled later */ }
+          if(payload.state==='stopped'){sealAssistantRun('Przerwano przez użytkownika');} if(payload.state==='idle'){ /* final handled later */ }
+          if(payload.state==='tool_budget_exhausted'){setActivity(payload.text||'Limit narzędzi osiągnięty. Po zakończeniu pojawi się przycisk Kontynuuj.');}
           if(payload.state==='self_healing' && payload.text){
             // Extract tool name and retry info from self_healing message
             // Format: "🔁 Self-Healing: Ponowna próba <tool> (próba X/3)" or "🔧 Self-Healing: <error_type> – <hint>"
@@ -1187,13 +1349,14 @@ async function _sendNow(text){
             }
           }
         } else if(ev==='error'){
-          taskHadError=true; finishTaskNotice('error');
-          appendTool('⚠ '+(payload.text||payload.message||'Błąd'));
+          taskHadError=true;taskErrorText=sanitizeTaskError(payload.text||payload.message||'Nieznana przyczyna błędu');
+          flushStreamFrame();appendTool('⚠ '+taskErrorText);const errBubble=ensureAssistantContent();errBubble.textContent=(errBubble.textContent?errBubble.textContent+'\n\n':'')+'⚠️ '+taskErrorText;
+          sealAssistantRun('Błąd zadania');toast(taskErrorText,'err');finishTaskNotice('error',taskErrorText);
           setActivity(t('actError'));
         } else if(ev==='done'){
           taskCompleted=true;
           finishTaskNotice(taskHadError?'error':'success');
-          flushStreamFrame();
+          flushStreamFrame();sealAssistantRun('Zakończono');
           if(payload.session_id) sessionId=payload.session_id;
           document.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
           document.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
@@ -1205,12 +1368,12 @@ async function _sendNow(text){
       }
     }
     // SSE disconnect does not stop the backend task; keep monitoring and reload saved history.
-    if(!taskCompleted && !currentChatAbort.signal.aborted && sessionId){
+    if(!taskCompleted && !runAbort.signal.aborted && sessionId){
       setActivity('⚠️ Połączenie przerwane — Nemo nadal wykonuje zadanie…');
       setBusy(true);
-      while(!taskCompleted && !currentChatAbort.signal.aborted){
+      while(!taskCompleted && !runAbort.signal.aborted){
         try{
-          const sr=await fetch('/api/chat/status/'+encodeURIComponent(sessionId),{signal:currentChatAbort.signal});
+          const sr=await fetch('/api/chat/status/'+encodeURIComponent(sessionId),{signal:runAbort.signal});
           if(sr.ok){
             const st=await sr.json();
             if(!st.active){taskCompleted=true;taskHadError=!!st.interrupted;break;}
@@ -1219,33 +1382,40 @@ async function _sendNow(text){
         }catch(e){if(e.name==='AbortError')break;}
         await new Promise(resolve=>setTimeout(resolve,2500));
       }
-      if(taskCompleted){setActivity('Zadanie zakończone — odświeżam historię…');try{await openSession(sessionId);}catch{}}
+      if(taskCompleted && myRunEpoch===activeRunEpoch){setActivity('Zadanie zakończone.');}
     }
-  }catch(e){ if(e.name!=='AbortError'){taskHadError=true;contentEl.textContent += '\n[Błąd: '+e+']';finishTaskNotice('error');} }
+  }catch(e){ if(e.name!=='AbortError'){taskHadError=true;taskErrorText=sanitizeTaskError(e);ensureAssistantContent().textContent += '\n[Błąd: '+taskErrorText+']';toast(taskErrorText,'err');finishTaskNotice('error',taskErrorText);} }
   finally{
-    flushStreamFrame();
-    document.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
-    document.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
-    if(contentEl && !contentEl.textContent.trim() && contentEl.closest('.msg')) contentEl.closest('.msg').remove();
-    currentChatAbort=null; currentChatReader=null; setBusy(false);
-    setActivity('');
-    renderQueue();
-    await loadSessions();
-    if(sessionId){ try{ await openSession(sessionId); }catch{} }
-    if(pendingMsgs.length && !busy){
-      const next = pendingMsgs.shift();
-      renderQueue();
-      setBusy(true);
-      await _sendNow(next);
+    const runWasAborted=runAbort.signal.aborted;
+    if(myRunEpoch===activeRunEpoch)flushStreamFrame();
+    else{if(streamFrame!==null)cancelAnimationFrame(streamFrame);streamFrame=null;pendingTextDelta='';pendingReasoningDelta='';}
+    runContainers.forEach(segment=>{
+      if(!segment)return;
+      segment.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
+      segment.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
+      const emptyBubble=segment.querySelector('.msg.assistant .content');
+      if(emptyBubble&&!emptyBubble.textContent.trim())emptyBubble.closest('.msg').remove();
+    });
+    if(currentChatAbort===runAbort)currentChatAbort=null;
+    if(currentChatReader===runReader)currentChatReader=null;
+    if(myRunEpoch===activeRunEpoch){
+      setBusy(false);document.title=originalPageTitle;
+      if(!taskHadError&&taskCompleted)finishTaskNotice('success');
+      else if(taskHadError)finishTaskNotice('error');
+      else if(runWasAborted)finishTaskNotice('stopped');
+      else finishTaskNotice('interrupted');
+      setActivity('');renderQueue();
+      await loadSessions();
+      if(sessionId&&!runWasAborted&&taskCompleted){try{await openSession(sessionId);}catch{}}
+      if(pendingMsgs.length&&!busy){const next=pendingMsgs.shift();renderQueue();setBusy(true);await _sendNow(typeof next==='string'?next:next.text,typeof next==='object'?(next.attachments||[]):[]);}
     }
   }
 }
-
 async function sendMessage(){
   if(sendLock) return;
   sendLock=true;
   const input=document.getElementById('input');
-  const text=input.value.trim(); if(!text){sendLock=false;return;}
+  const text=input.value.trim(); const attachments=pendingAttachments.slice(); if(!text&&!attachments.length){sendLock=false;return;}
   try{
     const planFirstBeforeNewSession=planFirstEnabled;
     if(!sessionId) await newSession();
@@ -1254,17 +1424,19 @@ async function sendMessage(){
     if(sessionId&&planFirstEnabled){try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:true,access_mode:accessMode})});}catch{}}
     input.value='';
     if(busy){
-      pendingMsgs.push(text);
-      renderQueue();
+      pendingMsgs.push({text,attachments});
+      pendingAttachments=[];renderAttachmentChips();renderQueue();
       setBusy(true);
       return;
     }
   }finally{sendLock=false;}
-  await _sendNow(text);
+  pendingAttachments=[];renderAttachmentChips();
+  await _sendNow(text,attachments);
 }
 
 async function stopChat(){
   pendingMsgs = [];
+  sealAssistantRun('Przerwano przez użytkownika');
   renderQueue();
   try{ if(currentChatAbort) currentChatAbort.abort(); }catch{}
   try{ if(currentChatReader) await currentChatReader.cancel(); }catch{}
@@ -1302,7 +1474,7 @@ async function refreshModels(){
     const models=d.models||[];
     for(const m of models){ const opt=document.createElement('option'); opt.value=m; list.appendChild(opt); if(picker){ const po=document.createElement('option'); po.value=m; po.textContent=m; picker.appendChild(po); } }
     if(picker && document.getElementById('modelName').value) picker.value=document.getElementById('modelName').value;
-    hint.textContent=models.length ? t('modelsRefreshed') : t('modelsFailed');
+    hint.textContent=models.length ? t('modelsRefreshed') : t('modelsFailed');settings=await fetch('/api/settings',{cache:'no-store'}).then(x=>x.json());refreshQuickModelOptions();
   }catch(e){ hint.textContent=t('modelsFailed')+' '+e; }
 }
 async function refreshServerStatus(){
@@ -1471,6 +1643,7 @@ document.getElementById('sendBtn').addEventListener('click', sendMessage);
 const planFirstToggle=document.getElementById('planFirstToggle'); if(planFirstToggle){planFirstToggle.addEventListener('change',async()=>{planFirstEnabled=planFirstToggle.checked;try{if(sessionId)await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:planFirstEnabled,access_mode:accessMode})});}catch{} const hint=document.getElementById('planFirstHint');if(hint)hint.textContent=planFirstEnabled?'Wiadomość najpierw utworzy plan — bez narzędzi':'Najpierw pokaż plan do zatwierdzenia';});}
 document.getElementById('stopBtn').addEventListener('click', stopChat);
 document.getElementById('saveBtn').addEventListener('click', saveSettings);
+document.getElementById('visionAddBtn')?.addEventListener('click',addVisionModel);document.getElementById('visionTestBtn')?.addEventListener('click',testVisionModels);document.getElementById('visionProvider')?.addEventListener('change',updateVisionHints);setupAttachmentUI();
 document.getElementById('newSessionBtn').addEventListener('click', ()=>{closeMobileSidebar();newSession();});
 document.getElementById('browserNewTabBtn').addEventListener('click', browserNewTab);
 document.getElementById('browserPreviewBtn').addEventListener('click', toggleBrowserPreview);
@@ -1501,6 +1674,7 @@ document.getElementById('accessMode').addEventListener('change', async (e)=>{
 });
 document.getElementById('exactMode')?.addEventListener('change', async (e)=>{
   const exact = e.target.checked;
+  settings=settings||{};settings.exact_mode=exact;
   if(sessionId){ try{ await fetch('/api/session/exact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, exact_mode:exact})}); }catch{} }
 });
 document.getElementById('input').addEventListener('keydown', (e)=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMessage(); } });
@@ -1587,6 +1761,18 @@ document.getElementById('memorySave')?.addEventListener('click',async()=>{
 document.getElementById('apiKeyToggle').addEventListener('click', toggleApiKey);
 document.getElementById('apiKeyClear').addEventListener('click', ()=>{if(!confirm('Usunąć zapisany klucz API dla tego providera?'))return;document.getElementById('apiKey').value='';settings.provider=settings.provider||{};settings.provider.clear_api_key=true;document.getElementById('apiKey').placeholder='Klucz usunięty — zapisz ustawienia';});
 document.getElementById('providerTemplate').addEventListener('change',e=>providerSwitch(e.target.value));
+document.getElementById('quickModelSelect')?.addEventListener('change',e=>quickSwitchModel(e.target.value));
+(function setupCompactComposerToolbar(){
+ const row=document.querySelector('.composer-tools-row');if(!row)return;
+ const exact=document.querySelector('.topbar .exact-mode-toggle');if(exact)row.appendChild(exact);
+ const original=document.getElementById('thinkingLevel');if(original&&!document.getElementById('thinkingQuickLevel')){
+   const wrap=document.createElement('label');wrap.className='thinking-quick-wrap';wrap.htmlFor='thinkingQuickLevel';wrap.textContent='🧠 Myślenie ';
+   const quick=original.cloneNode(true);quick.id='thinkingQuickLevel';quick.removeAttribute('name');quick.value=original.value;quick.addEventListener('change',async()=>{original.value=quick.value;await changeThinking();});
+   original.addEventListener('change',()=>{quick.value=original.value;});wrap.appendChild(quick);row.appendChild(wrap);
+ }
+ const plan=document.getElementById('planFirstToggle')?.closest('label');if(plan)plan.classList.add('composer-plan-control');
+})();
+
 document.getElementById('presetSaveBtn').addEventListener('click', presetSaveNew);
 document.getElementById('presetOverwriteBtn').addEventListener('click', presetOverwrite);
 document.getElementById('presetDeleteBtn').addEventListener('click', presetDelete);
@@ -1620,18 +1806,17 @@ function updateStatusText(d){const e=document.getElementById('nemoUpdateSettings
 function getUpdateUrl(d){return String(d?.download_url||d?.zip_url||'').trim();}
 function getReleaseUrl(d){return String(d?.release_url||'https://github.com/Perczi96/AnonymousAgent/releases').trim();}
 function setUpdateDot(on){document.getElementById('settingsBtn')?.classList.toggle('nemo-update-dot',!!on);}
-function showUpdateBanner(d){const b=document.getElementById('nemoUpdateBanner');if(!b)return;b.hidden=!d?.update_available;const txt=document.getElementById('nemoUpdateBannerText');if(txt&&d?.update_available)txt.textContent='⬆ Dostępna aktualizacja Nemo v'+d.latest_version;setUpdateDot(!!d?.update_available);}
 function renderUpdateActions(d,actions,progressId,buttonId){if(!actions)return;actions.replaceChildren();const url=getUpdateUrl(d);if(d?.update_available){const btn=document.createElement('button');btn.id=buttonId;btn.className='primary';btn.type='button';btn.textContent='Zainstaluj aktualizację v'+(d.latest_version||'');btn.disabled=!url;btn.title=url?'':'Brak adresu paczki ZIP';if(url)btn.addEventListener('click',applyNemoUpdate);actions.appendChild(btn);if(!url){const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent='Aktualizacja wykryta, ale brak download_url/zip_url. Instalacja jest zablokowana.';actions.appendChild(err);}}else if(d?.status==='error'||d?.status==='offline'||d?.status==='not_configured'){const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent=d.error|| (d.status==='offline'?'Nie udało się połączyć z GitHubem.':'Nie udało się sprawdzić aktualizacji.');actions.appendChild(err);}if(d?.release_url||d?.update_available||d?.status==='error'||d?.status==='offline'){const link=document.createElement('a');link.className='nemo-update-inline-link';link.href=getReleaseUrl(d);link.target='_blank';link.rel='noopener noreferrer';link.textContent='Otwórz Release na GitHubie';actions.appendChild(link);}if(progressId){const progress=document.getElementById(progressId);if(progress)progress.textContent='';}}
 function openUpdateModal(d){d=d||nemoUpdateResult;if(!d)return;const m=document.getElementById('nemoUpdateModal');if(!m)return;m.classList.add('open');m.setAttribute('aria-hidden','false');document.getElementById('nemoUpdateVersions').textContent='Wersja obecna: v'+(d.current_version||'—')+' · Nowa: v'+(d.latest_version||'—');document.getElementById('nemoUpdateChangelog').textContent=d.changelog||'Brak opisu zmian.';const a=document.getElementById('nemoUpdateReleaseLink');a.hidden=!(d.release_url||d.update_available||d.status==='error'||d.status==='offline');a.href=getReleaseUrl(d);renderUpdateActions(d,document.getElementById('nemoUpdateInstallActions'),'nemoUpdateProgress','nemoUpdateApplyBtnModal');}
-async function checkNemoUpdate(force=false){const status=document.getElementById('nemoUpdateSettingsStatus');if(status)status.textContent='Sprawdzanie…';try{const r=await fetch('/api/update/check?force='+(force?'1':'0')+'&_ts='+Date.now(),{cache:'no-store',headers:{'Cache-Control':'no-cache','Pragma':'no-cache'}});const d=await r.json();nemoUpdateResult=d;const v=document.getElementById('nemoUpdateVersion');if(v)v.textContent='Wersja: v'+(d.current_version||'—');updateStatusText(d);showUpdateBanner(d);renderUpdateActions(d,document.getElementById('nemoUpdateInlineActions'),'nemoUpdateInlineProgress','nemoUpdateApplyBtnInline');if(force)openUpdateModal(d);return d;}catch(e){if(status)status.textContent='Ostatnie sprawdzenie: niedostępne';const a=document.getElementById('nemoUpdateInlineActions');if(a){a.replaceChildren();const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent='Błąd sprawdzania aktualizacji: '+e.message;a.appendChild(err);}return null;}}
+async function checkNemoUpdate(force=false){const status=document.getElementById('nemoUpdateSettingsStatus');if(status)status.textContent='Sprawdzanie…';try{const r=await fetch('/api/update/check?force='+(force?'1':'0')+'&_ts='+Date.now(),{cache:'no-store',headers:{'Cache-Control':'no-cache','Pragma':'no-cache'}});const d=await r.json();nemoUpdateResult=d;const v=document.getElementById('nemoUpdateVersion');if(v)v.textContent='Wersja: v'+(d.current_version||'—');updateStatusText(d);setUpdateDot(!!d?.update_available);renderUpdateActions(d,document.getElementById('nemoUpdateInlineActions'),'nemoUpdateInlineProgress','nemoUpdateApplyBtnInline');if(force)openUpdateModal(d);return d;}catch(e){if(status)status.textContent='Ostatnie sprawdzenie: niedostępne';const a=document.getElementById('nemoUpdateInlineActions');if(a){a.replaceChildren();const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent='Błąd sprawdzania aktualizacji: '+e.message;a.appendChild(err);}return null;}}
 async function applyNemoUpdate(){const progressEls=[document.getElementById('nemoUpdateProgress'),document.getElementById('nemoUpdateInlineProgress')].filter(Boolean);const buttons=[document.getElementById('nemoUpdateApplyBtnModal'),document.getElementById('nemoUpdateApplyBtnInline')].filter(Boolean);buttons.forEach(b=>b.disabled=true);progressEls.forEach(p=>p.textContent='Pobieranie aktualizacji…');let poll=setInterval(()=>fetch('/api/update/progress',{cache:'no-store'}).then(r=>r.json()).then(x=>{if(x.message)progressEls.forEach(p=>p.textContent=x.message);}).catch(()=>{}),650);try{const r=await fetch('/api/update/apply',{method:'POST'});const d=await r.json();clearInterval(poll);if(!r.ok||!d.ok)throw new Error(d.error||'Nie udało się zaktualizować');progressEls.forEach(p=>p.textContent='Gotowe! v'+d.version+(d.dependencies_changed?' (zależności zaktualizowane)':'')+' — wymagany restart.');const restartButton=()=>{const restart=document.createElement('button');restart.type='button';restart.className='primary';restart.textContent='Uruchom ponownie teraz';restart.addEventListener('click',async()=>{restart.disabled=true;progressEls.forEach(p=>p.textContent='Restartowanie Nemo po aktualizacji…');try{await fetch('/api/update/restart',{method:'POST'});}catch(_){}});return restart;};const mActions=document.getElementById('nemoUpdateInstallActions'),iActions=document.getElementById('nemoUpdateInlineActions');if(mActions){mActions.replaceChildren(restartButton());}if(iActions){iActions.replaceChildren(restartButton());}}catch(e){clearInterval(poll);progressEls.forEach(p=>p.textContent='Błąd aktualizacji: '+e.message);buttons.forEach(b=>b.disabled=false);}}
 function closeUpdateModal(){const m=document.getElementById('nemoUpdateModal');m?.classList.remove('open');m?.setAttribute('aria-hidden','true');}
-function initUpdateUi(){fetch('/api/update/version',{cache:'no-store'}).then(r=>r.json()).then(v=>{const el=document.getElementById('nemoUpdateVersion');if(el)el.textContent='Wersja: v'+(v.version||'—');}).catch(()=>{});document.getElementById('nemoUpdateCheckBtn')?.addEventListener('click',()=>checkNemoUpdate(true));document.getElementById('nemoUpdateBannerOpen')?.addEventListener('click',()=>openUpdateModal());document.getElementById('nemoUpdateBannerClose')?.addEventListener('click',()=>{document.getElementById('nemoUpdateBanner').hidden=true;});document.getElementById('nemoUpdateModalClose')?.addEventListener('click',closeUpdateModal);document.getElementById('nemoUpdateModal')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeUpdateModal();});if(settings?.auto_update_check!==false)checkNemoUpdate(false);else{const e=document.getElementById('nemoUpdateSettingsStatus');if(e)e.textContent='Automatyczne sprawdzanie wyłączone';}}
+function initUpdateUi(){fetch('/api/update/version',{cache:'no-store'}).then(r=>r.json()).then(v=>{const el=document.getElementById('nemoUpdateVersion');if(el)el.textContent='Wersja: v'+(v.version||'—');}).catch(()=>{});document.getElementById('nemoUpdateCheckBtn')?.addEventListener('click',()=>checkNemoUpdate(true));document.getElementById('nemoUpdateModalClose')?.addEventListener('click',closeUpdateModal);document.getElementById('nemoUpdateModal')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeUpdateModal();});if(settings?.auto_update_check!==false)checkNemoUpdate(false);else{const e=document.getElementById('nemoUpdateSettingsStatus');if(e)e.textContent='Automatyczne sprawdzanie wyłączone';}}
 
 async function init(){
   try{
     const r=await fetch('/api/settings'); settings=await r.json();
-    applyTheme(); applyLang(); loadForm();
+    applyTheme(); applyLang(); loadForm();refreshQuickModelOptions();
     initUpdateUi();
     startHeartbeat();
     await refreshServerStatus();
@@ -1650,7 +1835,7 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261130-updater-fix01"></script>
+<script src="/static/nemo_addons.js?v=20261202-v1.1.0"></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -1690,6 +1875,13 @@ init();
       <div class="hint" id="h_contextWindow"></div>
       <div class="hint" id="h_model">Możesz podpiąć dowolnego dostawcę zgodnego z OpenAI API.</div>
       <div class="hint" id="thinkingNoSupport" style="display:none;color:var(--danger);">Ten model nie obsługuje regulacji poziomu myślenia.</div>
+      <section class="vision-settings" id="visionSettings">
+        <h3>Obsługa obrazów (Vision)</h3>
+        <label>Tryb obsługi obrazów: <select id="visionMode"><option value="auto">Automatyczny / dedykowane modele Vision (zalecane)</option><option value="direct">Zawsze wysyłaj obraz do głównego modelu czatu</option></select></label>
+        <p class="hint">W trybie automatycznym Nemo użyje głównego modelu, jeśli jest skonfigurowany jako Vision, w przeciwnym razie spróbuje modeli z listy poniżej. Każdy model korzysta z istniejącego profilu API.</p>
+        <div class="vision-add-row"><select id="visionProvider"><option value="nvidia">NVIDIA NIM</option><option value="openrouter">OpenRouter</option><option value="openai">OpenAI</option><option value="google">Google AI / Gemini</option><option value="groq">Groq</option><option value="mistral">Mistral</option><option value="deepseek">DeepSeek</option><option value="cerebras">Cerebras</option><option value="xai">xAI</option><option value="together">Together</option><option value="openai_compatible">Custom OpenAI-compatible</option></select><input id="visionModelId" type="text" placeholder="Model ID Vision" list="visionModelHints"/><datalist id="visionModelHints"></datalist><button id="visionAddBtn" type="button" class="small">Dodaj</button></div>
+        <div id="visionModelsList" class="vision-model-list"></div><button id="visionTestBtn" type="button" class="small">🧪 Testuj Vision (1×1)</button><span id="visionTestStatus" class="hint" role="status"></span>
+      </section>
       <section class="fallback-section">
         <div class="row" style="align-items:center;gap:8px;margin-bottom:8px">
           <h3 style="margin:0">Łańcuch fallbacków (zapisane profile)</h3>
@@ -1735,6 +1927,7 @@ init();
     </div>
     <div id="tab-mcp" class="modal-tab-panel">
       <h3>Serwery MCP</h3>
+      <label for="mcpMode">Sposób ładowania narzędzi</label><select id="mcpMode"><option value="lazy">Oszczędny / Na żądanie (zalecany)</option><option value="always">Zawsze wstrzykuj wszystkie schematy</option></select><div class="hint">Tryb oszczędny nie przesyła 46 definicji przy zwykłym czacie; Nemo może je odkryć narzędziem mcp_list_tools.</div>
       <div class="hint" id="h_mcp">Podłącz zewnętrzne serwery MCP (narzędzia). Obsługa: stdio, SSE, HTTP.</div>
       <div id="mcpList"></div>
       <div class="row" style="margin-top:8px;gap:6px;">
@@ -1777,6 +1970,7 @@ init();
         <label><input type="checkbox" id="askBeforeRisky" /> Pytaj o zgodę przed ryzykownymi akcjami</label>
       </div>
       <div class="hint" id="l_askRisky">Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.</div>
+      <section class="app-network-section" id="nemoContextSettings"><h3>Kontekst i kompresja</h3><label>Limit wywołań narzędzi na jedno zadanie (10–80): <input id="maxToolCallsPerTask" type="number" min="10" max="80" step="1" value="30" /></label><div class="hint">Chroni przed zapętleniem agenta. Po osiągnięciu limitu Nemo zatrzyma się i pokaże przycisk Kontynuuj.</div><label>Próg automatycznej kompresji (tokeny): <input id="contextCompressThreshold" type="number" min="12000" max="120000" step="1000" value="30000"/></label><label><input id="contextCompressAuto" type="checkbox" checked/> Włącz automatyczną kompresję</label><div class="hint">Auto-kompresja działa wyłącznie po przekroczeniu progu tokenowego (domyślnie 30 000; zakres 12–120 tys.). Liczba wiadomości nie uruchamia jej samodzielnie. Ręczne „Kompresuj rozmowę” działa niezależnie od tego przełącznika.</div></section>
       <section class="app-network-section" id="nemoUpdateSettings">
         <h3>Wersja i aktualizacje</h3>
         <div class="hint" id="nemoUpdateVersion">Wersja: —</div>
@@ -1800,7 +1994,7 @@ init();
         <div id="networkInfoBox" class="network-info-box"><button id="networkRefreshBtn" type="button" class="small">Odśwież adres</button><div id="networkUrlList"></div><div id="networkQr" class="network-qr"></div></div>
         <label>PIN dostępu z sieci (4–8 znaków): <input id="lanPin" type="password" inputmode="numeric" maxlength="8" placeholder="Pozostaw puste, aby nie zmieniać" /></label>
         <label class="inline-check"><input id="clearLanPin" type="checkbox" /> Usuń aktualny PIN</label>
-        <div class="hint" id="lanPinStatus"></div><p class="hint">PIN dodatkowo chroni panel. LAN używa HTTPS; certyfikat self-signed może wymagać jednorazowego zaakceptowania lub zaufania w urządzeniu.</p>
+        <div class="hint" id="lanPinStatus"></div><div class="nemo-lan-warning" id="lanSecurityWarning" hidden role="alert">⚠️ LAN jest włączony, ale PIN nie jest ustawiony. Urządzenia w tej samej sieci Wi‑Fi mają otwarty dostęp do agenta i jego narzędzi. Ustaw PIN, jeśli korzystasz z sieci współdzielonej.</div><button id="lanLogoutBtn" type="button" class="small" onclick="logoutLanDevice()">Wyloguj to urządzenie z LAN</button><p class="hint">PIN dodatkowo chroni panel. LAN używa HTTPS; certyfikat self-signed może wymagać jednorazowego zaakceptowania lub zaufania w urządzeniu.</p>
         <label class="inline-check"><input id="notifyBrowser" type="checkbox" checked /> Powiadomienia przeglądarki</label>
         <label class="inline-check"><input id="notifySound" type="checkbox" /> Dźwięk po zakończeniu zadania</label>
         <button id="enableNotificationsBtn" type="button" class="small">Włącz powiadomienia</button>

@@ -127,9 +127,13 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "reinject_every": getattr(sess, "reinject_every", 5),
             "plan": getattr(sess, "plan", []) or [],
             "plan_first": bool(getattr(sess, "plan_first", False)),
+            "exact_mode": bool(getattr(sess, "exact_mode", False)),
             "pending_plan": getattr(sess, "pending_plan", None),
+            "attachments": getattr(sess, "attachments", []) or [],
+            "branch_meta": getattr(sess, "branch_meta", None),
             "interrupted": bool(getattr(sess, "interrupted", False)),
             "last_usage": getattr(sess, "last_usage", {}) or {},
+            "last_prompt_estimate": int(getattr(sess,"last_prompt_estimate",0) or 0),
             "messages": messages,
             "archived_messages": [(_dump_message(m) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],
         }

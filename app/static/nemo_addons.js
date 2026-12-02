@@ -16,6 +16,9 @@
   var state = {
     plan: null,
     planEl: null,
+    planPill: null,
+    planKey: null,
+    planDismissed: false,
     approvals: new Map(),
     presets: [],
     skills: [],
@@ -56,6 +59,8 @@
       setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); }, 300);
     }, 2500);
   }
+  // Main ui.html uses the shared toast helper for SSE/API errors and actions.
+  win.toast = toast;
   function ensureEl(id, html, refEl, before){
     var el = doc.getElementById(id);
     if(el) return el;
@@ -141,20 +146,26 @@
       if(b) b.style.display = (b.style.display === 'none') ? 'block' : 'none';
     };
     if(clo) clo.onclick = function(){
-      state.plan = null;
-      el.style.display = 'none';
+      dismissPlan();
     };
   }
+  function planSignature(plan){return JSON.stringify({title:plan&&plan.title||'',steps:(plan&&plan.steps||[]).map(function(s){return [String(s.id||''),String(s.text||'')];})});}
+  function planStorageKey(plan){return 'nemo-plan-dismissed:'+String(sessionId||'none')+':'+planSignature(plan||state.plan||{});}
+  function ensurePlanPill(){if(state.planPill&&state.planPill.isConnected)return state.planPill;var chat=$('#chat');if(!chat)return null;var pill=doc.createElement('button');pill.id='nemo-plan-pill';pill.className='nemo-plan-pill';pill.type='button';pill.onclick=function(){state.planDismissed=false;try{sessionStorage.removeItem(planStorageKey(state.plan));}catch(_e){}renderPlan();};chat.insertBefore(pill,chat.firstChild);state.planPill=pill;return pill;}
+  function updatePlanPill(){if(!state.planPill||!state.plan)return;var steps=state.plan.steps||[],done=steps.filter(function(x){return x.status==='done';}).length;state.planPill.textContent='📋 Plan ('+done+'/'+steps.length+') · pokaż';}
+  function dismissPlan(){if(!state.plan)return;state.planDismissed=true;try{sessionStorage.setItem(planStorageKey(state.plan),'1');}catch(_e){}renderPlan();}
   function renderPlan(){
     var el = $('#nemo-plan');
     if(!el){buildPlanPanel();el=$('#nemo-plan');}
     if(!el){return;}
-    if(!state.plan){ el.style.display = 'none'; return; }
-    el.style.display = 'block';
+    if(!state.plan){ el.style.display = 'none'; if(state.planPill)state.planPill.style.display='none'; return; }
+    ensurePlanPill();
+    if(state.planDismissed){el.style.display='none';state.planPill.style.display='inline-flex';updatePlanPill();return;}
+    state.planPill.style.display='none';el.style.display = 'block';
     $('#nemo-plan-title').textContent = 'Plan: ' + esc(state.plan.title || 'Plan');
     var steps = state.plan.steps || [];
     var done = steps.filter(function(s){ return s.status === 'done'; }).length;
-    $('#nemo-plan-count').textContent = '(' + done + '/' + steps.length + ')';
+    $('#nemo-plan-count').textContent = '(' + done + '/' + steps.length + ')';updatePlanPill();updatePlanPill();
     var body = $('#nemo-plan-body');
     body.innerHTML = '';
     steps.forEach(function(s){
@@ -165,9 +176,10 @@
       body.appendChild(div);
     });
   }
-  function setPlan(title, steps){
-    state.plan = { title: title || 'Plan', steps: normalizePlanSteps(steps) };
-    renderPlan();
+  function setPlan(title, steps, runId){
+    var next={title:title||'Plan',steps:normalizePlanSteps(steps)};var sig=planSignature(next);var key=String(sessionId||'none')+':'+sig+(runId?':'+String(runId):'');
+    if(key!==state.planKey){state.planKey=key;state.planDismissed=false;if(!runId){try{state.planDismissed=sessionStorage.getItem(planStorageKey(next))==='1';}catch(_e){}}}
+    state.plan=next;renderPlan();
   }
 
   function showPlanDraft(payload, assistantDiv){
@@ -180,7 +192,7 @@
     var approve=doc.createElement('button');approve.className='primary';approve.textContent='▶ Wykonaj plan';
     var revise=doc.createElement('button');revise.textContent='✏ Popraw plan';
     var cancel=doc.createElement('button');cancel.className='danger';cancel.textContent='✕ Anuluj plan';
-    approve.onclick=async function(){approve.disabled=true;try{var r=await fetchJSON('/api/chat/plan/approve',{method:'POST',body:JSON.stringify({session_id:sessionId})});setPlan(r.plan.title,r.plan.steps);box.remove();if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=false;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=false;try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:false})});}catch{}}var planPrompt='Realizuj zatwierdzony plan dokładnie po kolei. Przed każdym krokiem aktualizuj plan_update na in_progress, po wykonaniu na done; w razie problemu retry lub failed. Nie pomijaj kroków i nie zmieniaj planu bez konieczności.\nZatwierdzony plan:\n'+r.plan.steps.map(function(s,i){return (i+1)+'. '+s.text;}).join('\n');if(typeof _sendNow==='function')await _sendNow(planPrompt);}catch(e){approve.disabled=false;toast('Nie udało się zatwierdzić planu: '+e.message,'err');}};
+    approve.onclick=async function(){approve.disabled=true;try{var r=await fetchJSON('/api/chat/plan/approve',{method:'POST',body:JSON.stringify({session_id:sessionId})});setPlan(r.plan.title,r.plan.steps,'approved-'+Date.now());box.remove();if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=false;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=false;try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:false})});}catch{}}var planPrompt='Realizuj zatwierdzony plan dokładnie po kolei. Przed każdym krokiem aktualizuj plan_update na in_progress, po wykonaniu na done; w razie problemu retry lub failed. Nie pomijaj kroków i nie zmieniaj planu bez konieczności.\nZatwierdzony plan:\n'+r.plan.steps.map(function(s,i){return (i+1)+'. '+s.text;}).join('\n');if(typeof _sendNow==='function')await _sendNow(planPrompt);}catch(e){approve.disabled=false;toast('Nie udało się zatwierdzić planu: '+e.message,'err');}};
     revise.onclick=function(){if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=true;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=true;try{fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:true})});}catch{}}var input=$('#input');if(input){input.placeholder='Napisz, co zmienić w planie…';input.focus();input.scrollIntoView({block:'nearest'});}toast('Opisz poprawki i wyślij — plan zostanie zaktualizowany bez wykonywania narzędzi.','info');};
     cancel.onclick=async function(){try{await fetchJSON('/api/chat/plan/cancel',{method:'POST',body:JSON.stringify({session_id:sessionId})});}catch{}box.remove();if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=false;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=false;try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:false})});}catch{}}toast('Plan anulowany.','info');};
     actions.append(approve,revise,cancel);box.append(title,list,actions);if(assistantDiv)assistantDiv.appendChild(box);
@@ -188,19 +200,24 @@
 
   // ---------------- context bar ----------------
   function buildContextBar(){
-    var composer = $('.composer');
-    var html = '<div class="nemo-ctx-track"><div id="nemo-ctx-prog" class="nemo-ctx-prog"></div></div>'+
-      '<div class="nemo-ctx-row">'+
-        '<span id="nemo-ctx-txt">—</span>'+
-        '<button id="nemo-ctx-compress" class="small">Skompresuj rozmowę</button>'+
-        '<span id="nemo-ctx-hint" class="nemo-ctx-hint"></span>'+
-      '</div>';
-    var el = ensureEl('nemo-ctx-bar', html, composer, true);
+    var composer = $('.composer-tools-row') || $('.composer');
+    var html = '<button type="button" id="nemo-ctx-summary" class="nemo-ctx-summary" aria-expanded="false" title="Pokaż szczegóły kontekstu">'+
+      '<span class="nemo-ctx-dot"></span><span id="nemo-ctx-compact">Kontekst —</span><span class="nemo-ctx-mini-track"><span id="nemo-ctx-prog" class="nemo-ctx-prog"></span></span><span class="nemo-ctx-chevron">⌄</span></button>'+
+      '<div id="nemo-ctx-details" class="nemo-ctx-details" hidden>'+
+      '<div class="nemo-ctx-row"><span id="nemo-ctx-txt">—</span><button id="nemo-ctx-compress" class="small">Skompresuj teraz</button></div>'+
+      '<div id="nemo-ctx-breakdown" class="nemo-ctx-breakdown"></div><span id="nemo-ctx-hint" class="nemo-ctx-hint"></span></div>';
+    var el = ensureEl('nemo-ctx-bar', html, composer, false);
+    if(composer && el.parentNode!==composer) composer.appendChild(el);
     el.className = 'nemo-ctx-bar';
     state.ctxBar = el;
     state.ctxProg = $('#nemo-ctx-prog');
     state.ctxTxt = $('#nemo-ctx-txt');
     state.ctxHint = $('#nemo-ctx-hint');
+    state.ctxCompact = $('#nemo-ctx-compact');
+    state.ctxDetails = $('#nemo-ctx-details');
+    state.ctxBreakdown = $('#nemo-ctx-breakdown');
+    var summary = $('#nemo-ctx-summary');
+    if(summary) summary.onclick = function(){var open=state.ctxDetails && state.ctxDetails.hidden; if(state.ctxDetails) state.ctxDetails.hidden=!open; summary.setAttribute('aria-expanded',open?'true':'false');};
     var cbtn = $('#nemo-ctx-compress');
     if(cbtn) cbtn.onclick = compressConversation;
   }
@@ -210,7 +227,8 @@
       var d = await fetchJSON('/api/session/' + encodeURIComponent(sessionId) + '/context');
       if(!d.ok) return;
       var pct = Number(d.percent || 0);
-      var used = Number(d.usage_prompt_tokens || d.estimated_tokens || 0);
+      var used = Number(d.calibrated_estimate_tokens || d.estimated_tokens || 0);
+      var b=d.breakdown||{};var fmtPart=function(k){var x=b[k]||{};return fmtNum(x.calibrated_tokens??x.tokens??0)+' tok / '+fmtNum(x.chars||0)+' znaków';};
       var win = Number(d.context_window || 0);
       if(state.ctxProg){
         state.ctxProg.style.width = Math.min(100, Math.max(0, pct)) + '%';
@@ -219,10 +237,13 @@
       if(state.ctxTxt){
         state.ctxTxt.textContent = fmtNum(used) + ' / ' + (win ? fmtNum(win) : '?') + ' tokenów (' + pct + '%)';
       }
+      if(state.ctxCompact){state.ctxCompact.textContent=fmtNum(used)+' ('+pct+'%)';}
+      if(state.ctxBreakdown){state.ctxBreakdown.textContent='System '+fmtNum((b.system_prompt||{}).calibrated_tokens||(b.system_prompt||{}).tokens||0)+' · Pamięć '+fmtNum((b.system_memory||{}).calibrated_tokens||(b.system_memory||{}).tokens||0)+' · Narzędzia '+fmtNum((b.builtin_tools||{}).calibrated_tokens||(b.builtin_tools||{}).tokens||0)+' · MCP '+fmtNum((b.mcp_tools||{}).calibrated_tokens||(b.mcp_tools||{}).tokens||0)+' · Historia '+fmtNum((b.history||{}).calibrated_tokens||(b.history||{}).tokens||0);}
       if(state.ctxHint){
-        state.ctxHint.textContent = pct > 85 ? 'Wyższe zużycie kontekstu — rozważ kompresję.' : '';
+        state.ctxHint.textContent = pct > 85 ? 'Wysokie zużycie — kompresja zalecana.' : (d.actual_prompt_tokens ? 'Estymata skalibrowana; ostatnie API: '+fmtNum(d.actual_prompt_tokens)+' tok.' : 'Szacunek payloadu (≈4 znaki/token).');
       }
-      if(state.ctxBar) state.ctxBar.style.display = win ? 'block' : 'none';
+      if(state.ctxTxt){state.ctxTxt.title='System: '+fmtPart('system_prompt')+' | Pamięć: '+fmtPart('system_memory')+' | Narzędzia: '+fmtPart('builtin_tools')+' | MCP: '+fmtPart('mcp_tools')+' | Historia wysyłana: '+fmtPart('history')+' | Historia zapisana: '+fmtPart('history_raw')+' | Kalibracja: '+(d.calibration_ratio?('×'+d.calibration_ratio):'brak')+' | Ostatnie rzeczywiste usage: '+fmtNum(d.actual_prompt_tokens||0)+' tok';}
+      if(state.ctxBar) state.ctxBar.style.display = win ? 'flex' : 'none';
     }catch(e){ /* cichy błąd — kontekst nie blokuje chatu */ }
   }
   async function compressConversation(){
@@ -232,7 +253,7 @@
       if(r.ok){
         await refreshContext();
         if(typeof openSession === 'function') await openSession(sessionId);
-        toast('Rozmowa skompresowana (' + fmtNum(r.messages) + ' wiadomości, ' + fmtNum(r.estimated_tokens) + ' toków)');
+        toast('Skompresowano payload: ' + fmtNum(r.before_tokens) + ' → ' + fmtNum(r.after_tokens) + ' tok (−' + fmtNum(r.saved_tokens) + ').');
       } else {
         toast('Błąd kompresji: ' + (r.error || ''), 'err');
       }
@@ -425,7 +446,7 @@
   function onEvent(ev, payload){
     if(!payload) payload = {};
     if(ev === 'plan_update'){
-      setPlan(payload.title, payload.steps);
+      setPlan(payload.title, payload.steps, payload.run_id);
     } else if(ev === 'approval_request'){
       showApproval(payload);
     } else if(ev === 'skill_used'){
@@ -652,7 +673,7 @@
       refreshContext: refreshContext,
       renderPlan: renderPlan,
       setPlan: setPlan,
-      clearPlan: function(){state.plan=null;renderPlan();},
+      clearPlan: function(){state.plan=null;state.planKey=null;state.planDismissed=false;renderPlan();},
       loadPresets: loadPresets,
       loadSkills: loadSkills,
       refreshThinking: wireThinking,

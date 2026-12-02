@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import sys
+import tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nanomuse.schema import Message
@@ -23,14 +24,16 @@ def test_compaction_trigger():
     assert should_compress(messages,40,150000)
     assert not should_compress(messages,40,2000000)
 
-async def test_chunked_compression():
+def test_bounded_history_compression():
     messages=[Message.system("base system")]
     messages += [Message.user(f"Message {i}: "+("data "*12000)) for i in range(30)]
     assert estimate_messages_tokens(messages)>150000
     llm=MockLLM()
-    compressed=await compress_history(llm,messages,keep_last=12)
-    assert len(llm.calls)>=3, f"expected chunk summaries + merge, got {len(llm.calls)}"
-    assert llm.seen_chars>450000, "the transcript was truncated before summarization"
+    compressed=asyncio.run(compress_history(llm,messages,keep_last=12))
+    # Current compressor intentionally caps each archived message excerpt at 5k chars
+    # and makes one bounded semantic-summary request; this test guards that contract.
+    assert len(llm.calls)==1, f"expected one bounded summary request, got {len(llm.calls)}"
+    assert 100000 < llm.seen_chars < 130000, "summary input is no longer bounded as expected"
     assert len(compressed)<len(messages)
     assert any("Summary chunk" in (m.content or "") for m in compressed)
     archived=messages_to_archive(messages,12)
@@ -64,14 +67,22 @@ def test_source_regressions():
     assert "_unwrap_semantic_frame(selector,None)" in sel
 
 def test_tls_bootstrap():
-    from app.main import _ensure_tls_certificate
-    cert,key=_ensure_tls_certificate()
-    assert Path(cert).exists() and Path(key).exists()
+    from app import main as app_main
+    with tempfile.TemporaryDirectory(prefix="nemo_tls_test_") as td:
+        previous_root=app_main.ROOT
+        app_main.ROOT=Path(td)
+        try:
+            cert,key=app_main._ensure_tls_certificate()
+            assert Path(cert).exists() and Path(key).exists()
+        finally:
+            app_main.ROOT=previous_root
 
-async def main():
+def main():
     test_compaction_trigger()
-    await test_chunked_compression()
+    test_bounded_history_compression()
     test_source_regressions()
     test_tls_bootstrap()
     print("REPAIR REGRESSION: PASS=4 FAIL=0")
-asyncio.run(main())
+
+if __name__ == "__main__":
+    main()

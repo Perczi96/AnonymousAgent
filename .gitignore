@@ -4,6 +4,7 @@ workspace/
 narzedzia/
 chrome-agent-profile/
 browser-profile/
+certs/
 sessions/
 logs/
 *.log
@@ -27,6 +28,7 @@ provider_stats.json
 # Python
 .venv/
 .venv_*/
+.venv*/
 venv/
 __pycache__/
 *.py[cod]
@@ -43,16 +45,7 @@ Thumbs.db
 # Temporary / backup
 *.bak
 *.backup
+*.orig
 *.tmp
 *_backup*
 *_pre*
-
-# Python bytecode and private/local data
-__pycache__/
-*.pyc
-data/
-workspace/
-arzedzia/
-.venv/
-.venv_linux/
-.env
