@@ -19,7 +19,7 @@ from app.tools.simple_cdp import CDPSession, http_json, CDPError
 CDP_URL = "http://127.0.0.1:9222"
 CONNECT_ERR_PL = (
     "Nie udało się połączyć z przeglądarką (Chrome/Chromium) na porcie 9222. "
-    "Uruchom aplikację skrótem startowym (na Windows: „Uruchom Anonymous Agent.cmd”, na Linux: „Uruchom Anonymous Agent.sh” lub skrót na pulpicie), "
+    "Uruchom aplikację skrótem startowym (na Windows: „Start_Nemo_Windows.bat”, na Linux: „start_nemo_linux.sh” lub skrót na pulpicie), "
     "żeby przeglądarka wystartowała z obsługą zdalnego sterowania (CDP)."
 )
 PROTECTED_ERR_PL = "To jest karta interfejsu Anonymous Agent. Nie steruję nią. Otwórz lub wybierz inną kartę roboczą."

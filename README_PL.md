@@ -1,36 +1,55 @@
+[English README](README.md) · [Licencja](LICENSE) · [Atrybucja](NOTICE)
+
 # Anonymous Agent — Nemo
 
-<!-- Miejsce na demo GIF/wideo do dodania w przyszłości. -->
+**Wersja: 1.1.0**
 
-**Nemo to lokalny agent AI, który korzysta z narzędzi i potrafi pracować przez przeglądarkę Chromium.** Ty wybierasz model, dostawcę, narzędzia i poziom autonomii. To niezależny projekt — nie usługa chmurowa i nie zawiera własnego modelu językowego.
+Nemo to lokalny agent AI korzystający z narzędzi i przeglądarki Chromium oraz lekkiego interfejsu webowego. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
-[English README](README.md) · **GPL-3.0-or-later**
+Nazwa **„Anonymous” oznacza tutaj lokalne działanie aplikacji, brak wbudowanej telemetrii oraz kontrolę użytkownika nad kluczami i danymi** — nie anonimowość sieciową. Nemo nie zastępuje VPN ani sieci Tor i nie ukrywa ruchu sieciowego przed zewnętrznym dostawcą modelu.
 
-> „Lekki” oznacza niewielki narzut samego agenta i interfejsu. Zużycie RAM przez przeglądarkę i model zależy od zadania; lokalne uruchamianie LLM może wymagać znacznie mocniejszego sprzętu.
+Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołączonym LLM. „Lekki” oznacza niewielki narzut samego agenta i interfejsu. Zużycie RAM przez przeglądarkę i model zależy od zadania; lokalne uruchamianie LLM może wymagać znacznie mocniejszego sprzętu.
 
 ## Co wyróżnia Nemo?
 
 | Funkcja | Co robi |
 |---|---|
-| **Unrestricted runtime** | Aplikacja nie dokłada własnej warstwy moderacji treści ani ukrytej blocklisty promptów. Możesz wybrać model hosted, płatny, darmowy, lokalny lub uncensored. Dostawca/model nadal może mieć własne ograniczenia. |
+| **Brak wbudowanej cenzury po stronie agenta (własny model)** | Nemo nie dokłada własnej warstwy moderacji treści ani ogólnej blocklisty narzędzi. Nadal obowiązują jawne wpisy `deny_tools`/reguły polityki i skonfigurowane uprawnienia. Wybrany model/provider może stosować własne zasady treści i użycia narzędzi. |
 | **Twój prompt i rola** | Własny system prompt, możliwość jego wyłączenia oraz ponowne wstrzykiwanie co określoną liczbę tur użytkownika, aby ograniczać odpływanie od roli w długich zadaniach. |
-| **Browser CDP Pro** | Automatyzacja przez Chrome DevTools Protocol — bez zależności od Playwrighta. Operacje DOM, formularze, strony dynamiczne, iframe/Shadow DOM i narzędzia weryfikacji. |
-| **Wybór przeglądarki** | Przy starcie wybór wykrytej przeglądarki Chromium; jeśli jest tylko jedna, wybierana automatycznie. Agent używa izolowanego profilu `data/chrome-agent-profile`. |
-| **Najpierw plan (Plan First)** | Agent najpierw przygotowuje plan, który możesz poprawić i zatwierdzić, a następnie prowadzi żywą checklistę wykonania. |
-| **Human-in-the-Loop** | **Przejmij kontrolę** pozwala zatrzymać agenta na ręczne logowanie, MFA lub czynność w przeglądarce. **Oddaj kontrolę** wznawia pracę. |
-| **Podgląd Split-Screen** | Podgląd viewportu przeglądarki obok czatu podczas wykonywania zadania. |
-| **Mobile PWA** | Responsywny interfejs na telefonie przez świadomie włączony dostęp LAN. Ustawienia sieci oferują HTTPS i opcjonalny PIN. |
-| **Fallback providerów** | Profile zapasowych dostawców/modeli i automatyczny łańcuch fallbacków dla obsługiwanych błędów. |
-| **Self-Healing** | Ograniczone ponawianie i naprawa typowych błędów narzędzi, feedback i wykrywanie pętli. |
-| **Kompresja kontekstu i pamięć** | Kompresja kontekstu, gdy jest potrzebna, z zachowaniem archiwum historii; lokalne sesje/pamięć, presety i skille. |
-| **Launchery i updater** | Skrypty startowe Windows/Linux przygotowują środowisko Pythona. Updater GitHub Releases sprawdza i pokazuje zmiany, ale instaluje dopiero po kliknięciu; używa whitelisty plików. |
+| **Silnik przeglądarki CDP** | Automatyzacja przez Chrome DevTools Protocol: operacje DOM, formularze, strony dynamiczne oraz obsługa iframe/Shadow DOM. |
+| **Split-Screen i Take Control** | Podgląd viewportu obok czatu. Możesz zatrzymać agenta, ręcznie zalogować się, przejść MFA lub wykonać czynność w przeglądarce, a potem oddać mu kontrolę. |
+| **Vision i załączniki** | Załączanie plików i obrazów, podgląd obsługiwanych załączników oraz zwijana analiza obrazu. |
+| **Pobieranie plików z workspace** | Pobieranie wygenerowanych plików roboczych bezpośrednio z interfejsu. |
+| **Branch — rozgałęzianie rozmów** | Tworzenie alternatywnej ścieżki rozmowy bez utraty oryginalnego wątku. |
+| **Lazy MCP** | Odkrywanie i ładowanie narzędzi MCP na żądanie przez lekki manifest; pola przypominające dane uwierzytelniające są maskowane w przepływach ustawień/interfejsu. |
+| **Kompresja kontekstu sterowana tokenami** | Uruchamianie kompresji na podstawie budżetów tokenów, aby ograniczać niepotrzebny wzrost promptu w długich sesjach. |
+| **Self-Healing** | Ograniczone ponawianie i naprawa z detekcją cykli oraz budżetem wywołań narzędzi na zadanie. |
+| **Sesje LRU w RAM** | Ograniczony cache aktywnych obiektów sesji w pamięci; historia sesji jest przechowywana osobno. |
+| **Mobile PWA i LAN HTTPS** | Responsywny interfejs na telefonie przez świadomie włączony dostęp LAN. Obsługiwany jest HTTPS i opcjonalny PIN oparty na PBKDF2-HMAC-SHA256 z limitem prób logowania. |
+| **Fallback providerów i updater** | Profile zapasowych dostawców oraz opcjonalny updater GitHub Releases z whitelistą plików. |
+
+## Architektura i granica atrybucji
+
+Nemo wykorzystuje **nanoMuse** (`nanomuse==1.0.9`) jako zależność runtime — m.in. dla podstawowych komponentów agenta, typów wiadomości i schematów, integracji narzędzi, połączeń z LLM oraz interfejsów polityki Sentinel. Nemo nie jest tylko przemalowanym interfejsem nanoMuse: projekt rozwija własną warstwę aplikacyjną, przeglądarkową, orkiestracyjną, kontekstową, załączników, bezpieczeństwa i UI, w tym:
+
+- lekki silnik przeglądarki CDP w `app/tools/browser_cdp.py`, z obsługą iframe;
+- podgląd Split-Screen oraz przepływ Take Control / Return Control;
+- Lazy MCP, kompaktowy manifest narzędzi i maskowanie sekretów;
+- kompresję kontekstu sterowaną budżetem tokenów i orkiestrację sesji;
+- pipeline Vision/załączników i pobieranie plików z workspace;
+- rozgałęzianie rozmów (`Branch`);
+- Self-Healing z detekcją cykli i budżetem narzędzi na zadanie;
+- cache sesji LRU w pamięci RAM;
+- LAN HTTPS, opcjonalne uwierzytelnianie PIN-em PBKDF2-HMAC-SHA256 z rate-limitem oraz mobilny interfejs/PWA.
+
+`app/unrestricted.py` to niewielki, przejrzysty moduł (około 30 linii), który zmienia domyślne działanie oceny Sentinel w nanoMuse: zamiast automatycznych blokad wynikających z ostrzeżeń/taint domyślnie dopuszcza wywołania. Nadal respektuje jawne wpisy `deny_tools` i pasujące reguły polityki, w tym reguły jawnie odmawiające dostępu. Plik można przeaudytować w kilkanaście sekund; sprawdź go przed przyznaniem agentowi szerokich uprawnień.
 
 ## Szybki start
 
 ### Windows 10/11
 1. Pobierz ZIP repozytorium i rozpakuj.
 2. Zainstaluj Python **3.11+** (np. `winget install Python.Python.3.12`).
-3. Dwuklik `Start_Nemo_Windows.bat`.
+3. Uruchom `Start_Nemo_Windows.bat` dwuklikiem.
 
 ### Linux (w tym Linux Mint)
 1. Rozpakuj repozytorium.
@@ -43,17 +62,18 @@ Launchery utworzą `.venv`, zainstalują wymagania i uruchomią aplikację. Jeś
 
 Nemo korzysta z interfejsów zgodnych z OpenAI. W Ustawieniach podajesz kompatybilny endpoint, klucz (jeśli wymagany) i model. Możesz korzystać z usług zewnętrznych lub lokalnych serwerów, np. Ollama/LM Studio. Dostępność, możliwości, ceny i polityki bezpieczeństwa zależą od wybranego dostawcy/modelu.
 
-## Automatyzacja przeglądarki
+## Automatyzacja przeglądarki i bezpieczeństwo
 
-Nemo komunikuje się z Chromium przez lokalny CDP. Przeglądarka uruchamiana jest z osobnym katalogiem profilu w `data/`, dzięki czemu agent nie używa codziennego profilu przeglądarki. Nie wystawiaj portu debugowania CDP do niezaufanej sieci. Automatyzacja daje agentowi dużą kontrolę — sprawdzaj działania i wyniki, szczególnie w trybie pełnego dostępu.
+Nemo komunikuje się z Chromium przez lokalny interfejs debugowania CDP. Przeglądarka uruchamiana jest z osobnym profilem w `data/`, oddzielonym od Twojego codziennego profilu. **Nie wystawiaj portu CDP do niezaufanych sieci.** Strony zewnętrzne mogą zawierać prompt injection próbujący manipulować agentem mającym dostęp do przeglądarki lub narzędzi. Kontroluj działania i wyniki, szczególnie w trybie `full-access`, który może czytać i modyfikować pliki oraz uruchamiać polecenia w granicach uprawnień procesu.
 
-## Bezpieczeństwo i prywatność
+Dostęp LAN jest domyślnie wyłączony. Włączaj go tylko wtedy, gdy jest potrzebny, preferuj HTTPS i rozważ ustawienie PIN-u. HTTPS i PIN ograniczają ryzyko, ale nie czynią niezaufanej sieci bezpieczną. „Anonymous” nie oznacza VPN/Tor ani anonimizacji żądań wysyłanych do hostowanych providerów modeli.
 
-- Ustawienia runtime i klucze API, sesje, pamięć, skille, profil przeglądarki, certyfikaty TLS i workspace pozostają lokalne i nie są częścią release źródłowego.
+## Prywatność
+
+- Aplikacja nie zawiera wbudowanej telemetrii ani analityki. Ustawienia runtime, klucze API, historie sesji, pamięć, skille, profil przeglądarki, certyfikaty TLS i workspace są przechowywane lokalnie i nie wchodzą w skład publicznego eksportu źródeł.
 - Nie publikuj `data/`, `workspace/`, `narzedzia/`, `.env`, logów, backupów ani profili przeglądarki.
-- Dostęp LAN jest domyślnie wyłączony. Włącz go tylko gdy potrzebujesz; ustaw PIN i pamiętaj, że urządzenia w sieci będą mogły dotrzeć do aplikacji.
+- Wybrany zewnętrzny provider otrzymuje prompty i pliki, które do niego wysyłasz; obowiązują jego warunki i polityka prywatności.
 - Updater może sprawdzać aktualizacje i pokazywać changelog, ale instalacja wymaga kliknięcia. Whitelist aktualizacji nie obejmuje katalogów prywatnych danych.
-- Unrestricted mode nie zmienia ograniczeń dostawcy/modelu i nie daje uprawnień do niebezpiecznych ani nieautoryzowanych działań.
 
 ## Kontrole developerskie
 
@@ -66,8 +86,8 @@ python tests/run_feature_pack_audit.py
 python tests/repair_regression.py
 ```
 
-To testy projektu, a nie pełny audyt bezpieczeństwa czy certyfikacja GUI na wszystkich systemach. Launcher i GUI Windows nie były certyfikowane na fizycznym sprzęcie Windows.
+To testy projektu, a nie pełny audyt bezpieczeństwa czy certyfikacja GUI na wszystkich systemach. Launcher i GUI Windows **nie były testowane na fizycznym sprzęcie Windows**.
 
-## Licencja i atrybucja
+## Licencja i podziękowania
 
-Anonymous Agent jest udostępniany na **GNU GPL-3.0-or-later**. Licencja i atrybucja nanoMuse są w plikach [`LICENSE`](LICENSE) i [`NOTICE`](NOTICE). Projekt korzysta z runtime nanoMuse, jest niezależny i nie jest przez nanoMuse sponsorowany ani rekomendowany.
+Anonymous Agent jest udostępniany na licencji **GNU GPL-3.0-or-later**. Nemo bezpośrednio zależy od **nanoMuse** (`nanomuse==1.0.9`), którego zainstalowane metadane paczki wskazują licencję **GNU GPL-3.0-or-later**. Szczegóły licencji projektu i atrybucji upstream znajdują się w plikach [`LICENSE`](LICENSE) i [`NOTICE`](NOTICE). Nemo jest niezależnym projektem i nie jest sponsorowany ani rekomendowany przez nanoMuse.

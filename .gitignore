@@ -49,3 +49,11 @@ Thumbs.db
 *.tmp
 *_backup*
 *_pre*
+# Local planning notes and legacy launch shortcuts (not part of public release)
+/PLAN.md
+/SPECYFIKACJA_NEMO.md
+/README.txt
+/README_EN.md
+/Uruchom Anonymous Agent.sh
+/Uruchom Anonymous Agent.cmd
+/Uruchom (diagnostyka).cmd

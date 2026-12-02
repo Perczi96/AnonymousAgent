@@ -1422,7 +1422,7 @@ def main() -> None:
                         msg = (
                             "Anonymous Agent (Nemo) został uruchomiony, ale nie udało się automatycznie otworzyć Chrome z obsługą przeglądarki.\n\n"
                             f"Adres: {url}\n\n"
-                            "Uruchom aplikację przez skrót „Uruchom Anonymous Agent.cmd”. Jeśli trzeba, skopiuj ten adres i wklej w Chrome."
+                            "Uruchom aplikację przez launcher „Start_Nemo_Windows.bat”. Jeśli trzeba, skopiuj ten adres i wklej w Chrome."
                         )
                         _show_message_box_async("Anonymous Agent", msg, 0x40, delay=1.0)
                     else:
