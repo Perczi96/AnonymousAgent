@@ -6,11 +6,11 @@
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.1.0**
+**Wersja: 1.2.0**
 
-Nemo to lokalny agent AI korzystający z narzędzi i przeglądarki Chromium oraz lekkiego interfejsu webowego. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
+Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
-Nazwa **„Anonymous” oznacza tutaj lokalne działanie aplikacji, brak wbudowanej telemetrii oraz kontrolę użytkownika nad kluczami i danymi** — nie anonimowość sieciową. Nemo nie zastępuje VPN ani sieci Tor i nie ukrywa ruchu sieciowego przed zewnętrznym dostawcą modelu.
+Nazwa **„Anonymous” domyślnie oznacza lokalne działanie aplikacji, brak wbudowanej telemetrii oraz kontrolę użytkownika nad kluczami i danymi** — nie anonimowość sieciową. Opcjonalny tryb **Tor Browser (BiDi)** kieruje przez sieć Tor wyłącznie ruch przeglądarki (w tym `.onion`). Zapytania do zewnętrznych API modeli AI nadal wychodzą bezpośrednio przez zwykłe łącze użytkownika; dla prywatności także na poziomie inferencji użyj modelu lokalnego, np. Ollama.
 
 Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołączonym LLM. „Lekki” oznacza niewielki narzut samego agenta i interfejsu. Zużycie RAM przez przeglądarkę i model zależy od zadania; lokalne uruchamianie LLM może wymagać znacznie mocniejszego sprzętu.
 
@@ -20,7 +20,10 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 |---|---|
 | **Brak wbudowanej cenzury po stronie agenta (własny model)** | Nemo nie dokłada własnej warstwy moderacji treści ani ogólnej blocklisty narzędzi. Nadal obowiązują jawne wpisy `deny_tools`/reguły polityki i skonfigurowane uprawnienia. Wybrany model/provider może stosować własne zasady treści i użycia narzędzi. |
 | **Twój prompt i rola** | Własny system prompt, możliwość jego wyłączenia oraz ponowne wstrzykiwanie co określoną liczbę tur użytkownika, aby ograniczać odpływanie od roli w długich zadaniach. |
-| **Silnik przeglądarki CDP** | Automatyzacja przez Chrome DevTools Protocol: operacje DOM, formularze, strony dynamiczne oraz obsługa iframe/Shadow DOM. |
+| **CDP + natywny WebDriver BiDi** | CDP pozostaje domyślnym silnikiem Chromium. Firefox i Tor Browser obsługują natywny W3C WebDriver BiDi bez Playwrighta, Selenium i `geckodriver`; Quickstart klonuje profil Tor `profile.default` do `data/tor-agent-profile/`. BiDi nie wymusza zmiany viewportu i obsługuje `.onion`. |
+| **Lekki odczyt Browser CDP Pro** | Istniejące `browser_read_page` obsługuje tryby `outline`, `ax`, `scope` i `diff`; na badanych stronach zużywa 56–98% mniej tokenów i oznacza treść WWW jako niezaufaną. |
+| **Wielowarstwowy web_search** | Opcjonalne API Tavily, Brave Search lub SearXNG, pojedyncze silniki DDGS, a następnie niezależne fallbacki Bing RSS i Seznam HTML. |
+| **Okno aplikacji + pełne PWA** | Domyślne okno UI `--app=`, przełącznik zwykłej karty w Ustawieniach, instalowalne zasoby PWA i przywoływanie karty przeglądarki roboczej podczas przejęcia kontroli. |
 | **Split-Screen i Take Control** | Podgląd viewportu obok czatu. Możesz zatrzymać agenta, ręcznie zalogować się, przejść MFA lub wykonać czynność w przeglądarce, a potem oddać mu kontrolę. |
 | **Vision i załączniki** | Załączanie plików i obrazów, podgląd obsługiwanych załączników oraz zwijana analiza obrazu. |
 | **Pobieranie plików z workspace** | Pobieranie wygenerowanych plików roboczych bezpośrednio z interfejsu. |
@@ -30,13 +33,15 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 | **Self-Healing** | Ograniczone ponawianie i naprawa z detekcją cykli oraz budżetem wywołań narzędzi na zadanie. |
 | **Sesje LRU w RAM** | Ograniczony cache aktywnych obiektów sesji w pamięci; historia sesji jest przechowywana osobno. |
 | **Mobile PWA i LAN HTTPS** | Responsywny interfejs na telefonie przez świadomie włączony dostęp LAN. Obsługiwany jest HTTPS i opcjonalny PIN oparty na PBKDF2-HMAC-SHA256 z limitem prób logowania. |
+| **Długie zadania i pliki** | Streaming z obserwatorem SSE, zabezpieczenie automatycznej kontynuacji, kontekstowe naprawianie błędów i dzielenie dużych plików na części. |
+| **Czytelne foldery sesji** | Nowe foldery sesji używają formatu `YYYY-MM-DD_HH-MM-SS`; starsze sesje i historia Branch pozostają kompatybilne. |
 | **Fallback providerów i updater** | Profile zapasowych dostawców oraz opcjonalny updater GitHub Releases z whitelistą plików. |
 
 ## Architektura i granica atrybucji
 
 Nemo wykorzystuje **nanoMuse** (`nanomuse==1.0.9`) jako zależność runtime — m.in. dla podstawowych komponentów agenta, typów wiadomości i schematów, integracji narzędzi, połączeń z LLM oraz interfejsów polityki Sentinel. Nemo nie jest tylko przemalowanym interfejsem nanoMuse: projekt rozwija własną warstwę aplikacyjną, przeglądarkową, orkiestracyjną, kontekstową, załączników, bezpieczeństwa i UI, w tym:
 
-- lekki silnik przeglądarki CDP w `app/tools/browser_cdp.py`, z obsługą iframe;
+- lekki silnik przeglądarki CDP w `app/tools/browser_cdp.py`, z obsługą iframe, oraz natywny WebDriver BiDi dla Firefoksa/Tor Browsera w `app/tools/browser_bidi.py`;
 - podgląd Split-Screen oraz przepływ Take Control / Return Control;
 - Lazy MCP, kompaktowy manifest narzędzi i maskowanie sekretów;
 - kompresję kontekstu sterowaną budżetem tokenów i orkiestrację sesji;
@@ -60,7 +65,11 @@ Nemo wykorzystuje **nanoMuse** (`nanomuse==1.0.9`) jako zależność runtime —
 2. Zainstaluj Python 3.11+ i venv. Na Debian/Ubuntu/Mint: `sudo apt install python3 python3-venv`; starsze wydania mogą potrzebować nowszego Pythona.
 3. Uruchom `./start_nemo_linux.sh`.
 
-Launchery utworzą `.venv`, zainstalują wymagania i uruchomią aplikację. Jeśli wykryto kilka przeglądarek Chromium, start pokaże selektor. Przy pierwszym uruchomieniu skonfiguruj dostawcę/model w Ustawieniach.
+Launchery utworzą `.venv`, zainstalują wymagania i uruchomią aplikację. Domyślnie UI otwiera się w osobnym oknie `--app=`; zwykłą kartę wybierzesz w Ustawieniach lub flagą `--tab-mode` (`--app-mode` wymusza okno aplikacji). Przy pierwszym uruchomieniu skonfiguruj dostawcę/model w Ustawieniach.
+
+### Firefox / Tor Browser (opcjonalny tryb BiDi)
+
+Nemo może automatyzować Firefoksa lub Tor Browser przez natywny W3C WebDriver BiDi. W Quickstart wskaż instalację Tor Browsera i sklonuj `TorBrowser/Data/Browser/profile.default` do osobnego profilu roboczego Nemo: `data/tor-agent-profile/`. Nemo nie zmienia viewportu Tor Browsera przez `browsingContext.setViewport`; okno przeglądarki musi pozostać widoczne i aktywne. Ruch przeglądarki (również `.onion`) przechodzi przez Tor, ale żądania do zewnętrznych API modeli — nie.
 
 ## Modele i providerzy
 
@@ -68,9 +77,9 @@ Nemo korzysta z interfejsów zgodnych z OpenAI. W Ustawieniach podajesz kompatyb
 
 ## Automatyzacja przeglądarki i bezpieczeństwo
 
-Nemo komunikuje się z Chromium przez lokalny interfejs debugowania CDP. Przeglądarka uruchamiana jest z osobnym profilem w `data/`, oddzielonym od Twojego codziennego profilu. **Nie wystawiaj portu CDP do niezaufanych sieci.** Strony zewnętrzne mogą zawierać prompt injection próbujący manipulować agentem mającym dostęp do przeglądarki lub narzędzi. Kontroluj działania i wyniki, szczególnie w trybie `full-access`, który może czytać i modyfikować pliki oraz uruchamiać polecenia w granicach uprawnień procesu.
+Nemo używa lokalnego CDP dla Chromium oraz natywnego W3C WebDriver BiDi dla Firefoksa/Tor Browsera; każda przeglądarka ma osobny profil roboczy w `data/`, oddzielony od codziennego profilu. **Nie wystawiaj interfejsów sterowania CDP ani BiDi do niezaufanych sieci.** Strony zewnętrzne mogą zawierać prompt injection próbujący manipulować agentem mającym dostęp do przeglądarki lub narzędzi. Kontroluj działania i wyniki, szczególnie w trybie `full-access`, który może czytać i modyfikować pliki oraz uruchamiać polecenia w granicach uprawnień procesu.
 
-Dostęp LAN jest domyślnie wyłączony. Włączaj go tylko wtedy, gdy jest potrzebny, preferuj HTTPS i rozważ ustawienie PIN-u. HTTPS i PIN ograniczają ryzyko, ale nie czynią niezaufanej sieci bezpieczną. „Anonymous” nie oznacza VPN/Tor ani anonimizacji żądań wysyłanych do hostowanych providerów modeli.
+Dostęp LAN jest domyślnie wyłączony. Włączaj go tylko wtedy, gdy jest potrzebny, preferuj HTTPS i rozważ ustawienie PIN-u. HTTPS i PIN ograniczają ryzyko, ale nie czynią niezaufanej sieci bezpieczną. Opcjonalny tryb Tor Browser (BiDi) kieruje przez Tor wyłącznie ruch przeglądarki. Żądania do hostowanych providerów modeli nadal korzystają ze zwykłego łącza; jeśli inferencja również ma pozostać lokalna, użyj np. Ollama.
 
 ## Prywatność
 

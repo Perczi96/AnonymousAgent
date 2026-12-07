@@ -95,7 +95,7 @@ def test_upload_endpoint_enforces_aggregate_limit_and_rolls_back(monkeypatch):
     dummy = DummySession()
     monkeypatch.setattr(server, "MAX_UPLOAD_BATCH_BYTES", 5)
     monkeypatch.setattr(server, "get_or_create_session", lambda sid, access=None: (sid or "upload-test", dummy))
-    def fake_prepare(root, sid, name, data, mime):
+    def fake_prepare(root, sid, name, data, mime, workspace_dir_name=None):
         return {"id": name, "path": "/tmp/nemo-audit-no-file", "preview_path": None, "name": name}
     import app.attachments
     monkeypatch.setattr(app.attachments, "prepare_upload", fake_prepare)
@@ -124,7 +124,7 @@ def test_upload_processing_runs_off_event_loop_thread(monkeypatch):
             loop_thread["id"] = threading.get_ident()
         return await original_to_thread(func, *args, **kwargs)
     monkeypatch.setattr(server.asyncio, "to_thread", tracked_to_thread)
-    def fake_prepare(root, sid, name, data, mime):
+    def fake_prepare(root, sid, name, data, mime, workspace_dir_name=None):
         worker_thread["id"] = threading.get_ident()
         return {"id": "worker-file", "path": "/tmp/nemo-worker-test-no-file", "name": name, "owner_session_id": sid}
     import app.attachments

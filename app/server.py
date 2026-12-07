@@ -16,6 +16,7 @@ import copy
 import shutil
 from collections import OrderedDict
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Dict
 
 from fastapi import FastAPI, Request
@@ -53,6 +54,23 @@ def set_uvicorn_server(server: Any) -> None:
     UVICORN_SERVER = server
 
 
+def _runtime_local_app_port() -> int | None:
+    """Return the local HTTP UI port, not the separate LAN HTTPS listener port."""
+    try:
+        if not RUNTIME_FILE.exists():
+            return None
+        data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+        local_url = str(data.get("url") or "")
+        parsed = urlsplit(local_url)
+        if parsed.hostname in ("127.0.0.1", "localhost", "::1") and parsed.port:
+            return int(parsed.port)
+        if data.get("local_port"):
+            return int(data["local_port"])
+        return int(data["port"]) if data.get("port") else None
+    except Exception:
+        return None
+
+
 async def _graceful_cleanup() -> None:
     """Przed zamknięciem: anuluj aktywne czaty (zamyka to też podprocesy MCP
     przez async-with w mcp_manager), zapisz sesje, zamknij WebSocket-y CDP
@@ -78,6 +96,7 @@ async def _graceful_cleanup() -> None:
                     await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
                 except Exception:
                     pass
+        skip_settings_shutdown_save = os.environ.get("NEMO_SKIP_SETTINGS_SHUTDOWN_SAVE") == "1"
         for sess in sessions:
             try:
                 if hasattr(sess, "approvals"):
@@ -94,14 +113,20 @@ async def _graceful_cleanup() -> None:
         except Exception:
             pass
         try:
+            from app.tools.browser_engine import shutdown_browser_bidi
+            await shutdown_browser_bidi()
+        except Exception:
+            pass
+        try:
             from app.tools.background_process import stop_all
             await asyncio.to_thread(stop_all)
         except Exception:
             pass
-        try:
-            settings_store.save()
-        except Exception:
-            pass
+        if not skip_settings_shutdown_save:
+            try:
+                settings_store.save()
+            except Exception:
+                pass
     except Exception:
         pass
 HEARTBEAT_FILE = ROOT / "data" / "heartbeat.txt"
@@ -329,6 +354,24 @@ def get_or_create_session(session_id: str | None, access_mode: str | None = None
         return session_id, sess
 
 
+def set_session_thinking_level(session_id: str | None, level: str) -> str:
+    """Apply a thinking level even when a newly-created session is not loaded in RAM yet."""
+    if not session_id:
+        raise ValueError("session_id is required")
+    _, sess = get_or_create_session(session_id)
+    sess.update_settings(settings_store.data, thinking_level=level, touch=True)
+    return str(getattr(sess, "thinking_level", level))
+
+
+def set_session_access_mode(session_id: str | None, mode: str) -> str:
+    """Apply access mode even when a newly-created session is not loaded in RAM yet."""
+    if not session_id:
+        raise ValueError("session_id is required")
+    _, sess = get_or_create_session(session_id, access_mode=mode)
+    sess.update_settings(settings_store.data, access_mode=mode, touch=True)
+    return str(getattr(sess, "access_mode", mode))
+
+
 def _is_local_host(host: str) -> bool:
     if host in ("localhost", "localhost.localdomain"): return True
     try:
@@ -387,7 +430,10 @@ def create_app() -> FastAPI:
         network=settings_store.data.get("app_network") or {}
         pin_hash=str(network.get("pin_hash") or "")
         if not _is_local_host(client) and pin_hash:
-            if request.url.path not in ("/api/lan-auth", "/api/lan-logout", "/manifest.webmanifest", "/static/nemo-icon.svg", "/static/nemo-icon-180.png", "/static/nemo-icon-512.png"):
+            if request.url.path not in ("/api/lan-auth", "/api/lan-logout", "/manifest.webmanifest",
+                                        "/static/nemo-icon.svg", "/static/nemo-icon-180.png",
+                                        "/static/nemo-icon-192.png", "/static/nemo-icon-512.png",
+                                        "/static/nemo-icon-maskable-512.png"):
                 cookie=request.cookies.get("nemo_lan_auth","")
                 expected=_pin_cookie_value()
                 if not expected or not hmac.compare_digest(cookie, expected):
@@ -480,7 +526,17 @@ def create_app() -> FastAPI:
 
     @app.get("/manifest.webmanifest")
     async def manifest():
-        return JSONResponse({"name":"Anonymous Agent — Nemo","short_name":"Nemo","start_url":"/","display":"standalone","background_color":"#101318","theme_color":"#101318","icons":[{"src":"/static/nemo-icon-180.png","sizes":"180x180","type":"image/png"},{"src":"/static/nemo-icon-512.png","sizes":"512x512","type":"image/png"}]})
+        return JSONResponse({
+            "id": "/", "name": "Anonymous Agent — Nemo", "short_name": "Nemo",
+            "start_url": "/", "scope": "/", "display": "standalone",
+            "display_override": ["window-controls-overlay", "standalone"],
+            "background_color": "#101318", "theme_color": "#101318",
+            "icons": [
+                {"src": "/static/nemo-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                {"src": "/static/nemo-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                {"src": "/static/nemo-icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ],
+        })
 
     @app.get("/static/nemo-icon.svg")
     async def pwa_svg_icon():
@@ -581,7 +637,31 @@ def create_app() -> FastAPI:
                         mergednw["pin_salt"]=""; mergednw["pin_hash"]=""; mergednw["pin_hash_algo"]=""; mergednw["pin_iterations"]=0
                 mergednw.pop("pin",None); settings_store.data["app_network"]=mergednw
                 body={**body,"app_network":mergednw}
-            for k in ("ui_language", "ui_theme", "custom_system_prompt", "reinject_every", "default_access_mode", "default_thinking_level", "max_tool_calls_per_task", "browser", "system_prompt_enabled", "ask_before_risky", "app_network", "auto_update_check", "mcp_mode", "vision_mode", "vision_models"):
+            if "ui_window_mode" in body:
+                mode = str(body.get("ui_window_mode") or "").strip().lower()
+                if mode not in ("app", "tab"):
+                    return JSONResponse({"ok": False, "error": "ui_window_mode musi mieć wartość app albo tab."}, status_code=400)
+                settings_store.data["ui_window_mode"] = mode
+            if "browser_engine" in body and str(body.get("browser_engine") or "cdp").lower() not in {"cdp", "bidi"}:
+                return JSONResponse({"ok": False, "error": "browser_engine musi mieć wartość cdp albo bidi."}, status_code=400)
+            if "browser_bidi_browser" in body and str(body.get("browser_bidi_browser") or "firefox").lower() not in {"tor", "firefox"}:
+                return JSONResponse({"ok": False, "error": "browser_bidi_browser musi mieć wartość tor albo firefox."}, status_code=400)
+            if "browser_bidi_port" in body:
+                try:
+                    bidi_port = int(body.get("browser_bidi_port") or 9223)
+                except (TypeError, ValueError):
+                    return JSONResponse({"ok": False, "error": "Nieprawidłowy port BiDi."}, status_code=400)
+                if bidi_port != 9223:
+                    return JSONResponse({"ok": False, "error": "Port BiDi jest przypięty do 9223 (loopback)."}, status_code=400)
+            if "tor_browser_path" in body:
+                raw_path = str(body.get("tor_browser_path") or "").strip()
+                if raw_path:
+                    candidate = Path(raw_path).expanduser()
+                    if candidate.is_dir():
+                        candidate = candidate / "Browser" / ("firefox.exe" if os.name == "nt" else "start-tor-browser")
+                    if not candidate.is_file() or (os.name != "nt" and not os.access(candidate, os.X_OK)):
+                        return JSONResponse({"ok": False, "error": "Ścieżka Tor Browsera nie wskazuje na poprawny launcher/binarkę."}, status_code=400)
+            for k in ("ui_language", "ui_theme", "custom_system_prompt", "reinject_every", "default_access_mode", "default_thinking_level", "max_tool_calls_per_task", "browser", "browser_engine", "browser_bidi_browser", "browser_bidi_port", "tor_browser_path", "system_prompt_enabled", "ask_before_risky", "app_network", "auto_update_check", "mcp_mode", "vision_mode", "vision_models"):
                 if k in body:
                     settings_store.data[k] = body[k]
             if "mcp_servers" in body and isinstance(body["mcp_servers"], list):
@@ -662,6 +742,12 @@ def create_app() -> FastAPI:
             if "providers" in body and isinstance(body["providers"], list):
                 settings_store.data["providers"] = body["providers"]
             settings_store.save()
+            if str(settings_store.data.get("browser_engine") or "cdp").lower() == "cdp":
+                try:
+                    from app.tools.browser_engine import shutdown_browser_bidi
+                    await shutdown_browser_bidi()
+                except Exception:
+                    pass
             with SESSION_LOCK:
                 active_sessions=list(SESSIONS.values())
             for s in active_sessions:
@@ -763,6 +849,7 @@ def create_app() -> FastAPI:
             "pending_plan": getattr(sess, "pending_plan", None),
             "exact_mode": bool(getattr(sess, "exact_mode", False)),
             "branch_meta": getattr(sess, "branch_meta", None),
+            "workspace_dir_name": getattr(sess, "workspace_dir_name", sid),
             "interrupted": bool(INTERRUPTED_SESSIONS.get(sid) or getattr(sess, "interrupted", False)),
         }
 
@@ -800,8 +887,8 @@ def create_app() -> FastAPI:
         _rebind_branch_attachment_owners(child.messages,child.attachments,new_id)
         parent_title=str(getattr(parent,"title","") or "Rozmowa")
         child.title=(str(body.get("title") or ("🌿 "+parent_title+" (gałąź)")))[:80]
-        source_ws=Path(getattr(parent,"workspace",ROOT/"workspace"/"sessions"/session_id)).resolve()
-        dest_ws=Path(getattr(child,"workspace",ROOT/"workspace"/"sessions"/new_id)).resolve()
+        source_ws=Path(parent.workspace).resolve()
+        dest_ws=Path(child.workspace).resolve()
         workspace_copy=False;workspace_size=0
         try:
             if source_ws.is_dir():
@@ -810,9 +897,14 @@ def create_app() -> FastAPI:
                 if workspace_size<=80*1024*1024:
                     shutil.copytree(source_ws,dest_ws,dirs_exist_ok=True,symlinks=True);workspace_copy=True
         except Exception:workspace_copy=False
+        try:
+            from app.attachments import copy_branch_attachments
+            copy_branch_attachments(ROOT, new_id, source_ws, dest_ws, child.attachments or [])
+        except Exception:
+            pass
         child.branch_meta={"branched_from_session_id":session_id,"branched_from_title":parent_title,"branched_at_index":idx,"branched_at":time.time(),"workspace_copied":workspace_copy,"workspace_size_bytes":workspace_size}
         child.save(touch=True)
-        return {"ok":True,"session_id":new_id,"title":child.title,"branch_meta":child.branch_meta,"messages_count":len(sliced)}
+        return {"ok":True,"session_id":new_id,"title":child.title,"workspace_dir_name":child.workspace_dir_name,"branch_meta":child.branch_meta,"messages_count":len(sliced)}
 
     @app.post("/api/session/new")
     async def new_session(req: Request):
@@ -825,7 +917,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": "Invalid access_mode"}, status_code=400)
         sid = new_session_id()
         sid, sess = get_or_create_session(sid, access_mode)
-        return {"ok": True, "session_id": sid, "access_mode": access_mode, "thinking_level": getattr(sess, "thinking_level", settings_store.get("default_thinking_level", "off")), "llm": _redact_credentials(getattr(sess, "llm_config", settings_store.data.get("llm") or {}))}
+        return {"ok": True, "session_id": sid, "workspace_dir_name": getattr(sess, "workspace_dir_name", sid), "access_mode": access_mode, "thinking_level": getattr(sess, "thinking_level", settings_store.get("default_thinking_level", "off")), "llm": _redact_credentials(getattr(sess, "llm_config", settings_store.data.get("llm") or {}))}
 
     @app.post("/api/session/reset")
     async def reset_session(req: Request):
@@ -842,22 +934,48 @@ def create_app() -> FastAPI:
         body = await req.json()
         sid = body.get("session_id")
         mode = body.get("access_mode", "workspace")
-        with SESSION_LOCK:
-            sess = SESSIONS.get(sid)
-            if sess:
-                sess.update_settings(settings_store.data, access_mode=mode, touch=True)
-        return {"ok": True, "access_mode": mode}
+        try:
+            applied = set_session_access_mode(sid, mode)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "access_mode": applied}
+
+    @app.post("/api/thinking")
+    async def set_default_thinking(req: Request):
+        """Persist the quick reasoning selector and apply it to the active session."""
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        level = str((body or {}).get("thinking_level") or "").strip().lower()
+        if level not in {"auto", "off", "low", "medium", "high", "max"}:
+            return JSONResponse({"ok": False, "error": "Nieprawidłowy poziom myślenia."}, status_code=400)
+        sid = (body or {}).get("session_id")
+        previous = settings_store.data.get("default_thinking_level", "off")
+        try:
+            settings_store.set("default_thinking_level", level)
+            applied = None
+            if sid:
+                applied = set_session_thinking_level(str(sid), level)
+            return {"ok": True, "default_thinking_level": level, "thinking_level": applied or level}
+        except Exception as exc:
+            settings_store.data["default_thinking_level"] = previous
+            try:
+                settings_store.save()
+            except Exception:
+                pass
+            return JSONResponse({"ok": False, "error": f"Nie udało się zapisać poziomu myślenia: {type(exc).__name__}: {exc}"}, status_code=500)
 
     @app.post("/api/session/thinking")
     async def set_thinking(req: Request):
         body = await req.json()
         sid = body.get("session_id")
         level = body.get("thinking_level", "off")
-        with SESSION_LOCK:
-            sess = SESSIONS.get(sid)
-            if sess:
-                sess.update_settings(settings_store.data, thinking_level=level, touch=True)
-        return {"ok": True, "thinking_level": level}
+        try:
+            applied = set_session_thinking_level(sid, level)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "thinking_level": applied}
 
     @app.post("/api/session/exact")
     async def set_exact_mode(req: Request):
@@ -1070,11 +1188,10 @@ def create_app() -> FastAPI:
         sess._plan_title = approved["title"]
         mark_plan_started(sess.plan)
         sess.pending_plan = None
-        sess._plan_execution_instruction = ("Realizuj zatwierdzony plan po kolei. Aktualizuj checklistę narzędziem plan_update. "
-            "Minimalny poprawny przykład: plan_update(step_id=\"1\", status=\"in_progress\"). "
-            "Po wykonaniu kroku status done; przy ponowieniu retry; przy porażce failed. Alias step_id/id/step/index/step_index, "
-            "batch updates=[{step_id:1,status:done}] i done_steps=[1,2] są obsługiwane. Nie pomijaj kroków. "
-            "Nie twórz nowej checklisty — aktualizuj zatwierdzoną listę.")
+        sess._plan_execution_instruction = ("Realizuj zatwierdzony plan po kolei i weryfikuj dostarczone rezultaty. "
+            "plan_update stosuj tylko przy istotnej zmianie statusu; obsługuje aliasy step_id/id/step/index/step_index oraz batch updates/done_steps. "
+            "Łącz aktualizacje z narzędziami roboczymi, gdy to możliwe; nie wykonuj osobnej, pustej tury tylko dla checklisty. "
+            "Nie oznaczaj kroku jako done, dopóki jego rezultat nie jest sprawdzony.")
         sess._emit_plan(approved["title"], approved["steps"])
         sess.save(touch=False)
         return {"ok": True, "plan": approved}
@@ -1121,11 +1238,11 @@ def create_app() -> FastAPI:
             if total_bytes>MAX_UPLOAD_BATCH_BYTES:
                 rollback_uploads()
                 return JSONResponse({"ok":False,"error":"upload_batch_too_large"},status_code=413)
-            try:a=await asyncio.to_thread(prepare_upload,ROOT,sid,f.filename or "plik",raw,f.content_type or "")
+            try:a=await asyncio.to_thread(prepare_upload,ROOT,sid,f.filename or "plik",raw,f.content_type or "",getattr(sess,"workspace_dir_name",None))
             except Exception as e:
                 rollback_uploads()
                 return JSONResponse({"ok":False,"error":str(e)},status_code=400)
-            prepared.append(a);sess.attachments.append(a);out.append({k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text","text_chars")})
+            prepared.append(a);sess.attachments.append(a);out.append({k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text","text_chars","workspace_rel_path")})
         sess.save(touch=False)
         return {"ok":True,"session_id":sid,"attachments":out}
 
@@ -1136,9 +1253,10 @@ def create_app() -> FastAPI:
         refs=(meta or {}).get("attachments") or []
         a=next((x for x in refs if x.get("id")==attachment_id),None)
         if not a:return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-        path=Path(str(a.get("path") or "")).resolve();base=(ROOT/"data"/"uploads").resolve()
+        path=Path(str(a.get("preview_path") or a.get("path") or "")).resolve();base=(ROOT/"data"/"uploads").resolve()
         if base not in path.parents or not path.is_file():return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-        return FileResponse(path,media_type=a.get("mime") or "application/octet-stream",filename=a.get("name") or path.name)
+        media_type="image/jpeg" if a.get("preview_path") else (a.get("mime") or "application/octet-stream")
+        return FileResponse(path,media_type=media_type,filename=a.get("name") or path.name)
 
     @app.get("/api/sessions/{session_id}/workspace/download")
     async def download_session_workspace_file(session_id: str, path: str, req: Request):
@@ -1190,10 +1308,19 @@ def create_app() -> FastAPI:
         attach_ids=body.get("attachment_ids") if isinstance(body.get("attachment_ids"),list) else []
         attachments=[a for a in (getattr(sess,"attachments",[]) or []) if a.get("id") in attach_ids]
         attach_blocks=[]; image_paths=[]; vision_label=""
+        if attachments:
+            try:
+                from app.attachments import ensure_attachment_workspace_copy
+                for attachment in attachments:
+                    ensure_attachment_workspace_copy(ROOT, sid, Path(sess.workspace), attachment)
+                sess.save(touch=False)
+            except Exception:
+                pass
         for a in attachments:
+            workspace_rel = a.get("workspace_rel_path") or Path(str(a.get("path") or a.get("name") or "plik")).name
             if a.get("text"):
-                attach_blocks.append(f"\n\n[Załącznik: {a.get('name')} | {a.get('path')} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
-            elif a.get("kind")=="image": attach_blocks.append(f"\n[Obraz: {a.get('name')} | lokalny plik {a.get('path')}]")
+                attach_blocks.append(f"\n\n[Załącznik: {a.get('name')} | plik w workspace: {workspace_rel} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
+            elif a.get("kind")=="image": attach_blocks.append(f"\n[Obraz: {a.get('name')} | plik w workspace: {workspace_rel}]")
         vision_summary=""
         vision_pending=any(a.get("kind")=="image" for a in attachments)
         base_text=text+"".join(attach_blocks)
@@ -1282,9 +1409,9 @@ def create_app() -> FastAPI:
                     if sess.exact_mode and not sess.plan_first and not body.get("skip_exact_plan",False):
                         draft=await sess.propose_plan(text,lambda ev:None,image_paths=image_paths,attachments=attachments)
                         emit(ChatEvent("plan_draft",{"title":draft.get("title"),"steps":draft.get("steps"),"text":"## "+str(draft.get("title") or "Plan")+"\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(draft.get("steps") or []))+"\n\nTryb dokładny: plan wykonuję automatycznie, a na końcu weryfikuję wynik."}))
-                        sess.plan=draft.get("steps") or [];sess._plan_title=draft.get("title") or "Plan";sess.pending_plan=None;sess._plan_execution_instruction="Realizuj plan po kolei; aktualizuj plan_update przed i po każdym kroku. Weryfikuj rezultat końcowy."
+                        sess.plan=draft.get("steps") or [];sess._plan_title=draft.get("title") or "Plan";sess.pending_plan=None;sess._plan_execution_instruction="Realizuj plan po kolei i weryfikuj rezultaty. plan_update stosuj tylko przy istotnej zmianie statusu; łącz batch updates z narzędziami roboczymi i nie wykonuj pustej tury wyłącznie dla checklisty."
                         sess._emit_plan(sess._plan_title,sess.plan)
-                        execute_text="Zrealizuj zadanie użytkownika: "+task_text+"\n\nPlan wykonania:\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(sess.plan))+"\nAktualizuj checklistę plan_update. Wykonaj plan i podaj wynik."
+                        execute_text="Zrealizuj zadanie użytkownika: "+task_text+"\n\nPlan wykonania:\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(sess.plan))+"\nWykonaj plan, sprawdź rezultaty i podaj wynik. plan_update wywołuj tylko dla istotnych zmian statusu; nie rób osobnej tury wyłącznie dla checklisty."
                         await sess.chat(execute_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths)
                     else:
                         await sess.chat(task_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths)
@@ -1326,7 +1453,7 @@ def create_app() -> FastAPI:
         async def gen():
             nonlocal stream_connected
             completed=False
-            yield "data: "+json.dumps({"type":"meta","session_id":sid,"run_id":run_id,"access_mode":getattr(sess,"access_mode","workspace"),"thinking_level":getattr(sess,"thinking_level","off")},ensure_ascii=False)+"\n\n"
+            yield "data: "+json.dumps({"type":"meta","session_id":sid,"run_id":run_id,"access_mode":getattr(sess,"access_mode","workspace"),"thinking_level":getattr(sess,"thinking_level","off"),"workspace_dir_name":getattr(sess,"workspace_dir_name",sid)},ensure_ascii=False)+"\n\n"
             try:
                 while True:
                     item=await queue.get()
@@ -1495,35 +1622,23 @@ def create_app() -> FastAPI:
 
     @app.post("/api/browser/reconnect")
     async def browser_reconnect_endpoint():
-        """Sprawdź CDP 9222; jeśli nie działa — uruchom Chromium z profilem aplikacji
-        (bez --app) i poczekaj na CDP. Bez restartu aplikacji."""
-        from app.tools.browser_cdp import browser_status, ensure_browser_cdp
-        app_port = None
-        try:
-            if RUNTIME_FILE.exists():
-                d = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
-                app_port = int(d.get("port")) if d.get("port") else None
-        except Exception:
-            app_port = None
-        st = await browser_status(app_port=app_port)
+        """Sprawdź CDP 9222; jeśli nie działa — uruchom wybraną przeglądarkę
+        z zapisanym trybem app/tab i profilem aplikacji. Bez restartu serwera."""
+        from app.tools.browser_engine import browser_status_engine, browser_reconnect_engine
+        app_port = _runtime_local_app_port()
+        st = await browser_status_engine(app_port=app_port)
         if st.get("connected"):
             return {"ok": True, "already": True, "status": st}
-        res = await asyncio.to_thread(ensure_browser_cdp, ROOT, 10.0)
-        st2 = await browser_status(app_port=app_port)
+        res = await browser_reconnect_engine(ROOT, app_port=app_port)
+        st2 = await browser_status_engine(app_port=app_port)
         return {"ok": bool(st2.get("connected")), "launched": res, "status": st2}
 
     @app.get("/api/browser/status")
     async def browser_status_endpoint():
         try:
-            from app.tools.browser_cdp import browser_status
-            app_port = None
-            try:
-                if RUNTIME_FILE.exists():
-                    data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
-                    app_port = int(data.get("port")) if data.get("port") else None
-            except Exception:
-                app_port = None
-            return await browser_status(app_port=app_port)
+            from app.tools.browser_engine import browser_status_engine
+            app_port = _runtime_local_app_port()
+            return await browser_status_engine(app_port=app_port)
         except Exception as e:
             return {"connected": False, "tabs": 0, "work_tabs": 0, "error": str(e)}
 
@@ -1535,32 +1650,29 @@ def create_app() -> FastAPI:
             body = {}
         url = str((body or {}).get("url") or "https://www.google.com").strip()
         try:
-            from app.tools.browser_cdp import BrowserOpenTab
-            app_port = None
-            try:
-                if RUNTIME_FILE.exists():
-                    data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
-                    app_port = int(data.get("port")) if data.get("port") else None
-            except Exception:
-                app_port = None
-            tool = BrowserOpenTab(app_port=app_port)
-            result = await tool.execute(url=url)
-            return {"ok": bool(getattr(result, "ok", False)), "output": getattr(result, "output", ""), "error": getattr(result, "error", None)}
+            from app.tools.browser_engine import browser_new_tab_engine
+            app_port = _runtime_local_app_port()
+            return await browser_new_tab_engine(url=url, app_port=app_port)
         except Exception as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+
+    @app.post("/api/browser/focus-active-tab")
+    async def browser_focus_active_tab_endpoint():
+        """Explicit user action: bring the current CDP work tab to the foreground."""
+        try:
+            from app.tools.browser_engine import browser_focus_active_tab_engine
+            app_port = _runtime_local_app_port()
+            result = await browser_focus_active_tab_engine(app_port=app_port)
+            return JSONResponse(result, status_code=200 if result.get("ok") else 409)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
     @app.get("/api/browser/screenshot")
     async def browser_screenshot_endpoint(tab_index: int | None = None, quality: int = 55, full_page: bool = False):
         try:
-            from app.tools.browser_cdp import browser_screenshot
-            app_port = None
-            try:
-                if RUNTIME_FILE.exists():
-                    data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
-                    app_port = int(data.get("port")) if data.get("port") else None
-            except Exception:
-                app_port = None
-            return await browser_screenshot(app_port=app_port, tab_index=tab_index, quality=quality, full_page=full_page)
+            from app.tools.browser_engine import browser_screenshot_engine
+            app_port = _runtime_local_app_port()
+            return await browser_screenshot_engine(app_port=app_port, tab_index=tab_index, quality=quality, full_page=full_page)
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -1958,6 +2070,7 @@ def create_app() -> FastAPI:
                         settings_store.save()
             except Exception:
                 return
-        asyncio.create_task(_refresh())
+        if os.environ.get("NEMO_SKIP_PROVIDER_WARMUP") != "1":
+            asyncio.create_task(_refresh())
 
     return app

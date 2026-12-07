@@ -37,9 +37,10 @@ class AttachmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             buf=io.BytesIO();Image.new('RGB',(2500,1200),(10,20,30)).save(buf,'PNG')
             a=prepare_upload(Path(td),'s','photo.png',buf.getvalue(),'image/png')
-            im=Image.open(a['path']);self.assertLessEqual(max(im.size),1600);self.assertTrue(a['path'].endswith('.jpg'));im.close()
+            original=Image.open(a['path']);self.assertEqual(original.size,(2500,1200));self.assertTrue(a['path'].endswith('.png'));original.close()
+            im=Image.open(a['vision_path']);self.assertLessEqual(max(im.size),1600);self.assertTrue(a['vision_path'].endswith('.jpg'));im.close()
             summary,paths,label=asyncio.run(analyze_images(Path(td),{}, {'model':'primary','provider':'openai'},[a],'describe',mode='direct'))
-            self.assertEqual(paths,[a['path']]);self.assertEqual(label,'primary');self.assertFalse(summary)
+            self.assertEqual(paths,[a['vision_path']]);self.assertEqual(label,'primary');self.assertFalse(summary)
     def test_vision_fallback_second_model(self):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/'test.png';from PIL import Image;Image.new('RGB',(1,1)).save(p)

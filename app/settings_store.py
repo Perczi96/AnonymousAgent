@@ -74,6 +74,7 @@ def clear_provider_stats(root: Path) -> None:
 def default_settings() -> dict[str, Any]:
     return {
         "ui_language": "pl",  # pl | en
+        "ui_window_mode": "app",  # app = dedicated --app window | tab = normal browser tab
         "custom_system_prompt": "",
         "system_prompt_enabled": True,
         "reinject_every": DEFAULT_REINJECT_EVERY,
@@ -111,6 +112,10 @@ def default_settings() -> dict[str, Any]:
             "show_window": False,
             "search_provider": "duckduckgo",
         },
+        "browser_engine": "cdp",
+        "browser_bidi_browser": "firefox",
+        "browser_bidi_port": 9223,
+        "tor_browser_path": "",
         "mcp_servers": [],
         "mcp_mode": "lazy",  # lazy = on-demand, always = full schema injection
         "app_network": {"port": 8765, "lan_enabled": False, "pin_hash": "", "pin_salt": "", "notify_browser": True, "notify_sound": False},
@@ -164,6 +169,9 @@ class AppSettings:
                         if active_id == "pollinations" and profile.get("base_url") == "https://text.pollinations.ai/openai":
                             profile["base_url"] = "https://gen.pollinations.ai/v1"
                         merged["provider_profiles"][active_id] = profile
+                        migration_needed = True
+                    if merged.get("ui_window_mode") not in ("app", "tab"):
+                        merged["ui_window_mode"] = "app"
                         migration_needed = True
                     self.data = merged
                     if migration_needed:

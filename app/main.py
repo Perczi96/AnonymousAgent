@@ -195,6 +195,78 @@ def _find_free_port(host: str = "127.0.0.1", start_port: int | None = None) -> i
             continue
     raise OSError(f"Brak wolnego portu TCP od {start} wzwyż na {host}")
 
+def resolve_ui_window_mode(argv=None, environ=None, settings=None) -> str:
+    """Resolve app/tab mode: CLI > environment > persisted setting > app default."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    environ = os.environ if environ is None else environ
+    settings = settings if isinstance(settings, dict) else {}
+    if "--app-mode" in argv:
+        return "app"
+    if "--tab-mode" in argv:
+        return "tab"
+    for i, arg in enumerate(argv):
+        if arg.startswith("--window-mode="):
+            value = arg.split("=", 1)[1].strip().lower()
+            if value in ("app", "tab"):
+                return value
+        if arg == "--window-mode" and i + 1 < len(argv):
+            value = str(argv[i + 1]).strip().lower()
+            if value in ("app", "tab"):
+                return value
+    env_mode = str(environ.get("NEMO_WINDOW_MODE", "")).strip().lower()
+    if env_mode in ("app", "tab"):
+        return env_mode
+    stored = str(settings.get("ui_window_mode", "app")).strip().lower()
+    return stored if stored in ("app", "tab") else "app"
+
+
+def build_browser_launch_args(browser: str, url: str, user_data_dir: str,
+                              window_mode: str = "app", cdp_port: int = 9222) -> list[str]:
+    """Build portable Chromium-family flags for Linux and Windows."""
+    mode = window_mode if window_mode in ("app", "tab") else "app"
+    args = [
+        browser,
+        f"--remote-debugging-port={int(cdp_port)}",
+        f"--user-data-dir={user_data_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    if mode == "app":
+        app_url = url + ("&" if "?" in url else "?") + "nemo_app=1"
+        args.extend(["--window-size=1280,820", f"--app={app_url}"])
+    else:
+        args.append(url)
+    return args
+
+
+def _configured_window_mode() -> str:
+    try:
+        cfg = json.loads((ROOT / "data" / "app_settings.json").read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+    return resolve_ui_window_mode(settings=cfg)
+
+
+def _cdp_has_window_mode(url: str, window_mode: str) -> bool:
+    """Avoid duplicate Nemo windows across shortcut clicks and exit-code-42 restarts."""
+    try:
+        req = urllib.request.Request("http://127.0.0.1:9222/json/list")
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            targets = json.loads(resp.read().decode("utf-8", errors="replace"))
+        expected = "nemo_app=1" if window_mode == "app" else "nemo_app=1"
+        for target in targets or []:
+            if not isinstance(target, dict) or target.get("type") != "page":
+                continue
+            target_url = str(target.get("url") or "")
+            if window_mode == "app" and expected in target_url:
+                return True
+            if window_mode == "tab" and url.rstrip("/") == target_url.rstrip("/"):
+                return True
+        return False
+    except Exception:
+        return False
+
+
 def _port_available(port: int, host: str) -> bool:
     # Do not set SO_REUSEADDR here: it can make a probe misleading when a
     # previous listener is still bound. This is only a probe, not a reservation.
@@ -1072,16 +1144,43 @@ def _show_message_box_async(title: str, msg: str, icon: int = 0x40, delay: float
 
 
 def _cdp_responds(timeout: float = 1.5) -> bool:
+    """Check the local CDP endpoint; it is plain HTTP on loopback."""
     try:
         req = urllib.request.Request("http://127.0.0.1:9222/json/version")
-        context = None
-        if url.lower().startswith("https://"):
-            import ssl
-            context = ssl._create_unverified_context()
-        with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return 200 <= getattr(resp, "status", 200) < 300
     except Exception:
         return False
+
+
+def _profile_browser_process_running(profile_dir: str | Path | None = None) -> bool:
+    """Avoid launching a second Chromium instance while Nemo's profile is already locked."""
+    profile = str((Path(profile_dir) if profile_dir else ROOT / "data" / "chrome-agent-profile").resolve())
+    try:
+        if IS_WINDOWS:
+            escaped = profile.replace("'", "''")
+            script = ("$p='" + escaped + "'; Get-CimInstance Win32_Process | "
+                      "Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and "
+                      "$_.CommandLine.Contains($p) } | Select-Object -First 1 -ExpandProperty ProcessId")
+            result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                                    capture_output=True, text=True, timeout=2)
+            return bool((result.stdout or "").strip())
+        result = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=2)
+        for line in (result.stdout or "").splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2 or not parts[1]:
+                continue
+            try:
+                if int(parts[0]) == os.getpid():
+                    continue
+            except Exception:
+                continue
+            args = parts[1]
+            if "--user-data-dir" in args and profile in args:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _find_chrome_exe() -> str | None:
@@ -1115,7 +1214,10 @@ def _find_edge_exe_windows() -> str | None:
     return shutil.which("msedge")
 
 
-def _open_chrome_cdp(target_url: str) -> bool:
+def _open_chrome_cdp(target_url: str, window_mode: str = "app") -> bool:
+    if _profile_browser_process_running():
+        log("Browser start skipped: istnieje już proces używający profilu Nemo bez aktywnego CDP; zamknij istniejące okno i uruchom ponownie.")
+        return False
     chrome = _find_browser_executable()
     user_data_dir = str(ROOT / "data" / "chrome-agent-profile")
     try:
@@ -1123,14 +1225,7 @@ def _open_chrome_cdp(target_url: str) -> bool:
     except Exception:
         pass
     if chrome:
-        args = [
-            chrome,
-            "--remote-debugging-port=9222",
-            f"--user-data-dir={user_data_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            target_url,
-        ]
+        args = build_browser_launch_args(chrome, target_url, user_data_dir, window_mode, 9222)
         try:
             cmd = subprocess.list2cmdline(args)
             subprocess.Popen(
@@ -1170,15 +1265,30 @@ def _find_browser_executable() -> str | None:
     except Exception:
         preference="auto"
     if IS_WINDOWS:
-        if preference=="chromium":
+        if preference == "chromium":
             return _find_chromium_exe_windows() or _find_chrome_exe() or _find_edge_exe_windows()
+        if preference in ("brave", "edge", "vivaldi"):
+            bases = [os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"), os.environ.get("LOCALAPPDATA")]
+            rel = {"brave": ("BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+                   "edge": ("Microsoft", "Edge", "Application", "msedge.exe"),
+                   "vivaldi": ("Vivaldi", "Application", "vivaldi.exe")}[preference]
+            for base in bases:
+                if base:
+                    candidate = os.path.join(base, *rel)
+                    if os.path.isfile(candidate): return candidate
         return _find_chrome_exe() or _find_chromium_exe_windows() or _find_edge_exe_windows()
     if preference=="chrome":
         candidates=["google-chrome-stable","google-chrome","chromium","chromium-browser"]
     elif preference=="chromium":
         candidates=["chromium","chromium-browser","google-chrome-stable","google-chrome"]
+    elif preference=="brave":
+        candidates=["brave-browser","brave"]
+    elif preference=="edge":
+        candidates=["microsoft-edge-stable","microsoft-edge"]
+    elif preference=="vivaldi":
+        candidates=["vivaldi-stable","vivaldi"]
     else:
-        candidates=["chromium","chromium-browser","google-chrome-stable","google-chrome","brave-browser","microsoft-edge-stable"]
+        candidates=["chromium","chromium-browser","google-chrome-stable","google-chrome","brave-browser","microsoft-edge-stable","vivaldi-stable"]
     for name in candidates:
         found=shutil.which(name)
         if found:return found
@@ -1187,8 +1297,11 @@ def _find_browser_executable() -> str | None:
     return None
 
 
-def _open_browser_cdp_linux(url: str) -> bool:
-    """Open Chrome/Chromium on Linux with CDP enabled on port 9222."""
+def _open_browser_cdp_linux(url: str, window_mode: str = "app") -> bool:
+    """Open the selected browser with CDP, unless the Nemo profile is already in use."""
+    if _profile_browser_process_running():
+        log("Linux browser start skipped: istnieje już proces używający profilu Nemo bez aktywnego CDP; zamknij istniejące okno i uruchom ponownie.")
+        return False
     browser = _find_browser_executable()
     if not browser:
         log("Linux browser open: no chromium/chrome found")
@@ -1200,14 +1313,7 @@ def _open_browser_cdp_linux(url: str) -> bool:
     except Exception:
         pass
 
-    args = [
-        browser,
-        "--remote-debugging-port=9222",
-        f"--user-data-dir={user_data_dir}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        url,
-    ]
+    args = build_browser_launch_args(browser, url, user_data_dir, window_mode, 9222)
     try:
         subprocess.Popen(
             args,
@@ -1244,12 +1350,25 @@ def _open_url_linux_fallback(url: str) -> bool:
 
 def main() -> None:
     os.chdir(ROOT)
+    # Read only the non-secret UI/browser preferences needed for startup.
+    try:
+        cfg = json.loads((ROOT / "data" / "app_settings.json").read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+    window_mode = resolve_ui_window_mode(settings=cfg)
+    # The selected Chromium-family browser is only Nemo's lightweight --app UI.
+    # The optional Tor/Firefox agent worker is started separately by /api/browser/reconnect.
+    # The launcher picker intentionally never offers Tor Browser as the UI host.
     # The launcher's process environment survives exit-code-42 restarts, so the
     # selection is reused and the chooser never appears twice in that session.
     if not os.environ.get("NEMO_BROWSER_PATH") and not os.environ.get("NEMO_BROWSER_PICKER_DONE"):
         try:
-            from app.browser_picker import choose_browser
-            selected=choose_browser()
+            preferred = str(((cfg.get("browser") or {}).get("preferred_browser") or "auto")).lower()
+            if preferred != "auto":
+                selected = _find_browser_executable()
+            else:
+                from app.browser_picker import choose_browser
+                selected=choose_browser()
             if selected is None:
                 log("Browser selection cancelled; startup aborted without launching background processes.")
                 return
@@ -1287,8 +1406,12 @@ def main() -> None:
                             time.sleep(1)
                     if not _cdp_responds(timeout=1.0):
                         log("CDP nie odpowiada - uruchamiam wybrana przegladarke z izolowanym profilem.")
-                        _open_chrome_cdp(healthy)
-                    else:log("Wybrana przegladarka CDP juz dziala; nie otwieram drugiej.")
+                        _open_chrome_cdp(healthy, window_mode)
+                    elif not _cdp_has_window_mode(healthy, window_mode):
+                        log(f"CDP działa, ale brak okna Nemo w trybie {window_mode}; otwieram brakujące okno.")
+                        _open_chrome_cdp(healthy, window_mode)
+                    else:
+                        log(f"Okno Nemo w trybie {window_mode} już działa; nie otwieram duplikatu.")
                     try:
                         msg = (
                             "Anonymous Agent (Nemo) już działa.\n\n"
@@ -1302,9 +1425,12 @@ def main() -> None:
                     # Linux: ensure browser with CDP is open, otherwise open it
                     if not _cdp_responds(timeout=1.0):
                         log("CDP nie odpowiada - otwieram Chromium/Chrome z CDP.")
-                        _open_browser_cdp_linux(healthy)
+                        _open_browser_cdp_linux(healthy, window_mode)
+                    elif not _cdp_has_window_mode(healthy, window_mode):
+                        log(f"CDP działa, ale brak okna Nemo w trybie {window_mode}; otwieram brakujące okno.")
+                        _open_browser_cdp_linux(healthy, window_mode)
                     else:
-                        log("CDP odpowiada - przeglądarka już działa.")
+                        log(f"Okno Nemo w trybie {window_mode} już działa; nie otwieram duplikatu.")
                     print(f"Anonymous Agent (Nemo) już działa: {healthy}")
                 return
 
@@ -1368,7 +1494,7 @@ def main() -> None:
                     log("NEMO_SKIP_BROWSER=1 — pomijam automatyczne otwieranie Chromium (serwer i LAN pozostają aktywne).")
                 else:
                     if not _cdp_responds(timeout=1.0):
-                        opened = _open_browser_cdp_linux(url)
+                        opened = _open_browser_cdp_linux(url, window_mode)
                         log(f"Linux: otwieram przeglądarkę z CDP: {opened}")
                         for _ in range(12):
                             if _cdp_responds(timeout=1.0):
@@ -1411,7 +1537,7 @@ def main() -> None:
                         time.sleep(1)
                     if not _cdp_responds(timeout=1.0):
                         log("CDP nie odpowiada - probuje awaryjnie otworzyc Chrome z CDP.")
-                        _open_chrome_cdp(url)
+                        _open_chrome_cdp(url, window_mode)
                         for _ in range(10):
                             if _cdp_responds(timeout=1.0):
                                 log("CDP odpowiada po awaryjnym otwarciu.")

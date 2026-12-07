@@ -47,6 +47,81 @@ from app.verification import (
 )
 
 
+MINIMAL_AGENT_SYSTEM_PROMPT = (
+    "You are Nemo, a local autonomous tool-using agent. Complete requested actions, not merely describe them. "
+    "When the user asks for files or an artifact, create real workspace files with the files tool using action=write, "
+    "workspace-relative paths, and content; use python_execute or shell for binary file copies. "
+    "For workspace file listing, reading, writing, or verification, use the files tool only; do not use shell for file I/O or repeat a files listing with shell. "
+    "Use shell only for running system commands, diagnostics, or tests when those are actually needed. "
+    "For web research, use a small number of targeted web_search queries, do not repeat equivalent searches, "
+    "and move on to the requested deliverable once enough evidence is available. "
+    "Verify created files with files read/list before claiming success. Keep all file access inside the current session workspace. "
+    "Never mark a plan step done until its deliverable exists and has been verified by reading it or checking the actual action result; otherwise leave it in_progress/retry/failed. "
+    "Never end with a promise of the next step: if a tool is needed to complete the task, call it in the same turn; give a final answer only after doing the work or when user input is genuinely required. "
+    "For every file or script over ~120–150 lines or 4–5 KB (Python, JS, HTML, CSS, Bash, documents), never send the whole body in one files write: write the first logical chunk, then append ~100–150-line chunks (or split into modules); verify the finished file. Treat existing uploads as source assets: use their exact paths and never recreate or overwrite an uploaded logo/image. "
+    "If a tool fails, change approach instead of repeating the same failed call."
+)
+
+
+_AUTO_CONTINUE_PROMISE_PATTERNS = (
+    r"\bteraz\s+(?:stworzę|utworzę|zapiszę|wygeneruję|przygotuję|zbuduję|napiszę)\b",
+    r"\b(?:przechodzę|przystępuję)\s+do\s+(?:tworzenia|utworzenia|zapisania|generowania|budowania)\b",
+    r"\bw\s+kolejnym\s+kroku\s+(?:stworzę|utworzę|zapiszę|wygeneruję|przygotuję|zbuduję|napiszę)\b",
+    r"\bzaraz\s+(?:stworzę|utworzę|zapiszę|wygeneruję|przygotuję|zbuduję|napiszę)\b",
+    r"\bnow\s+(?:i\s+will|i'll)\s+(?:create|write|save|generate|build|make)\b",
+    r"\bnext\s+(?:i\s+will|i'll)\s+(?:create|write|save|generate|build|make)\b",
+    r"\bi\s+will\s+now\s+(?:create|write|save|generate|build|make)\b",
+    r"\bi'm\s+going\s+to\s+(?:create|write|save|generate|build|make)\b",
+)
+_AUTO_CONTINUE_USER_INPUT_PATTERNS = (
+    r"\b(?:czy\s+chcesz|czy\s+mam|potwierdź|potwierdz|daj\s+znać|podaj|wybierz|wskaż|zdecyduj|prześlij|załącz)\b",
+    r"\b(?:would\s+you\s+like|do\s+you\s+want|please\s+confirm|please\s+provide|which\s+(?:option|version)|i\s+need\s+your\s+(?:approval|input|choice)|send\s+me|upload)\b",
+)
+
+
+def should_auto_continue_after_tool_work(text: str, tools_used: bool, push_count: int, budget_remaining: bool = True) -> bool:
+    """Detect only explicit next-action promises during an already active tool task."""
+    if not tools_used or push_count >= 2 or not budget_remaining:
+        return False
+    value = str(text or "").strip()
+    if not value or "?" in value:
+        return False
+    normalized = value.casefold()
+    if any(re.search(pattern, normalized, re.IGNORECASE) for pattern in _AUTO_CONTINUE_USER_INPUT_PATTERNS):
+        return False
+    if re.search(r"\b(?:nie|nigdy|not|never)\s+(?:teraz\s+)?(?:stworzę|utworzę|zapiszę|wygeneruję|przygotuję|zbuduję|napiszę|create|write|save|generate|build)\b", normalized):
+        return False
+    return any(re.search(pattern, normalized, re.IGNORECASE) for pattern in _AUTO_CONTINUE_PROMISE_PATTERNS)
+
+
+def auto_continue_instruction(lang: str = "pl") -> str:
+    if lang == "pl":
+        return ("[NEMO INTERNAL AUTO-CONTINUE] Poprzednia odpowiedź zapowiadała natychmiastowy krok, ale nie wykonała go. "
+                "Nie powtarzaj zapowiedzi ani nie kończ teraz odpowiedzi. Wykonaj zapowiedziane działanie od razu dostępnymi narzędziami (w tym files z action=write), "
+                "zapisz wymagane pliki w bieżącym workspace i zweryfikuj je odczytem. Jeśli naprawdę brakuje decyzji lub danych użytkownika, "
+                "zadaj jedno konkretne pytanie zamiast udawać zakończenie.")
+    return ("[NEMO INTERNAL AUTO-CONTINUE] Your previous response promised an immediate next action but did not perform it. "
+            "Do not repeat the promise or end the task now. Execute the promised action immediately with available tools (including files action=write), "
+            "save required files in the current workspace, and verify them by reading them back. Ask one specific question only if user input is genuinely required.")
+
+
+def response_usage_counts(response: Any) -> dict[str, int]:
+    """Normalize nanoMuse's dict-shaped usage and SDK object-shaped usage safely."""
+    usage = getattr(response, "usage", None)
+    if not usage:
+        return {}
+    def value(key: str) -> int:
+        raw = usage.get(key, 0) if isinstance(usage, dict) else getattr(usage, key, 0)
+        try:
+            return max(0, int(raw or 0))
+        except (TypeError, ValueError):
+            return 0
+    counts = {key: value(key) for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
+    if not counts["total_tokens"]:
+        counts["total_tokens"] = counts["prompt_tokens"] + counts["completion_tokens"]
+    return counts
+
+
 def should_emit_terminate_summary(assistant_text: str, terminate_text: str) -> bool:
     """Only show terminate output when this turn has no user-facing assistant text."""
     return bool((terminate_text or "").strip()) and not bool((assistant_text or "").strip())
@@ -57,14 +132,24 @@ def should_suppress_legacy_terminate_summary(previous_assistant_text: str, termi
     return bool((previous_assistant_text or "").strip()) and bool(terminate_called) and bool((candidate_summary or "").strip())
 
 
-def auto_complete_plan_on_clean_final(plan: list[dict[str, Any]], final_text: str, interrupted: bool = False, stopped: bool = False) -> bool:
-    """Mark remaining ordinary steps done only after a clean, non-empty final answer."""
-    if not plan or not (final_text or "").strip() or interrupted or stopped:
+def auto_complete_plan_on_clean_final(
+    plan: list[dict[str, Any]],
+    final_text: str,
+    interrupted: bool = False,
+    stopped: bool = False,
+    error: bool = False,
+) -> bool:
+    """Close unfinished checklist steps only on a clean, non-stopped task completion."""
+    if interrupted or stopped or error or not str(final_text or "").strip() or not isinstance(plan, list):
         return False
-    changed=False
+    changed = False
     for step in plan:
-        if step.get("status") in ("pending", "in_progress", "retry"):
-            step["status"]="done"; changed=True
+        if not isinstance(step, dict):
+            continue
+        status = str(step.get("status") or "pending").strip().lower()
+        if status in {"pending", "in_progress", "retry"}:
+            step["status"] = "done"
+            changed = True
     return changed
 
 
@@ -74,6 +159,13 @@ def _read_runtime_app_port(root: Path) -> int | None:
         p = root / "data" / "runtime.json"
         if p.exists():
             data = _json.loads(p.read_text(encoding="utf-8"))
+            from urllib.parse import urlsplit
+            local_url = str(data.get("url") or "")
+            parsed = urlsplit(local_url)
+            if parsed.hostname in ("127.0.0.1", "localhost", "::1") and parsed.port:
+                return int(parsed.port)
+            if data.get("local_port"):
+                return int(data["local_port"])
             port = data.get("port")
             if port:
                 return int(port)
@@ -103,6 +195,72 @@ def consume_task_tool_budget(budget: dict[str, Any]) -> bool:
         return False
     budget["tool_calls"] = used + 1
     return True
+
+
+def clipboard_backend_available(which=None) -> bool:
+    """Expose clipboard only when at least one complete Linux backend is installed."""
+    if which is None:
+        import shutil
+        which = shutil.which
+    return bool((which("wl-copy") and which("wl-paste")) or which("xclip") or which("xsel"))
+
+
+def _unwrap_llm_transport(llm_obj: Any) -> Any:
+    """Reach the concrete provider client through transparent LLM adapters."""
+    current = llm_obj
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        inner = getattr(current, "inner", None)
+        if inner is None or inner is current:
+            break
+        current = inner
+    return current
+
+
+def _enable_parallel_tool_calls(llm_obj: Any) -> None:
+    """Ask OpenAI-compatible endpoints to return independent tool calls together."""
+    try:
+        transport_llm = _unwrap_llm_transport(llm_obj)
+        completions = transport_llm.client.chat.completions
+        original = completions.create
+        if getattr(original, "_nemo_parallel_tool_calls", False):
+            return
+        async def create_with_parallel(*args, **kwargs):
+            if kwargs.get("tools"):
+                kwargs.setdefault("parallel_tool_calls", True)
+            return await original(*args, **kwargs)
+        create_with_parallel._nemo_parallel_tool_calls = True
+        create_with_parallel._nemo_original_create = original
+        completions.create = create_with_parallel
+    except Exception:
+        pass
+
+
+async def execute_parallel_web_searches(tool_calls: list[Any], tools: Any, sentinel: Any) -> dict[int, Any]:
+    """Run independent, read-only web_search/web_fetch calls concurrently."""
+    selected = []
+    for call in tool_calls or []:
+        name = getattr(call, "name", "") or getattr(getattr(call, "function", None), "name", "")
+        if name in {"web_search", "web_fetch"}:
+            tool = tools.get(name) if tools is not None else None
+            if tool is not None:
+                selected.append((call, name, tool))
+    if len(selected) < 2 or sentinel is None:
+        return {}
+
+    async def run_one(call, tool):
+        return await sentinel.guard(call, tool)
+
+    results = await asyncio.gather(*(run_one(call, tool) for call, _name, tool in selected), return_exceptions=True)
+    out = {}
+    for (call, name, _tool), result in zip(selected, results):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, BaseException):
+            result = ToolResult.fail(f"{name} parallel execution: {type(result).__name__}")
+        out[id(call)] = result
+    return out
 
 
 def record_task_tool_result(budget: dict[str, Any], name: str, ok: bool) -> None:
@@ -355,6 +513,7 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
             "Rozmawiaj po polsku (chyba że użytkownik poprosi inaczej), jasno i konkretnie. "
             "Gdy zadanie tego wymaga, korzystaj z dostępnych narzędzi zamiast tylko opisywać co byś zrobił. Jeśli dotyczy usługi obsługiwanej przez podpięty MCP, zawsze najpierw użyj mcp_list_tools → mcp_call, a nie web_search/web_fetch. "
             "Gdy użytkownik prosi o utworzenie pliku, skryptu, dokumentu lub kodu do zapisania — ZAWSZE najpierw utwórz/zmodyfikuj plik narzędziem (files/shell/python_execute), a dopiero potem krótko potwierdź w wiadomości ścieżkę i co zrobiłeś. NIE wklejaj całego skryptu/kodu do wiadomości, jeśli celem jest plik. To jest obowiązkowe. "
+            "Nigdy nie kończ odpowiedzi samą zapowiedzią kolejnego kroku: jeśli do ukończenia zadania potrzebne jest narzędzie, wywołaj je od razu w tej samej turze; odpowiedź końcową zwracaj dopiero po wykonaniu zadania albo gdy naprawdę potrzebujesz decyzji/danych użytkownika. "
             "Bądź uczciwy: mów, co udało się zrobić, a czego nie."
         )
         env = (
@@ -380,9 +539,9 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
         )
         custom_label = "STAŁA INSTRUKCJA UŻYTKOWNIKA (bardzo ważna, trzymaj się jej w tej sesji):"
         plan_rule = (
-            "Plan zadań: checklistę aktualizuj narzędziem plan_update. Minimalny poprawny przykład: plan_update(step_id=\"1\", status=\"in_progress\"). "
-            "Identyfikator może być step_id/id/step/index/step_index; statusy pending, in_progress, done, retry, failed, skipped. "
-            "Możesz podać updates=[{step_id:1,status:done}, ...] albo done_steps=[1,2]. Plan widoczny jest jako checklista."
+            "Plan: plan_update służy do istotnych zmian statusu; obsługuje aliasy step_id/id/step/index/step_index i batch updates/done_steps. "
+            "Nie wykonuj osobnej, pustej tury tylko po to, by zmienić checklistę; łącz aktualizacje z narzędziami roboczymi. "
+            "Nie oznaczaj kroku jako done, dopóki wynik nie istnieje i nie został zweryfikowany odczytem pliku lub wynikiem rzeczywistej akcji; w przeciwnym razie pozostaw in_progress/retry/failed."
         )
     else:
         if is_win:
@@ -406,6 +565,8 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
             "Communicate clearly and concretely. "
             "When needed, use available tools instead of only describing what you would do. If a task concerns a service supported by a connected MCP server, always use mcp_list_tools → mcp_call first, not web_search/web_fetch. "
             "When the user asks you to create a file, script, document, or code to save — ALWAYS create/modify the file using tools (files/shell/python_execute), do not just paste the full content in chat. In chat, briefly say what you did and the file path. "
+            "Never end with a promise of the next step: if a tool is needed to complete the task, call it in the same turn; give a final answer only after doing the work or when user input is genuinely required. "
+            "For every file or script over ~120–150 lines or 4–5 KB (Python, JS, HTML, CSS, Bash, documents), never send the whole body in one files write: write the first logical chunk, then append ~100–150-line chunks (or split into modules); verify the finished file. Treat existing uploads as source assets: use their exact paths and never recreate or overwrite an uploaded logo/image. "
             "Be honest about what you did and what you could not do."
         )
         env = (
@@ -432,7 +593,8 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
         plan_rule = (
             "Task plan: update the checklist using plan_update. Minimal valid example: plan_update(step_id=\"1\", status=\"in_progress\"). "
             "Step identifier may be step_id/id/step/index/step_index; statuses pending, in_progress, done, retry, failed, skipped. "
-            "Batch updates=[{step_id:1,status:done}, ...] or done_steps=[1,2] are supported. The plan is shown as a checklist."
+            "Batch updates=[{step_id:1,status:done}, ...] or done_steps=[1,2] are supported. The plan is shown as a checklist. "
+            "Never mark a step done until its deliverable exists and has been verified by reading the file or checking the actual action result; otherwise keep it in_progress/retry/failed."
         )
     parts = [base, env, access, browser, plan_rule, (f"Dzisiejsza data: {time.strftime('%Y-%m-%d')}.") , "Pliki zapisane w workspace tej sesji dostają automatycznie przycisk pobierania w czacie; nie proś o użycie cat."]
     custom = (custom or "").strip()
@@ -455,68 +617,317 @@ class TotalLLMTimeout(asyncio.TimeoutError):
         super().__init__(f"total LLM timeout after {int(total_seconds)} s; elapsed {int(elapsed_seconds)} s")
 
 
+def _stream_payload_has_activity(value: Any, depth: int = 0) -> bool:
+    """Return true only for meaningful generated content, reasoning or tool-call deltas.
+
+    HTTP keep-alive comments, SSE pings, role-only chunks and finish/usage metadata
+    must not keep an otherwise silent generation alive indefinitely.
+    """
+    if depth > 12 or value is None:
+        return False
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", "ignore")
+    if isinstance(value, str):
+        text = value.strip()
+        return bool(text) and text.lower() not in {"[done]", "ping", "keep-alive", "keepalive"}
+    if isinstance(value, (list, tuple)):
+        return any(_stream_payload_has_activity(item, depth + 1) for item in value)
+    if isinstance(value, dict):
+        calls = value.get("tool_calls")
+        if isinstance(calls, (list, tuple)):
+            for call in calls:
+                if isinstance(call, dict) and (call.get("index") is not None or call.get("id") or call.get("name")):
+                    return True
+                if getattr(call, "index", None) is not None or getattr(call, "id", None) or getattr(call, "name", None):
+                    return True
+        for key in ("choices", "content", "reasoning", "reasoning_content", "analysis", "text", "output_text", "delta", "arguments", "tool_calls", "function_call", "function", "name", "refusal", "transcript"):
+            if key in value and _stream_payload_has_activity(value.get(key), depth + 1):
+                return True
+        # A streamed tool-call name/id is meaningful even before its arguments arrive.
+        if any(str(value.get(k) or "").strip() for k in ("name", "id")) and any(k in value for k in ("function", "type", "index")):
+            return True
+        return False
+    # OpenAI SDK chunks are typed objects; inspect only known payload-bearing fields.
+    for key in ("choices", "delta", "content", "reasoning", "reasoning_content", "analysis", "text", "output_text", "tool_calls", "function_call", "function", "arguments", "name", "refusal", "transcript"):
+        try:
+            child = getattr(value, key, None)
+        except Exception:
+            child = None
+        if child is not None:
+            if key == "tool_calls" and isinstance(child, (list, tuple)):
+                if any(getattr(call, "index", None) is not None or getattr(call, "id", None) or getattr(call, "name", None) for call in child):
+                    return True
+            if _stream_payload_has_activity(child, depth + 1):
+                return True
+    return False
+
+
+def _sse_frame_has_activity(frame: bytes) -> bool:
+    data_lines = []
+    for raw_line in frame.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(b":"):
+            continue
+        if line.startswith(b"data:"):
+            data_lines.append(line[5:].lstrip())
+    if not data_lines:
+        return False
+    payload = b"\n".join(data_lines).decode("utf-8", "ignore").strip()
+    if not payload or payload == "[DONE]" or payload.lower() in {"ping", "keep-alive", "keepalive"}:
+        return False
+    try:
+        parsed = json.loads(payload)
+    except Exception:
+        # Unknown non-empty data frames are activity; SSE comments are not.
+        return True
+    return _stream_payload_has_activity(parsed)
+
+
+try:
+    # NanoMuse's OpenAI transport uses httpx2; the wrapper must inherit from the
+    # exact AsyncByteStream class expected by that Response.aclose() implementation.
+    from httpx2 import AsyncByteStream as _AsyncByteStreamBase
+except Exception:  # pragma: no cover - compatibility with standard OpenAI/httpx clients
+    try:
+        from httpx import AsyncByteStream as _AsyncByteStreamBase
+    except Exception:
+        _AsyncByteStreamBase = object
+
+
+def _sse_partial_payload_has_activity(buffer: bytes) -> bool:
+    """Recognize meaningful partial SSE data, not role/usage-only metadata frames."""
+    for raw_line in buffer.splitlines() or [buffer]:
+        line = raw_line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].lstrip()
+        if not payload or payload in (b"[DONE]", b"ping", b"keep-alive", b"keepalive"):
+            continue
+        lowered = payload.lower()
+        if b'"tool_calls"' in lowered or b'"function_call"' in lowered:
+            return True
+        if b'"reasoning_content"' in lowered and b'"reasoning_content":null' not in lowered:
+            return True
+        if b'"content"' in lowered and b'"content":null' not in lowered and b'"content":""' not in lowered:
+            return True
+        try:
+            if _stream_payload_has_activity(json.loads(payload)):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+class _ActivityByteStream(_AsyncByteStreamBase):
+    """Transparent SSE observer; forwards every transport chunk immediately."""
+    def __init__(self, stream, activity, last_activity, loop, on_tool_activity=None):
+        self._stream = stream
+        self._activity = activity
+        self._last_activity = last_activity
+        self._loop = loop
+        self._buffer = bytearray()
+        self._on_tool_activity = on_tool_activity
+
+    def _mark_activity(self):
+        self._last_activity[0] = time.monotonic()
+        self._loop.call_soon_threadsafe(self._activity.set)
+
+    async def __aiter__(self):
+        async for chunk in self._stream:
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8", "ignore")
+            self._buffer.extend(chunk or b"")
+            # SSE frames are delimited by a blank line. Parse complete frames first,
+            # then inspect only the unfinished tail so role/usage-only frames do not
+            # refresh the idle clock while fragmented content/tool arguments do.
+            while True:
+                match = re.search(rb"\r?\n\r?\n", self._buffer)
+                if match is None:
+                    break
+                frame = bytes(self._buffer[:match.start()])
+                del self._buffer[:match.end()]
+                if _sse_frame_has_activity(frame):
+                    self._mark_activity()
+                    if self._on_tool_activity and (b'"tool_calls"' in frame or b'"function_call"' in frame):
+                        try:
+                            self._on_tool_activity()
+                        except Exception:
+                            pass
+            # A provider may split one large tool_call JSON event over many network
+            # reads; count each meaningful unfinished fragment before SDK parsing.
+            buffered = bytes(self._buffer)
+            if _sse_partial_payload_has_activity(buffered):
+                self._mark_activity()
+                if self._on_tool_activity and (b'"tool_calls"' in buffered or b'"function_call"' in buffered):
+                    try:
+                        self._on_tool_activity()
+                    except Exception:
+                        pass
+            # Bound malformed/incomplete provider frames without discarding normal tool-call deltas.
+            if len(self._buffer) > 2_000_000:
+                self._buffer = self._buffer[-262144:]
+            yield chunk
+
+    async def aclose(self):
+        close = getattr(self._stream, "aclose", None)
+        if close:
+            await close()
+
+
+def _stream_payload_has_tool_call_delta(value: Any, depth: int = 0) -> bool:
+    if depth > 12 or value is None:
+        return False
+    if isinstance(value, dict):
+        calls = value.get("tool_calls")
+        if isinstance(calls, (list, tuple)):
+            for call in calls:
+                if isinstance(call, dict):
+                    fn = call.get("function") or {}
+                    if call.get("index") is not None or call.get("id") or call.get("name") or (isinstance(fn, dict) and (fn.get("name") or fn.get("arguments"))):
+                        return True
+        return any(_stream_payload_has_tool_call_delta(value.get(k), depth + 1) for k in ("choices", "delta", "tool_calls", "function", "arguments"))
+    if isinstance(value, (list, tuple)):
+        return any(_stream_payload_has_tool_call_delta(item, depth + 1) for item in value)
+    calls = getattr(value, "tool_calls", None)
+    if calls is not None:
+        for call in calls:
+            fn = getattr(call, "function", None)
+            if getattr(call, "index", None) is not None or getattr(call, "id", None) or getattr(call, "name", None) or getattr(fn, "name", None) or getattr(fn, "arguments", None):
+                return True
+    for key in ("choices", "delta", "function", "arguments"):
+        try:
+            child = getattr(value, key, None)
+        except Exception:
+            child = None
+        if child is not None and _stream_payload_has_tool_call_delta(child, depth + 1):
+            return True
+    return False
+
+
 class _ActivityStream:
-    """Proxy raw SDK chunks so reasoning/tool-call-only chunks reset the idle clock too."""
-    def __init__(self, stream, activity, last_activity, loop):
+    """Proxy SDK chunks; tool-call deltas refresh the idle clock and UI progress."""
+    def __init__(self, stream, activity, last_activity, loop, on_tool_activity=None):
         self._iterator = stream.__aiter__()
         self._activity = activity
         self._last_activity = last_activity
         self._loop = loop
+        self._on_tool_activity = on_tool_activity
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
         chunk = await self._iterator.__anext__()
-        self._last_activity[0] = time.monotonic()
-        self._loop.call_soon_threadsafe(self._activity.set)
+        if _stream_payload_has_activity(chunk):
+            self._last_activity[0] = time.monotonic()
+            self._loop.call_soon_threadsafe(self._activity.set)
+        if self._on_tool_activity and _stream_payload_has_tool_call_delta(chunk):
+            try:
+                self._on_tool_activity()
+            except Exception:
+                pass
         return chunk
 
 
-def _instrument_raw_stream(llm_obj, activity, last_activity, loop):
-    """Temporarily wrap OpenAI-compatible SDK stream iterator; restore after each request."""
+def _instrument_raw_stream(llm_obj, activity, last_activity, loop, on_tool_activity=None, on_raw_tool_activity=None):
+    """Wrap parsed SDK stream chunks through transparent adapters.
+
+    Do not replace httpx.Response.stream: httpx owns that AsyncByteStream and some
+    supported clients expose a different concrete stream type. Parsed SDK chunks
+    already preserve content, reasoning and tool-call deltas, which are the meaningful
+    activity signals the idle watchdog needs.
+    """
+    completions = original_create = instrumented_http = original_send = None
     try:
-        completions = llm_obj.client.chat.completions
-        original = completions.create
+        transport_llm = _unwrap_llm_transport(llm_obj)
+        completions = transport_llm.client.chat.completions
+        original_create = completions.create
         async def create_with_activity(*args, **kwargs):
-            stream = await original(*args, **kwargs)
+            stream = await original_create(*args, **kwargs)
             if kwargs.get("stream") or (args and isinstance(args[0], dict) and args[0].get("stream")):
-                return _ActivityStream(stream, activity, last_activity, loop)
+                return _ActivityStream(stream, activity, last_activity, loop, on_tool_activity=on_tool_activity)
             return stream
         completions.create = create_with_activity
-        return completions, original
+        http_client = getattr(transport_llm.client, "_client", None)
+        if http_client is not None and callable(getattr(http_client, "send", None)):
+            original_send = http_client.send
+            async def send_with_activity(request, *args, **kwargs):
+                response = await original_send(request, *args, **kwargs)
+                content_type = str(getattr(response, "headers", {}).get("content-type", "")).lower()
+                if "text/event-stream" in content_type and not getattr(response, "is_stream_consumed", False):
+                    response.stream = _ActivityByteStream(response.stream, activity, last_activity, loop, on_tool_activity=on_raw_tool_activity)
+                return response
+            http_client.send = send_with_activity
+            instrumented_http = http_client
     except Exception:
-        return None, None
+        if completions is not None and original_create is not None:
+            try: completions.create = original_create
+            except Exception: pass
+        if instrumented_http is not None and original_send is not None:
+            try: instrumented_http.send = original_send
+            except Exception: pass
+        completions = original_create = instrumented_http = original_send = None
+    return completions, original_create, instrumented_http, original_send
 
 
-async def await_stream_with_timeouts(task: "asyncio.Task[Any]", activity: "asyncio.Event", last_activity: list[float], total_timeout: float, idle_timeout: float = 60.0, started: float | None = None):
-    """Enforce total task deadline and 60 s without ANY raw stream chunk."""
+async def await_stream_with_timeouts(task: "asyncio.Task[Any]", activity: "asyncio.Event", last_activity: list[float], total_timeout: float, idle_timeout: float = 120.0, started: float | None = None, first_chunk_timeout: float | None = None, on_wait: Callable[[float], None] | None = None, progress_interval: float = 5.0):
+    """Enforce total deadline, first-chunk grace and a bounded idle window for buffered tool-call streams."""
     started = time.monotonic() if started is None else started
     deadline = started + max(0.1, float(total_timeout))
+
+    async def stop_task():
+        if not task.done():
+            task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1.0)
+        except Exception:
+            pass
+
     while not task.done():
         activity.clear()
         now = time.monotonic()
-        idle_left = idle_timeout - (now - last_activity[0])
+        has_meaningful_activity = last_activity[0] > started
+        active_idle_limit = idle_timeout if has_meaningful_activity or first_chunk_timeout is None else first_chunk_timeout
+        idle_left = active_idle_limit - (now - last_activity[0])
         total_left = deadline - now
         if total_left <= 0:
-            task.cancel()
+            await stop_task()
             raise TotalLLMTimeout(total_timeout, time.monotonic() - started)
         if idle_left <= 0:
-            task.cancel()
-            raise IdleStreamTimeout(idle_timeout, time.monotonic() - started)
+            await stop_task()
+            raise IdleStreamTimeout(active_idle_limit, time.monotonic() - started)
+        # Wait for BOTH a new stream event and task completion. Waiting only on
+        # activity loses the wake-up when the first/final event arrives just before
+        # activity.clear(); the task can then finish while this coroutine sleeps for
+        # the full 120 s idle window (the observed ~120.048 s false latency).
+        activity_waiter = asyncio.create_task(activity.wait())
         try:
-            await asyncio.wait_for(activity.wait(), timeout=min(idle_left, total_left))
-        except asyncio.TimeoutError:
-            if task.done():
-                break
-            now = time.monotonic()
-            elapsed = now - started
-            if now >= deadline:
-                task.cancel()
-                raise TotalLLMTimeout(total_timeout, elapsed)
-            if now - last_activity[0] >= idle_timeout:
-                task.cancel()
-                raise IdleStreamTimeout(idle_timeout, elapsed)
+            done, _pending = await asyncio.wait(
+                {task, activity_waiter},
+                timeout=min(idle_left, total_left, max(0.1, float(progress_interval)) if on_wait else idle_left),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            if not activity_waiter.done():
+                activity_waiter.cancel()
+                await asyncio.gather(activity_waiter, return_exceptions=True)
+        if task.done():
+            break
+        if activity_waiter in done or activity.is_set():
+            continue
+        now = time.monotonic()
+        elapsed = now - started
+        if now >= deadline:
+            await stop_task()
+            raise TotalLLMTimeout(total_timeout, elapsed)
+        if now - last_activity[0] >= active_idle_limit:
+            await stop_task()
+            raise IdleStreamTimeout(active_idle_limit, elapsed)
+        if on_wait:
+            try:
+                on_wait(elapsed)
+            except Exception:
+                pass
     return await task
 
 
@@ -539,10 +950,9 @@ class NemoSession:
         self.updated_at = self.created_at
         self.title = "Nowa sesja" if self.lang == "pl" else "New session"
         self.data_dir = root / "data"
-        # Isolate files produced by each conversation/session.
-        safe_session_id = "".join(c for c in str(session_id) if c.isalnum() or c in ("-", "_")) or "session"
-        self.workspace = root / "workspace" / "sessions" / safe_session_id
-        self.workspace.mkdir(parents=True, exist_ok=True)
+        # Workspace path is resolved after session metadata is loaded (legacy sessions retain <session_id>/).
+        self.workspace: Path
+        self.workspace_dir_name: str
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.app_port = _read_runtime_app_port(root)
         self.llm = None
@@ -559,6 +969,8 @@ class NemoSession:
         self.interrupted: bool = False
         self.tools: Optional[ToolCollection] = None
         self._mcp_config_sig: str | None = None
+        self._kv_tool_signature: str | None = None
+        self._kv_tool_params: list[dict[str, Any]] | None = None
         self.mcp_status: list[dict[str, Any]] = []
         self.sentinel = None
         self.audit = None
@@ -573,9 +985,11 @@ class NemoSession:
         self._tool_results_this_turn: list[dict] = []
 
         loaded = False
+        persisted_workspace_dir_name = None
         if load_existing:
             data = session_persist.load_session_data(root, session_id)
             if data:
+                persisted_workspace_dir_name = data.get("workspace_dir_name")
                 loaded = True
                 self.access_mode = data.get("access_mode") or access_mode
                 self.created_at = float(data.get("created_at") or self.created_at)
@@ -599,6 +1013,15 @@ class NemoSession:
                 self.messages = session_persist.load_session_messages(root, session_id)
                 self.archived_messages = session_persist.load_session_archived_messages(root, session_id)
 
+        if loaded:
+            self.workspace = session_persist.resolve_workspace_path(
+                root, session_id, persisted_workspace_dir_name, create=True
+            )
+        else:
+            self.workspace = session_persist.resolve_workspace_path(
+                root, session_id, create=True, allocate=True, created_at=self.created_at
+            )
+        self.workspace_dir_name = self.workspace.name
         self._build(restore=len(self.messages) > 0)
         if not loaded:
             self.save(touch=True)
@@ -633,8 +1056,9 @@ class NemoSession:
             extra = self._thinking_extra_body()
         except Exception:
             extra = {}
-        # show thinking in UI stream when enabled
-        pass_reasoning = bool(extra)
+        # Keep reasoning history only when the user explicitly enables a thinking level.
+        from app.reasoning_config import normalize_level
+        pass_reasoning = bool(extra) and normalize_level(getattr(self, "thinking_level", "off")) not in ("auto", "off")
         return LLMSettings(
             max_retries=0,  # deadline kontrolujemy w aplikacji; nie mnożymy 90 s przez retry biblioteki
             provider=provider,
@@ -643,7 +1067,7 @@ class NemoSession:
             api_key=api_key,
             temperature=float(llm.get("temperature", 0.7) or 0.7),
             max_tokens=int(llm.get("max_tokens", 4096) or 4096),
-            timeout=min(3600.0, max(10.0, float(llm.get("timeout", 180) or 180))),  # limit całkowity; aplikacja pilnuje też 60 s ciszy
+            timeout=min(3600.0, max(10.0, float(llm.get("timeout", 180) or 180))),  # limit całkowity; aplikacja pilnuje też 120 s ciszy
             stream=True,
             tool_mode="auto",
             vision="auto",
@@ -651,10 +1075,43 @@ class NemoSession:
             extra_body=extra,
         )
 
+    def _get_kv_tool_params(self) -> list[dict[str, Any]]:
+        """Return one deterministic, compact tool schema snapshot for the whole session.
+
+        Dynamic per-turn schema filtering changes the system+tools prefix and defeats
+        provider prompt/KV caching. Keep every available tool in a stable sorted list;
+        refresh the snapshot only when the actual registered tool schemas change
+        (for example after an MCP configuration reload).
+        """
+        import hashlib
+        from app.context_compress import compact_tool_params
+        raw = self.tools.to_params() if self.tools else []
+        raw = sorted(raw, key=lambda item: str(((item.get("function") or {}).get("name") or "")))
+        compact = compact_tool_params(raw)
+        serialized = json.dumps(compact, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        signature = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+        if signature != getattr(self, "_kv_tool_signature", None):
+            self._kv_tool_signature = signature
+            self._kv_tool_params = compact
+        return self._kv_tool_params or []
+
+    def _get_kv_prefix_bytes(self) -> bytes:
+        """Canonical bytes for the stable base-system-prompt + tool-schema cache prefix."""
+        system_prompt = ""
+        for message in (getattr(self, "messages", None) or []):
+            role = getattr(message, "role", None)
+            role = getattr(role, "value", str(role or ""))
+            if role == "system":
+                system_prompt = str(getattr(message, "content", "") or "")
+                break
+        payload = {"system": system_prompt, "tools": self._get_kv_tool_params()}
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
     def _build_tools(self, include_mcp: bool = False) -> ToolCollection:
         ws = self.workspace
         extra = drive_roots() if self.access_mode == "full" else []
-        files_tool = Files(workspace=ws, extra_roots=extra)
+        from app.tools.nemo_tools import NemoFiles
+        files_tool = NemoFiles(workspace=ws, extra_roots=extra)
         if self.access_mode == "full":
             def _resolve_any(path: str | None, must_exist: bool = False):
                 raw = (path or ".").strip()
@@ -684,12 +1141,13 @@ class NemoSession:
         except Exception:
             pass
         try:
-            from app.tools.nemo_tools import FileEditTool, MemoryTool, DownloadFileTool, DocumentReadTool, ClipboardTool, BrowserEvalJSTool
+            from app.tools.nemo_tools import FileEditTool, MemoryTool, DownloadFileTool, DocumentReadTool, ClipboardTool, BrowserEvalJSTool, NemoWebSearch
             tools.add(FileEditTool(workspace=ws, root=self.root, full_access=self.access_mode == "full"))
             tools.add(MemoryTool(root=self.root))
             tools.add(DownloadFileTool(workspace=ws))
             tools.add(DocumentReadTool(workspace=ws, root=self.root, full_access=self.access_mode == "full"))
-            tools.add(ClipboardTool())
+            if clipboard_backend_available():
+                tools.add(ClipboardTool())
             tools.add(BrowserEvalJSTool(root=self.root, app_port=self.app_port))
         except Exception:
             pass
@@ -699,20 +1157,23 @@ class NemoSession:
         except Exception:
             pass
         try:
-            tools.add(WebSearch(provider=WebSearchProvider(SearchSettings(provider="duckduckgo"))))
+            from app.tools.nemo_tools import NemoWebSearch
+            tools.add(NemoWebSearch(provider=WebSearchProvider(SearchSettings(provider="duckduckgo"))))
         except Exception:
             pass
         try:
-            tools.add(WebFetch())
+            web_fetch_tool = WebFetch()
+            web_fetch_tool.description = str(getattr(web_fetch_tool, "description", "")) + " Prefer search-result snippets first; fetch only 1-2 pages needed to verify key facts, not every result."
+            tools.add(web_fetch_tool)
         except Exception:
             pass
-        # Browser automation is CDP-only: no fallback that launches a separate browser.
+        # Browser tools keep their frozen schema/order; the router defaults to CDP and can opt into BiDi.
         cdp_added = False
         try:
-            from app.tools.browser_cdp import make_browser_cdp_tools
+            from app.tools.browser_engine import make_browser_engine_tools
             app_port = getattr(self, "app_port", None) or _read_runtime_app_port(self.root)
             self.app_port = app_port
-            for t in make_browser_cdp_tools(app_port=app_port, root=self.root, workspace=self.workspace):
+            for t in make_browser_engine_tools(app_port=app_port, root=self.root, workspace=self.workspace):
                 tools.add(t)
             cdp_added = True
         except Exception:
@@ -790,13 +1251,17 @@ class NemoSession:
 
     def _ensure_system_prompt(self) -> None:
         if not self.system_prompt_enabled:
-            # Remove system prompt if disabled
-            if self.messages and self.messages[0].role == Role.SYSTEM:
-                self.messages.pop(0)
-            return
-        sys_prompt = build_nemo_system_prompt(self.custom_prompt, self.access_mode, self.lang, self.workspace, self.root)
+            # Disabling the optional/custom prompt must not strip the minimal agent
+            # instructions from a brand-new session. Preserve non-empty legacy histories.
+            if any(getattr(m, "role", None) != Role.SYSTEM for m in self.messages):
+                return
+            sys_prompt = MINIMAL_AGENT_SYSTEM_PROMPT
+        else:
+            sys_prompt = build_nemo_system_prompt(self.custom_prompt, self.access_mode, self.lang, self.workspace, self.root)
         if self.messages and self.messages[0].role == Role.SYSTEM:
-            self.messages[0] = Message.system(sys_prompt)
+            current = str(getattr(self.messages[0], "content", "") or "")
+            if current != sys_prompt:
+                self.messages[0] = Message.system(sys_prompt)
         else:
             self.messages.insert(0, Message.system(sys_prompt))
 
@@ -842,13 +1307,38 @@ class NemoSession:
                                  max_tokens=max_toks,
                                  extra_body=extra)
                 source = fb.get("_source", f"fallback:{fb['model']}")
-                self.llm_fallbacks.append((create_llm(s2, data_dir=self.data_dir), fb["model"], source))
+                fallback_llm = create_llm(s2, data_dir=self.data_dir)
+                _enable_parallel_tool_calls(fallback_llm)
+                self.llm_fallbacks.append((fallback_llm, fb["model"], source))
         except Exception:
             self.llm_fallbacks = []
         self.llm_fallback = self.llm_fallbacks[0][0] if self.llm_fallbacks else None
 
+    def _increase_output_budget_after_truncation(self) -> int:
+        """Raise only this session's output cap after a provider confirms length truncation."""
+        cfg = dict(getattr(self, "llm_config", None) or self.app_settings.get("llm") or {})
+        try:
+            current = max(1024, int(cfg.get("max_tokens", 4096) or 4096))
+        except Exception:
+            current = 4096
+        target = min(12000, max(current + 2048, current * 2))
+        if target <= current:
+            return current
+        previous = getattr(self, "llm_config", None)
+        try:
+            cfg["max_tokens"] = target
+            self.llm_config = cfg
+            self.llm = create_llm(self._llm_settings(), data_dir=self.data_dir)
+            _enable_parallel_tool_calls(self.llm)
+            self._build_fallback_llm()
+            return target
+        except Exception:
+            self.llm_config = previous if isinstance(previous, dict) else cfg
+            return current
+
     def _build(self, restore: bool = False) -> None:
         self.llm = create_llm(self._llm_settings(), data_dir=self.data_dir)
+        _enable_parallel_tool_calls(self.llm)
         self._build_fallback_llm()
         self.tools = self._build_tools()
         self.audit = AuditLog(self.data_dir / "audit.jsonl", session_id=self.session_id)
@@ -904,7 +1394,9 @@ class NemoSession:
         if access_mode and access_mode != self.access_mode:
             self.access_mode = access_mode
             rebuild_tools = True
-        desired_thinking = thinking_level if thinking_level is not None else app_settings.get("default_thinking_level")
+        # default_thinking_level is a creation default only. Refreshing global settings
+        # must not overwrite a session's explicit thinking_level.
+        desired_thinking = thinking_level
         if desired_thinking is not None and str(desired_thinking) != str(getattr(self, "thinking_level", "off")):
             self.thinking_level = str(desired_thinking)
             rebuild_llm = True
@@ -918,6 +1410,7 @@ class NemoSession:
         try:
             if rebuild_llm:
                 self.llm = create_llm(self._llm_settings(), data_dir=self.data_dir)
+                _enable_parallel_tool_calls(self.llm)
                 self._build_fallback_llm()
         except Exception:
             pass
@@ -930,8 +1423,9 @@ class NemoSession:
         self.archived_messages = []
         self.user_msg_count = 0
         self.title = "Nowa sesja" if self.lang == "pl" else "New session"
-        sys_prompt = build_nemo_system_prompt(self.custom_prompt, self.access_mode, self.lang, self.workspace, self.root)
-        self.messages = [Message.system(sys_prompt)] if keep_system else []
+        self.messages = []
+        if keep_system:
+            self._ensure_system_prompt()
         self.save(touch=True)
 
     def _should_reinject(self) -> bool:
@@ -983,7 +1477,7 @@ class NemoSession:
         prior = getattr(self, "pending_plan", None)
         plan_user=Message.user(text, images=image_paths or None)
         if attachments:
-            try:plan_user.meta["attachment_refs"]=[{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars")} for a in attachments]
+            try:plan_user.meta["attachment_refs"]=[{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars","workspace_rel_path")} for a in attachments]
             except Exception:pass
         self.messages.append(plan_user)
         self.user_msg_count = int(getattr(self, "user_msg_count", 0) or 0) + 1
@@ -1063,10 +1557,18 @@ class NemoSession:
             from app.mcp_manager import mcp_manifest
             mcp_servers=(self.app_settings.get('mcp_servers') or []) if isinstance(self.app_settings,dict) else []
             manifest=mcp_manifest(mcp_servers, self.app_settings.get('mcp_mode','lazy'))
-            self.messages=[m for m in self.messages if not (getattr(m,'role',None) and getattr(m.role,'value',str(m.role))=='system' and str(getattr(m,'content','') or '').startswith('[MCP manifest]'))]
-            if manifest: self.messages.append(Message.system('[MCP manifest] '+manifest))
+            expected='[MCP manifest] '+manifest if manifest else ''
+            existing=next((m for m in self.messages if getattr(m,'role',None) and getattr(m.role,'value',str(m.role))=='system' and str(getattr(m,'content','') or '').startswith('[MCP manifest]')),None)
+            current=str(getattr(existing,'content','') or '') if existing is not None else ''
+            if current != expected:
+                self.messages=[m for m in self.messages if not (getattr(m,'role',None) and getattr(m.role,'value',str(m.role))=='system' and str(getattr(m,'content','') or '').startswith('[MCP manifest]'))]
+                if expected: self.messages.append(Message.system(expected))
         except Exception:
             pass
+        # Keep a byte-stable, compact tool schema prefix for prompt/KV caching.
+        # All registered tools remain callable; only a real schema/MCP change rebuilds it.
+        turn_tool_params = self._get_kv_tool_params()
+
         # Auto-kompresja przed nową wiadomością i ponownie w trakcie długiej pracy.
         async def _compact_context(force: bool = False) -> bool:
             try:
@@ -1077,7 +1579,7 @@ class NemoSession:
                 budget=min(120000,max(12000,int(cfg.get("compress_token_budget",30000) or 30000)))
                 cw=int(cfg.get("context_window",0) or 0)
                 if cw>0:budget=min(budget,max(12000,int(cw*0.85)))
-                current_tools=compact_tool_params(self.tools.to_params() if self.tools else [])
+                current_tools=turn_tool_params
                 payload=estimate_payload(self.messages,current_tools)
                 total_tokens=payload["total"]["tokens"]
                 no_gain_sig=(total_tokens,len(self.messages),sum(1 for m in self.messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="tool"),budget)
@@ -1122,7 +1624,6 @@ class NemoSession:
             if t:
                 self.title = t[:60]
         if self._should_reinject():
-            self.messages=[m for m in self.messages if not (getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="system" and (str(getattr(m,"content","") or "").startswith("Przypomnienie stałej instrukcji i zasad Nemo:") or str(getattr(m,"content","") or "").startswith("Reminder of Nemo's standing instructions and rules:")))]
             reminder = build_nemo_system_prompt(self.custom_prompt, self.access_mode, self.lang, self.workspace, self.root)
             if self.lang == "pl":
                 self.messages.append(Message.system("Przypomnienie stałej instrukcji i zasad Nemo:\n\n" + reminder))
@@ -1131,7 +1632,7 @@ class NemoSession:
 
         user_message = Message.user(user_text, images=image_paths or None)
         if attachments:
-            try: user_message.meta["attachment_refs"] = [{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars")} for a in attachments]
+            try: user_message.meta["attachment_refs"] = [{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars","workspace_rel_path")} for a in attachments]
             except Exception: pass
         self.messages.append(user_message)
         
@@ -1145,16 +1646,21 @@ class NemoSession:
             )
             # Replace prior memory injections: memory is durable in data/memory.json,
             # so keeping repeated system copies in the transcript only wastes tokens.
-            self.messages=[m for m in self.messages if not (getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="system" and "=== KONTEKST PAMIĘCI" in str(getattr(m,"content","") or ""))]
-            if relevant_memories:
-                memory_context = format_memory_context(relevant_memories)
-                self.messages.append(Message.system(memory_context))
+            memory_context = format_memory_context(relevant_memories) if relevant_memories else ''
+            existing_memory = next((m for m in self.messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="system" and "=== KONTEKST PAMIĘCI" in str(getattr(m,"content","") or "")),None)
+            current_memory = str(getattr(existing_memory,"content","") or "") if existing_memory is not None else ''
+            if current_memory != memory_context:
+                self.messages=[m for m in self.messages if not (getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="system" and "=== KONTEKST PAMIĘCI" in str(getattr(m,"content","") or ""))]
+                if memory_context:
+                    self.messages.append(Message.system(memory_context))
         except Exception:
             pass
         
         emit(ChatEvent("status", {"state": "working"}))
         final_text = ""
         assistant_text_this_turn = ""
+        tools_used_in_run = False
+        auto_continue_count = 0
 
         def _cancelled() -> bool:
             return bool(cancel_event and cancel_event.is_set())
@@ -1183,6 +1689,10 @@ class NemoSession:
 
         try:
             while True:
+                turn_started_at = time.perf_counter()
+                turn_max_tokens = int((getattr(self, "llm_config", None) or self.app_settings.get("llm") or {}).get("max_tokens", 4096) or 4096)
+                turn_thinking_level = str(getattr(self, "thinking_level", "off"))
+                turn_stream_metrics = {"tool_call_delta_count": 0, "first_tool_call_delta_s": None, "last_tool_call_delta_s": None, "raw_tool_call_chunks": 0, "first_raw_tool_call_s": None, "last_raw_tool_call_s": None}
                 # Reset tool tracking for this model turn; task-wide loop history/budget persist.
                 self._tool_calls_this_turn = []
                 self._tool_results_this_turn = []
@@ -1234,7 +1744,7 @@ class NemoSession:
 
                 resp = None
                 ask_kwargs = dict(
-                    tools=self.tools.to_params() if self.tools else None,
+                    tools=turn_tool_params or None,
                     tool_choice="auto",
                     on_delta=on_delta,
                     on_reasoning_delta=on_reasoning,
@@ -1256,7 +1766,35 @@ class NemoSession:
                     started = time.monotonic()
                     activity = asyncio.Event()
                     last_activity = [started]
-                    instrumented_client, original_create = _instrument_raw_stream(llm_obj, activity, last_activity, loop)
+                    tool_progress_last = [0.0]
+                    def emit_tool_progress(now):
+                        if now - tool_progress_last[0] >= 2.0:
+                            tool_progress_last[0] = now
+                            emit(ChatEvent("status", {"state": "working", "text": "Model generuje wywołanie narzędzia — przygotowuję zapis…" if self.lang == "pl" else "Model is generating a tool call — preparing the write…"}))
+                    def on_tool_stream_activity():
+                        now = time.monotonic()
+                        turn_stream_metrics["tool_call_delta_count"] += 1
+                        if turn_stream_metrics["first_tool_call_delta_s"] is None:
+                            turn_stream_metrics["first_tool_call_delta_s"] = round(now - started, 3)
+                        turn_stream_metrics["last_tool_call_delta_s"] = round(now - started, 3)
+                        emit_tool_progress(now)
+                    def on_raw_tool_stream_activity():
+                        now = time.monotonic()
+                        turn_stream_metrics["raw_tool_call_chunks"] += 1
+                        if turn_stream_metrics["first_raw_tool_call_s"] is None:
+                            turn_stream_metrics["first_raw_tool_call_s"] = round(now - started, 3)
+                        turn_stream_metrics["last_raw_tool_call_s"] = round(now - started, 3)
+                        emit_tool_progress(now)
+                    def on_stream_wait(elapsed):
+                        now = time.monotonic()
+                        if elapsed >= 5.0 and now - tool_progress_last[0] >= 5.0:
+                            tool_progress_last[0] = now
+                            if turn_stream_metrics["tool_call_delta_count"]:
+                                text = "Model nadal generuje argumenty narzędzia…" if self.lang == "pl" else "Model is still generating tool arguments…"
+                            else:
+                                text = "Model nadal pracuje — oczekuję na kolejne fragmenty odpowiedzi…" if self.lang == "pl" else "Model is still working — waiting for the next response chunks…"
+                            emit(ChatEvent("status", {"state": "working", "text": text}))
+                    instrumented_client, original_create, instrumented_http, original_send = _instrument_raw_stream(llm_obj, activity, last_activity, loop, on_tool_activity=on_tool_stream_activity, on_raw_tool_activity=on_raw_tool_stream_activity)
                     original_delta = kw.get("on_delta")
                     original_reasoning = kw.get("on_reasoning_delta")
                     def mark_activity(callback, value):
@@ -1270,7 +1808,7 @@ class NemoSession:
                     call_kw["on_reasoning_delta"] = lambda value: mark_activity(original_reasoning, value)
                     task = asyncio.create_task(llm_obj.ask(*a, **call_kw))
                     try:
-                        result = await await_stream_with_timeouts(task, activity, last_activity, total_timeout, 60.0, started=started)
+                        result = await await_stream_with_timeouts(task, activity, last_activity, total_timeout, min(240.0, total_timeout), started=started, first_chunk_timeout=min(150.0, total_timeout), on_wait=on_stream_wait)
                         latency_ms = int((time.perf_counter() - start) * 1000)
                         record_provider_call(self.root, provider_name, model_name, True, latency_ms)
                         return result
@@ -1292,6 +1830,9 @@ class NemoSession:
                         if instrumented_client is not None and original_create is not None:
                             try: instrumented_client.create = original_create
                             except Exception: pass
+                        if instrumented_http is not None and original_send is not None:
+                            try: instrumented_http.send = original_send
+                            except Exception: pass
                 
                 # Retry przejściowe ograniczone do 8 prób na provider; błędy trwałe kończą się od razu.
                 from app.fallback import ask_with_fallback_chain, is_retryable_error
@@ -1300,7 +1841,7 @@ class NemoSession:
                 while resp is None and not _cancelled():
                     try:
                         from app.context_compress import compact_tool_params, estimate_payload, prune_tool_outputs, should_compress
-                        current_tools=compact_tool_params(self.tools.to_params() if self.tools else [])
+                        current_tools=turn_tool_params
                         live_payload=estimate_payload(self.messages,current_tools)
                         cfg_now=dict(getattr(self,"llm_config",None) or self.app_settings.get("llm") or {})
                         trigger_budget=min(120000,max(12000,int(cfg_now.get("compress_token_budget",30000) or 30000)))
@@ -1422,16 +1963,24 @@ class NemoSession:
                         assistant.reasoning = "".join(streamed_reasoning)
                 except Exception:
                     pass
-                # zapisz usage z odpowiedzi API (jeśli dostępne) do paska kontekstu
+                # Preserve provider termination/usage metadata for post-mortem diagnosis.
                 try:
-                    u = getattr(resp, "usage", None)
-                    if u is not None:
-                        self.last_prompt_estimate=int(live_payload["total"]["tokens"])
-                        self.last_usage = {
-                            "prompt_tokens": int(getattr(u, "prompt_tokens", 0) or 0),
-                            "completion_tokens": int(getattr(u, "completion_tokens", 0) or 0),
-                            "total_tokens": int(getattr(u, "total_tokens", 0) or 0),
-                        }
+                    response_usage = response_usage_counts(resp)
+                    assistant.meta["nemo_response"] = {
+                        "finish_reason": getattr(resp, "finish_reason", None),
+                        "usage": response_usage,
+                        "model": getattr(resp, "model", None),
+                        "max_tokens": turn_max_tokens,
+                        "thinking_level": turn_thinking_level,
+                        "duration_seconds": round(time.perf_counter() - turn_started_at, 3),
+                        "stream_tool_call_deltas": int(turn_stream_metrics["tool_call_delta_count"]),
+                        "tool_call_stream_span_seconds": round(float(turn_stream_metrics["last_tool_call_delta_s"] - turn_stream_metrics["first_tool_call_delta_s"]), 3) if turn_stream_metrics["first_tool_call_delta_s"] is not None and turn_stream_metrics["last_tool_call_delta_s"] is not None else 0.0,
+                        "raw_tool_call_chunks": int(turn_stream_metrics["raw_tool_call_chunks"]),
+                        "raw_tool_call_stream_span_seconds": round(float(turn_stream_metrics["last_raw_tool_call_s"] - turn_stream_metrics["first_raw_tool_call_s"]), 3) if turn_stream_metrics["first_raw_tool_call_s"] is not None and turn_stream_metrics["last_raw_tool_call_s"] is not None else 0.0,
+                    }
+                    if response_usage:
+                        self.last_prompt_estimate = int(live_payload["total"]["tokens"])
+                        self.last_usage = response_usage
                 except Exception:
                     pass
                 if getattr(assistant, "content", None) and not streamed_text:
@@ -1445,6 +1994,38 @@ class NemoSession:
                     pass
                 if not tool_calls:
                     final_text = assistant.content or ""
+                    finish_reason = str(getattr(resp, "finish_reason", "") or "").lower()
+                    if finish_reason in {"length", "max_tokens"}:
+                        if auto_continue_count < 2 and not _cancelled():
+                            auto_continue_count += 1
+                            raised_budget = self._increase_output_budget_after_truncation()
+                            self.messages.append(Message.system(
+                                "[NEMO INTERNAL OUTPUT-TRUNCATION RECOVERY] Poprzednia odpowiedź została ucięta przez limit tokenów "
+                                "(finish_reason=length). Limit dla tej sesji zwiększono do " + str(raised_budget) + " tokenów. "
+                                "Nie kontynuuj opisu ani rozumowania w tekście. Wykonaj teraz konkretne wywołania files: zapisuj osobno style.css, index.html i podstrony; "
+                                "jeśli pojedynczy plik jest zbyt długi, użyj files action=append w 2–3 spójnych częściach. Następnie odczytaj pliki i zweryfikuj."
+                                if self.lang == "pl" else
+                                "[NEMO INTERNAL OUTPUT-TRUNCATION RECOVERY] The previous response was cut off by the output token limit "
+                                "(finish_reason=length). This session's limit was raised to " + str(raised_budget) + " tokens. "
+                                "Do not continue narrating or reasoning in plain text. Make concrete files tool calls now: write style.css, index.html and subpages separately; "
+                                "if one file is too long, use files action=append in 2–3 coherent chunks. Read the files back and verify them."
+                            ))
+                            emit(ChatEvent("status", {"state": "working", "text": "Odpowiedź modelu została ucięta — automatycznie kontynuuję." if self.lang == "pl" else "The model response was truncated — continuing automatically."}))
+                            self.save(touch=False)
+                            continue
+                        final_text = (final_text.rstrip() + "\n\n⚠️ Odpowiedź modelu została ucięta przez limit tokenów; zadanie nie jest potwierdzone jako ukończone.").strip()
+                        self.interrupted = True
+                    elif should_auto_continue_after_tool_work(
+                        final_text,
+                        tools_used_in_run,
+                        auto_continue_count,
+                        budget_remaining=int(_task_budget.get("tool_calls", 0)) < int(_task_budget.get("max_tool_calls", 30)),
+                    ):
+                        auto_continue_count += 1
+                        self.messages.append(Message.system(auto_continue_instruction(self.lang)))
+                        emit(ChatEvent("status", {"state": "working", "text": f"Agent wykonuje zapowiedziany krok ({auto_continue_count}/2)…" if self.lang == "pl" else f"Executing the promised next step ({auto_continue_count}/2)…"}))
+                        self.save(touch=False)
+                        continue
                     if not final_text.strip():
                         retry_attempt += 1
                         if retry_attempt > 8:
@@ -1458,13 +2039,18 @@ class NemoSession:
                     ui.on_assistant_message(final_text, getattr(assistant, "reasoning", None))
                     # Clean final answer: close remaining pending/in-progress/retry checklist items.
                     if auto_complete_plan_on_clean_final(self.plan, final_text, interrupted=self.interrupted, stopped=_cancelled()):
-                        self._emit_plan("Plan", self.plan)
+                        self._emit_plan(getattr(self, "_plan_title", "Plan") or "Plan", self.plan)
                         self.save(touch=False)
                     break
 
                 stopped = False
                 replan_after_takeover = False
                 budget_exhausted = False
+                parallel_web_results = {}
+                remaining_budget = int(_task_budget.get("max_tool_calls", 30)) - int(_task_budget.get("tool_calls", 0))
+                if (not _cancelled() and not (pause_event and pause_event.is_set()) and len(tool_calls) > 1
+                        and len(tool_calls) <= max(0, remaining_budget)):
+                    parallel_web_results = await execute_parallel_web_searches(tool_calls, self.tools, self.sentinel)
                 for tc_index, tc in enumerate(tool_calls):
                     if not consume_task_tool_budget(_task_budget):
                         limit = int(_task_budget.get("max_tool_calls", 30))
@@ -1516,7 +2102,14 @@ class NemoSession:
                         allow, reason = should_allow_retry(self, name, args)
                         if not allow:
                             # Blokujemy ponowienie tego samego błędnego wywołania
-                            feedback = f"🛑 Self-Healing: Zablokowano ponowne wywołanie {name} (osiągnięto limit 3 prób).\n{reason}\nMusisz zmienić parametry, użyć innego narzędzia lub opisać problem użytkownikowi."
+                            permanent_search = any(
+                                info.tool_name == name and info.error_type == "search_backends_unavailable"
+                                for info in get_healing_state(self).error_history.values()
+                            )
+                            if permanent_search:
+                                feedback = f"🛑 Self-Healing: Nie ponawiaj {name}.\n{reason}\nPrzejdź do browser_open_tab + browser_read_page(mode=\"ax\") albo web_fetch dla znanego URL."
+                            else:
+                                feedback = f"🛑 Self-Healing: Zablokowano ponowne wywołanie {name} (osiągnięto limit 3 prób).\n{reason}\nMusisz zmienić parametry, użyć innego narzędzia lub opisać problem użytkownikowi."
                             result = ToolResult.fail(feedback)
                             record_task_tool_result(_task_budget, name, False)
                             ui.on_tool_result(tc, result)
@@ -1559,6 +2152,18 @@ class NemoSession:
                         pass
                     if tool is None:
                         result = ToolResult.fail(f"unknown tool: {name}")
+                    elif name == "files" and str(args.get("action") or "") == "write" and not isinstance(args.get("content"), str):
+                        truncated = False
+                        try:
+                            truncated = str((getattr(assistant, "meta", {}) or {}).get("nemo_response", {}).get("finish_reason") or "").lower() in {"length", "max_tokens"}
+                        except Exception:
+                            pass
+                        result = ToolResult.fail(
+                            "Zapis całego pliku w jednym wywołaniu został ucięty/odrzucony z powodu rozmiaru — natychmiast podziel plik na mniejsze części (~100–150 linii): zapisz początek przez files(action='write') i kolejne części przez files(action='append')."
+                            if truncated else "Niepełne wywołanie files.write: brak parametru content. Nie ponawiaj pustego wywołania; podziel plik na write + append po około 100–150 linii."
+                        )
+                    elif id(tc) in parallel_web_results:
+                        result = parallel_web_results[id(tc)]
                     else:
                         try:
                             result = await self.sentinel.guard(tc, tool)
@@ -1577,6 +2182,7 @@ class NemoSession:
                         # Wyślij status do UI
                         emit(ChatEvent("status", {"state": "self_healing", "text": f"🔧 Self-Healing: {info.error_type} – {info.hint}"}))
                     
+                    tools_used_in_run = True
                     record_task_tool_result(_task_budget, name, bool(result.ok))
                     ui.on_tool_result(tc, result)
                     # --- Track tool calls/results for verification ---
@@ -1608,6 +2214,11 @@ class NemoSession:
                         else:
                             # Existing user-facing assistant text makes terminate a control-only stop.
                             final_text = ""
+                        if name == "terminate" and bool(getattr(result, "ok", False)) and not self.interrupted and not _cancelled():
+                            clean_text = final_text or assistant_text_this_turn or "terminate"
+                            if auto_complete_plan_on_clean_final(self.plan, clean_text, interrupted=False, stopped=False):
+                                self._emit_plan(getattr(self, "_plan_title", "Plan") or "Plan", self.plan)
+                                self.save(touch=False)
                         stopped = True
                         break
                 if replan_after_takeover:

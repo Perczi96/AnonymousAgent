@@ -29,15 +29,21 @@ def test_stream_idle_timeout_is_clear_and_cancels_task():
         last = [asyncio.get_running_loop().time()]
         task = asyncio.create_task(asyncio.sleep(5))
         with pytest.raises(asyncio.TimeoutError, match="idle stream timeout"):
-            await await_stream_with_timeouts(task, activity, last, total_timeout=2.0, idle_timeout=0.05)
+            await await_stream_with_timeouts(task, activity, last, total_timeout=2.0, idle_timeout=0.05, first_chunk_timeout=0.05)
         assert task.cancelling() > 0
     asyncio.run(run())
 
 
-def test_production_uses_60_second_idle_and_setting_total_timeout_for_primary_and_fallback():
+def test_production_uses_150_second_first_chunk_grace_240_second_idle_and_setting_total_timeout():
     src = Path('app/nemo_session.py').read_text()
-    assert 'await_stream_with_timeouts(task, activity, last_activity, total_timeout, 60.0, started=started)' in src
-    assert '_instrument_raw_stream(llm_obj, activity, last_activity, loop)' in src
+    assert 'await_stream_with_timeouts(task, activity, last_activity, total_timeout, min(240.0, total_timeout), started=started, first_chunk_timeout=min(150.0, total_timeout), on_wait=on_stream_wait)' in src
+    assert 'first_chunk_timeout: float | None = None' in src
+    assert 'idle_timeout: float = 120.0' in src
+    assert 'asyncio.wait(\n                {task, activity_waiter}' in src
+    assert 'if task.done():\n            break' in src
+    assert 'return _ActivityStream(stream, activity, last_activity, loop, on_tool_activity=on_tool_activity)' in src
+    assert '_instrument_raw_stream(llm_obj, activity, last_activity, loop, on_tool_activity=on_tool_stream_activity, on_raw_tool_activity=on_raw_tool_stream_activity)' in src
+    assert 'response.stream = _ActivityByteStream(response.stream, activity, last_activity, loop, on_tool_activity=on_raw_tool_activity)' in src
     assert 'getattr(getattr(llm_obj, "settings", None), "timeout", None)' in src
     assert 'float(llm.get("timeout", 180) or 180)' in src
     assert 'float(timeout or 180)' in src
@@ -99,9 +105,11 @@ def test_quick_model_switch_uses_active_provider_cache_and_filters_unconfigured_
 def test_thinking_quick_switch_is_two_way_with_model_settings():
     ui = Path('app/ui.html').read_text()
     assert "quick.id='thinkingQuickLevel'" in ui
-    assert "original.value=quick.value;await changeThinking()" in ui
-    assert "thinkingQuick.value=document.getElementById('thinkingLevel').value" in ui
-    assert "document.getElementById('thinkingLevel').addEventListener('change', changeThinking)" in ui
+    assert "quick.addEventListener('change',async()=>{await changeThinking(quick.value);});" in ui
+    assert "original.addEventListener('change',()=>{quick.value=original.value;});" in ui
+    assert "fetch('/api/thinking'" in ui
+    assert "if(!r.ok||!d.ok)throw new Error" in ui
+    assert "toast('Nie udało się zapisać poziomu myślenia:" in ui
 
 
 def test_multiline_legacy_vision_block_is_moved_out_of_user_bubble():
@@ -142,9 +150,9 @@ def test_chat_bubbles_wrap_paths_but_pre_keeps_horizontal_scroll():
 
 def test_idle_timeout_error_is_not_mislabeled_as_total_300_seconds():
     from app.error_utils import provider_error
-    err=IdleStreamTimeout(60,73.4)
+    err=IdleStreamTimeout(120,133.4)
     text=provider_error(err,'Główny model','test-model',300)
-    assert 'timeout ciszy po 60 s' in text and 'łącznie 73 s' in text
+    assert 'timeout ciszy po 120 s' in text and 'łącznie 133 s' in text
     assert 'timeout po 300 s' not in text
     total=TotalLLMTimeout(300,300.2)
     text=provider_error(total,'Główny model','test-model',300)
@@ -187,25 +195,54 @@ def test_vision_parser_extracts_complete_legacy_and_wrapped_multiline_blocks():
     assert result.returncode==0,result.stderr
 
 
-def test_raw_stream_instrumentation_wraps_sdk_chunks_and_restores_client():
+def test_sdk_and_httpx_stream_instrumentation_wraps_parsed_and_raw_sse_chunks():
     from types import SimpleNamespace
-    from app.nemo_session import _instrument_raw_stream
+    from app.nemo_session import _instrument_raw_stream, _ActivityStream, _ActivityByteStream
     async def run():
         async def original_create(**kwargs):
+            if not kwargs.get("stream"):
+                return kwargs
             class Stream:
-                def __aiter__(self):return self
-                async def __anext__(self):raise StopAsyncIteration
+                def __init__(self): self.sent=False
+                def __aiter__(self): return self
+                async def __anext__(self):
+                    if self.sent: raise StopAsyncIteration
+                    self.sent=True
+                    delta=SimpleNamespace(content=None,reasoning_content=None,tool_calls=[SimpleNamespace(function=SimpleNamespace(arguments='{"x":1}'))])
+                    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
             return Stream()
         api=SimpleNamespace(create=original_create)
-        llm=SimpleNamespace(client=SimpleNamespace(chat=SimpleNamespace(completions=api)))
+        create_before=api.create
+        class RawStream:
+            def __init__(self): self.sent=False
+            def __aiter__(self): return self
+            async def __anext__(self):
+                if self.sent: raise StopAsyncIteration
+                self.sent=True
+                return b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}\n\n'
+        response=SimpleNamespace(headers={"content-type":"text/event-stream"},is_stream_consumed=False,stream=RawStream())
+        async def original_send(*args, **kwargs):
+            return response
+        http=SimpleNamespace(send=original_send)
+        llm=SimpleNamespace(client=SimpleNamespace(chat=SimpleNamespace(completions=api),_client=http))
         event=asyncio.Event();last=[asyncio.get_running_loop().time()]
-        completions,original=_instrument_raw_stream(llm,event,last,asyncio.get_running_loop())
+        raw_progress=[]
+        completions,original,http_client,send_original=_instrument_raw_stream(llm,event,last,asyncio.get_running_loop(),on_raw_tool_activity=lambda: raw_progress.append(True))
         assert completions is api and api.create is not original
+        assert http_client is http and send_original is original_send and http.send is not original_send
+        wrapped_response=await http.send(object())
+        assert wrapped_response is response and isinstance(response.stream,_ActivityByteStream)
+        raw_chunks=[chunk async for chunk in response.stream]
+        await asyncio.sleep(0)
+        assert raw_chunks and event.is_set() and raw_progress == [True]
         stream=await api.create(stream=True)
         assert isinstance(stream,_ActivityStream)
-        async for _ in stream:pass
+        async for _chunk in stream: pass
+        await asyncio.sleep(0)
+        assert event.is_set() and last[0] > 0
         api.create=original
-        assert api.create is original
+        http.send=send_original
+        assert api.create is create_before and http.send is original_send
     asyncio.run(run())
 
 
@@ -222,3 +259,15 @@ def test_total_timeout_and_external_http_timeout_have_distinct_messages():
     text=provider_error(external,'Główny model','test-model',300)
     assert 'timeout połączenia / serwera po 91 s' in text
     assert 'timeout po 300 s' not in text
+
+
+def test_chat_loop_uses_two_push_auto_continue_guard_and_persists_response_metadata():
+    src = Path("app/nemo_session.py").read_text(encoding="utf-8")
+    assert "tools_used_in_run = False" in src
+    assert "auto_continue_count = 0" in src
+    assert "should_auto_continue_after_tool_work(" in src
+    assert "self.messages.append(Message.system(auto_continue_instruction(self.lang)))" in src
+    assert "auto_continue_count < 2" in src
+    assert 'finish_reason in {"length", "max_tokens"}' in src
+    assert 'assistant.meta["nemo_response"]' in src
+    assert "response_usage_counts(resp)" in src

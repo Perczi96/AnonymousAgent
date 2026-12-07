@@ -4,6 +4,8 @@ import json
 import os
 import time
 import copy
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,6 +21,78 @@ def sessions_dir(root: Path) -> Path:
 def session_path(root: Path, session_id: str) -> Path:
     safe = "".join(c for c in session_id if c.isalnum() or c in ("-", "_")) or "session"
     return sessions_dir(root) / f"{safe}.json"
+
+
+_WORKSPACE_LEGACY_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+_WORKSPACE_TIMESTAMP_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?$")
+
+
+def resolve_workspace_path(
+    root: Path,
+    session_id: str,
+    workspace_dir_name: str | None = None,
+    *,
+    create: bool = False,
+    allocate: bool = False,
+    created_at: float | None = None,
+) -> Path:
+    """Resolve/allocate a session workspace beneath workspace/sessions, with traversal and symlink checks.
+
+    Existing metadata without workspace_dir_name deliberately falls back to the historical session_id folder.
+    New workspaces are atomically allocated using local YYYY-MM-DD_HH-MM-SS names with collision suffixes.
+    """
+    sid = str(session_id or "")
+    if not _WORKSPACE_LEGACY_NAME_RE.fullmatch(sid):
+        raise ValueError("Nieprawidłowy identyfikator sesji dla workspace.")
+    root_resolved = Path(root).resolve()
+    workspace_link = root_resolved / "workspace"
+    if workspace_link.is_symlink():
+        raise ValueError("Katalog workspace nie może być dowiązaniem symbolicznym.")
+    workspace_root = workspace_link.resolve()
+    if workspace_root != workspace_link or workspace_root.parent != root_resolved:
+        raise ValueError("Katalog workspace wskazuje poza katalog aplikacji.")
+    sessions_link = workspace_root / "sessions"
+    if sessions_link.is_symlink():
+        raise ValueError("Katalog workspace/sessions nie może być dowiązaniem symbolicznym.")
+    base = sessions_link.resolve()
+    if base != sessions_link or base.parent != workspace_root:
+        raise ValueError("Katalog sesji wskazuje poza workspace.")
+    base.mkdir(parents=True, exist_ok=True)
+
+    if allocate:
+        stamp = datetime.fromtimestamp(float(created_at or time.time())).astimezone().strftime("%Y-%m-%d_%H-%M-%S")
+        for suffix in range(1, 100000):
+            name = stamp if suffix == 1 else f"{stamp}_{suffix}"
+            candidate = base / name
+            resolved = candidate.resolve(strict=False)
+            if resolved.parent != base:
+                raise ValueError("Nieprawidłowa ścieżka workspace.")
+            try:
+                candidate.mkdir(parents=False, exist_ok=False)
+            except FileExistsError:
+                continue
+            if candidate.resolve().parent != base:
+                try: candidate.rmdir()
+                except OSError: pass
+                raise ValueError("Workspace wskazuje poza katalogiem sesji.")
+            return candidate
+        raise FileExistsError("Nie udało się przydzielić unikalnego katalogu workspace.")
+
+    name = sid if workspace_dir_name is None else str(workspace_dir_name)
+    if not (_WORKSPACE_LEGACY_NAME_RE.fullmatch(name) or _WORKSPACE_TIMESTAMP_NAME_RE.fullmatch(name)):
+        raise ValueError("Nieprawidłowa nazwa katalogu workspace.")
+    raw_candidate = base / name
+    if raw_candidate.is_symlink():
+        raise ValueError("Katalog workspace nie może być dowiązaniem symbolicznym.")
+    candidate = raw_candidate.resolve(strict=False)
+    if candidate != raw_candidate or candidate.parent != base:
+        raise ValueError("Workspace musi pozostać bezpośrednio w workspace/sessions.")
+    if create:
+        candidate.mkdir(parents=True, exist_ok=True)
+        candidate = candidate.resolve()
+        if candidate.parent != base or not candidate.is_dir():
+            raise ValueError("Workspace wskazuje poza katalogiem sesji.")
+    return candidate
 
 
 def _dump_message(msg: Message) -> dict[str, Any]:
@@ -131,6 +205,7 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "pending_plan": getattr(sess, "pending_plan", None),
             "attachments": getattr(sess, "attachments", []) or [],
             "branch_meta": getattr(sess, "branch_meta", None),
+            "workspace_dir_name": getattr(sess, "workspace_dir_name", None) or getattr(getattr(sess, "workspace", None), "name", None) or str(sess.session_id),
             "interrupted": bool(getattr(sess, "interrupted", False)),
             "last_usage": getattr(sess, "last_usage", {}) or {},
             "last_prompt_estimate": int(getattr(sess,"last_prompt_estimate",0) or 0),
@@ -209,6 +284,7 @@ def list_sessions(root: Path) -> list[dict[str, Any]]:
                 "access_mode": data.get("access_mode", "workspace"),
                 "created_at": data.get("created_at"),
                 "updated_at": data.get("updated_at"),
+                "workspace_dir_name": data.get("workspace_dir_name") or str(data.get("id") or p.stem),
                 "message_count": len(msgs),
             })
         except Exception:

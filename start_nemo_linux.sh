@@ -39,7 +39,7 @@ export ANONYMOUS_AGENT_LAUNCHER_OPENS_BROWSER=1
 echo "Uruchamiam Nemo..."
 restart_count=0
 while true; do
-  if "$VENV_PY" -m app.main; then rc=0; else rc=$?; fi
+  if "$VENV_PY" -m app.main "$@"; then rc=0; else rc=$?; fi
   if [[ "$rc" -eq 42 ]]; then
     restart_count=$((restart_count+1))
     if [[ "$restart_count" -gt 3 ]]; then

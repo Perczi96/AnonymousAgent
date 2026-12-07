@@ -85,3 +85,34 @@ def choose_browser(browsers=None):
             except Exception:return None
         # Noninteractive service/session: choose deterministic first detected.
         return browsers[0][1]
+
+
+def detect_tor_browser():
+    """Return Tor Browser launcher path for the agent worker only; never the Nemo UI."""
+    if os.name == "nt":
+        bases = [Path(os.environ.get("USERPROFILE", "")) / "Desktop" / "Tor Browser" / "Browser" / "firefox.exe",
+                 Path(os.environ.get("LOCALAPPDATA", "")) / "Tor Browser" / "Browser" / "firefox.exe"]
+        return next((str(p) for p in bases if p.is_file()), None)
+    home = Path.home()
+    candidates = [home / "tor-browser" / "Browser" / "start-tor-browser",
+                  home / ".local/share/torbrowser/tbb/x86_64/tor-browser/Browser/start-tor-browser",
+                  Path("/opt/tor-browser/Browser/start-tor-browser"),
+                  home / "Desktop/Tor Browser/Browser/start-tor-browser",
+                  home / "Pulpit/Tor Browser/Browser/start-tor-browser"]
+    for base in (home / "Desktop", home / "Pulpit"):
+        try:
+            candidates.extend(base.glob("Tor Browser*/Browser/start-tor-browser"))
+        except Exception:
+            pass
+    return next((str(p.resolve()) for p in candidates if p.is_file() and os.access(p, os.X_OK)), None)
+
+
+def detect_firefox():
+    """Find a native Firefox executable for the optional BiDi worker."""
+    if os.name == "nt":
+        bases = [Path(os.environ.get("PROGRAMFILES", "")) / "Mozilla Firefox/firefox.exe",
+                 Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Mozilla Firefox/firefox.exe",
+                 Path(os.environ.get("LOCALAPPDATA", "")) / "Mozilla Firefox/firefox.exe"]
+        return next((str(p) for p in bases if p.is_file()), None)
+    path = shutil.which("firefox") or shutil.which("firefox-esr")
+    return path if path and os.path.isfile(path) and os.access(path, os.X_OK) else None

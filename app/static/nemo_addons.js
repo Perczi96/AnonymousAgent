@@ -154,6 +154,15 @@
   function ensurePlanPill(){if(state.planPill&&state.planPill.isConnected)return state.planPill;var chat=$('#chat');if(!chat)return null;var pill=doc.createElement('button');pill.id='nemo-plan-pill';pill.className='nemo-plan-pill';pill.type='button';pill.onclick=function(){state.planDismissed=false;try{sessionStorage.removeItem(planStorageKey(state.plan));}catch(_e){}renderPlan();};chat.insertBefore(pill,chat.firstChild);state.planPill=pill;return pill;}
   function updatePlanPill(){if(!state.planPill||!state.plan)return;var steps=state.plan.steps||[],done=steps.filter(function(x){return x.status==='done';}).length;state.planPill.textContent='📋 Plan ('+done+'/'+steps.length+') · pokaż';}
   function dismissPlan(){if(!state.plan)return;state.planDismissed=true;try{sessionStorage.setItem(planStorageKey(state.plan),'1');}catch(_e){}renderPlan();}
+  function formatPlanHeading(value){
+    var title=String(value||'').trim();
+    if(!title||/^plan$/i.test(title))return 'Plan';
+    if(/^plan\s*:/i.test(title)){
+      var rest=title.replace(/^plan\s*:\s*/i,'').trim();
+      return (!rest||/^plan$/i.test(rest))?'Plan':'Plan: '+rest;
+    }
+    return 'Plan: '+title;
+  }
   function renderPlan(){
     var el = $('#nemo-plan');
     if(!el){buildPlanPanel();el=$('#nemo-plan');}
@@ -162,7 +171,7 @@
     ensurePlanPill();
     if(state.planDismissed){el.style.display='none';state.planPill.style.display='inline-flex';updatePlanPill();return;}
     state.planPill.style.display='none';el.style.display = 'block';
-    $('#nemo-plan-title').textContent = 'Plan: ' + esc(state.plan.title || 'Plan');
+    $('#nemo-plan-title').textContent = formatPlanHeading(state.plan.title);
     var steps = state.plan.steps || [];
     var done = steps.filter(function(s){ return s.status === 'done'; }).length;
     $('#nemo-plan-count').textContent = '(' + done + '/' + steps.length + ')';updatePlanPill();updatePlanPill();
@@ -373,6 +382,7 @@
     el = $('#systemPromptEnabled'); if(el && s.system_prompt_enabled != null) el.checked = !!s.system_prompt_enabled;
     el = $('#accessMode'); if(el && s.default_access_mode) el.value = s.default_access_mode;
     el = $('#thinkingLevel'); if(el && s.default_thinking_level) el.value = s.default_thinking_level;
+    el = $('#thinkingQuickLevel'); if(el && s.default_thinking_level) el.value = s.default_thinking_level;
     wireThinking();
   }
 

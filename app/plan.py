@@ -62,19 +62,20 @@ def _resolve_step(plan: list[dict[str,Any]], identifier: Any) -> int | None:
 
 class PlanUpdateTool(BaseTool):
     name: str="plan_update"
-    description: str=("Aktualizuje checklistę zatwierdzonego planu. Minimalne wywołanie: "
-        "{\"step_id\":\"1\",\"status\":\"in_progress\"}. "
-        "Możesz też podać updates:[{step_id,status}], done_steps:[1,2] lub pełne steps. "
-        "Statusy: pending, in_progress, done, retry, failed, skipped. Alias completed=done, running=in_progress, error=failed.")
+    description: str=("Update an active checklist. Batch updates/done_steps can change several steps in one call; prefer one batch call over one call per step. "
+        "Use only for meaningful status changes; work-tool progress is auto-synced. Step aliases: step_id/id/step/step_index/index. "
+        "Statuses: pending/in_progress/done/retry/failed/skipped; aliases completed/complete/finished, running/active, error. "
+        "Never mark a step done until its deliverable is verified from a real tool result or read-back. "
+        "Do not create a new ad-hoc plan unless Plan mode is enabled or the user explicitly asks for a checklist; primarily update an approved plan.")
     parameters: dict[str,Any]={
       "type":"object","properties":{
         "title":{"type":"string"}, "action":{"type":"string","enum":["update","replace","create"]},
-        "steps":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"step_id":{"type":"string"},"text":{"type":"string"},"name":{"type":"string"},"status":{"type":"string","enum":[*VALID_STATUSES,*STATUS_ALIASES.keys()]}},"required":[]}},
+        "steps":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"step_id":{"type":"string"},"text":{"type":"string"},"name":{"type":"string"},"status":{"type":"string"}}}},
         "step_id":{"type":["string","integer"]},"id":{"type":["string","integer"]},"step":{"type":["string","integer"]},"step_index":{"type":["string","integer"]},"index":{"type":["string","integer"]},
-        "status":{"type":"string","enum":[*VALID_STATUSES,*STATUS_ALIASES.keys()]},
-        "updates":{"type":"array","items":{"type":"object","properties":{"step_id":{"type":["string","integer"]},"id":{"type":["string","integer"]},"step":{"type":["string","integer"]},"step_index":{"type":["string","integer"]},"index":{"type":["string","integer"]},"status":{"type":"string","enum":[*VALID_STATUSES,*STATUS_ALIASES.keys()]},"text":{"type":"string"}},"required":[]}},
+        "status":{"type":"string"},
+        "updates":{"type":"array","items":{"type":"object","properties":{"step_id":{"type":["string","integer"]},"id":{"type":["string","integer"]},"step":{"type":["string","integer"]},"step_index":{"type":["string","integer"]},"index":{"type":["string","integer"]},"status":{"type":"string"},"text":{"type":"string"}}}},
         "done_steps":{"type":"array","items":{"type":["string","integer"]}},
-      },"required":[],"additionalProperties":False
+      },"additionalProperties":False
     }
     risk: RiskLevel=RiskLevel.SAFE
     def __init__(self,on_update:Callable[[str,list[dict[str,Any]]],None],get_plan:Callable[[],list[dict[str,Any]]]|None=None,**kw:Any):

@@ -12,12 +12,53 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from nanomuse.tools import Files as NanoFiles
+from nanomuse.tools.files import shown_path
+
+
+class NemoFiles(NanoFiles):
+    """Files tool with newline-safe chunk appends and explicit progress feedback."""
+    description: str = (
+        "Workspace file operations: read, write, append, list, search. "
+        "For files/scripts over ~120–150 lines or 4–5 KB, split into modules or write the first logical chunk then append ~100–150-line chunks; read back to verify."
+    )
+
+    async def execute(self, action: str = "", path: str | None = None, content: str | None = None,
+                      pattern: str | None = None, **kwargs: Any) -> ToolResult:
+        if action != "append":
+            return await super().execute(action=action, path=path, content=content, pattern=pattern, **kwargs)
+        try:
+            if content is None:
+                return ToolResult.fail("`content` is required")
+            from nanomuse.tools.files import unescape_flat
+            content, fixed = unescape_flat(content)
+            target = self._resolve(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            separator = ""
+            if target.exists() and target.is_file() and target.stat().st_size:
+                with target.open("rb") as fh:
+                    fh.seek(-1, 2)
+                    if fh.read(1) not in (b"\n", b"\r") and content and not content.startswith(("\n", "\r")):
+                        separator = "\n"
+            with target.open("a", encoding="utf-8", newline="") as fh:
+                fh.write(separator)
+                fh.write(content)
+            total_lines = sum(1 for _ in target.open("r", encoding="utf-8", newline=""))
+            added_lines = len((separator + content).splitlines())
+            note = "; escaped newlines normalized" if fixed else ""
+            return ToolResult(output=(f"Appended {len(content)} chars / {added_lines} lines to {shown_path(target, self.workspace)}; "
+                                      f"file total: {total_lines} lines{note}"))
+        except (PermissionError, FileNotFoundError, IsADirectoryError, OSError) as exc:
+            return ToolResult.fail(str(exc))
+
+
 from nanomuse.schema import RiskLevel, ToolResult
 from nanomuse.tools.base import BaseTool
+from nanomuse.tools.web import WebSearch
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -298,6 +339,376 @@ class DocumentReadTool(BaseTool):
             return ToolResult(output=out[:cap]+(f'\n[ucięto do {cap} znaków]' if len(out)>cap else ''))
         except Exception as e:return ToolResult.fail(f'document_read: {type(e).__name__}: {e}')
 
+
+class NemoWebSearch(WebSearch):
+    """Layered web search: optional APIs, DDGS engines, then independent HTTP search."""
+    description: str = (
+        'Search the web with several independent engines in one request. Results include titles, URLs and snippets. '
+        'Use 1-2 targeted queries; prefer snippets and issue a more specific query if detail is missing.'
+    )
+    parameters: ClassVar[dict] = {
+        'type': 'object',
+        'properties': {
+            'query': {'type': 'string'},
+            'max_results': {'type': 'integer', 'minimum': 1, 'maximum': 20},
+            'region': {'type': 'string', 'description': 'Region such as pl-pl or us-en; auto-detected when omitted.'},
+        },
+        'required': ['query'],
+    }
+    DDGS_BACKENDS: ClassVar[tuple[str, ...]] = ('yahoo', 'duckduckgo', 'brave', 'startpage', 'mojeek')
+    HTTP_TIMEOUT: ClassVar[float] = 8.5
+    USER_AGENT: ClassVar[str] = 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0'
+    HTTP_HEADERS: ClassVar[dict[str, str]] = {
+        'User-Agent': USER_AGENT,
+        'Accept': 'application/rss+xml,application/xml,text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'pl-PL,pl;q=0.9,en;q=0.8',
+        'Cache-Control': 'no-cache',
+    }
+
+    @staticmethod
+    def _region_for_query(query: str, region: str = '') -> str:
+        requested = (region or '').strip().lower()
+        aliases = {
+            'pl': 'pl-pl', 'en': 'us-en', 'en-us': 'us-en', 'en-gb': 'uk-en',
+            'de': 'de-de', 'fr': 'fr-fr', 'es': 'es-es', 'it': 'it-it',
+            'nl': 'nl-nl', 'pt': 'pt-pt', 'sv': 'sv-se', 'no': 'no-no',
+            'da': 'da-dk', 'fi': 'fi-fi', 'cs': 'cz-cz', 'uk': 'uk-ua',
+        }
+        if requested and requested != 'wt-wt':
+            candidate = aliases.get(requested, requested)
+            if re.fullmatch(r'[a-z]{2}-[a-z]{2}', candidate):
+                return candidate
+        polish = bool(re.search(r'[ąćęłńóśźż]|\b(cennik|cena|ceny|polska|polsce|polski|polskie|usługi|uslugi|ile|gdzie|firmy|firma|kurs|pogoda)\b', query, re.I))
+        return 'pl-pl' if polish else 'us-en'
+
+    @staticmethod
+    def _safe_reason(exc: BaseException) -> str:
+        raw = str(exc or '').strip() or repr(exc)
+        low = raw.lower()
+        if 'no results found' in low:
+            return 'no_results'
+        if '429' in low or 'rate limit' in low or 'too many requests' in low:
+            return 'rate_limit (HTTP 429)'
+        if re.search(r'\b202\b', low) or 'challenge' in low or 'captcha' in low or 'anubis' in low:
+            return 'blocked/challenge (HTTP 202)'
+        if re.search(r'\b403\b', low):
+            return 'blocked (HTTP 403)'
+        if re.search(r'\b(500|502|503|504)\b', low):
+            m = re.search(r'\b(500|502|503|504)\b', low)
+            return f'HTTP {m.group(1)}'
+        if 'timeout' in low or 'timed out' in low:
+            return 'timeout'
+        if any(x in low for x in ('name or service not known', 'temporary failure in name', 'getaddrinfo', 'dns')):
+            return 'dns_error'
+        if any(x in low for x in ('ssl', 'tls', 'certificate')):
+            return 'tls_error'
+        if 'connecterror' in low or 'connection refused' in low or 'connection reset' in low:
+            return 'connection_error'
+        clean = re.sub(r'(?i)(authorization|api[_-]?key|token|secret)\s*[:=]\s*[^\s,;]+', r'\1=[REDACTED]', raw)
+        clean = re.sub(r'https?://[^\s?]+\?[^\s]+', '[URL_WITH_QUERY_REDACTED]', clean)
+        return re.sub(r'\s+', ' ', clean)[:150]
+
+    @staticmethod
+    def _clean_url(raw_url: str) -> str:
+        from urllib.parse import parse_qs, unquote, urlparse, urlunparse
+        import base64
+        value = str(raw_url or '').strip()
+        if not value:
+            return ''
+        parsed = urlparse(value)
+        host = (parsed.hostname or '').lower()
+        query = parse_qs(parsed.query)
+        if host.endswith('duckduckgo.com') and parsed.path.startswith('/l/') and query.get('uddg'):
+            value = query['uddg'][0]
+            parsed = urlparse(value)
+            host = (parsed.hostname or '').lower()
+        elif host.endswith('google.com') and parsed.path == '/url':
+            target = (query.get('q') or query.get('url') or [''])[0]
+            if target:
+                value = target
+                parsed = urlparse(value)
+                host = (parsed.hostname or '').lower()
+        elif host.endswith('bing.com') and parsed.path.startswith('/ck/a') and query.get('u'):
+            token = query['u'][0]
+            if token.startswith('a1'):
+                try:
+                    decoded = base64.urlsafe_b64decode(token[2:] + '=' * (-len(token[2:]) % 4)).decode('utf-8', 'replace')
+                    if decoded.startswith(('http://', 'https://')):
+                        value = decoded
+                        parsed = urlparse(value)
+                        host = (parsed.hostname or '').lower()
+                except Exception:
+                    return ''
+        elif host.endswith('bing.com') and parsed.path.startswith('/aclick'):
+            return ''
+        elif host.endswith('search.yahoo.com') and '/RU=' in parsed.path:
+            try:
+                target = parsed.path.split('/RU=', 1)[1].split('/RK=', 1)[0]
+                if target.startswith(('http%3A', 'https%3A', 'http://', 'https://')):
+                    value = unquote(target)
+                    parsed = urlparse(value)
+                    host = (parsed.hostname or '').lower()
+            except Exception:
+                return ''
+        if parsed.scheme not in ('http', 'https') or not host:
+            return ''
+        if 'wikipedia.org' in host:
+            return ''
+        # Reparse after unwrapping so tracking parameters from the wrapper are discarded.
+        query = parse_qs(parsed.query)
+        tracking = {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid', 'rut', 'oc'}
+        if parsed.query:
+            kept = [(k, v) for k, vals in query.items() if k.lower() not in tracking for v in vals]
+            from urllib.parse import urlencode
+            new_query = urlencode(kept, doseq=True)
+        else:
+            new_query = ''
+        return urlunparse((parsed.scheme, parsed.netloc, parsed.path or '/', '', new_query, ''))
+
+    @staticmethod
+    def _normalize_rows(rows: list[dict], limit: int) -> list[dict[str, str]]:
+        out, seen = [], set()
+        for row in rows:
+            title = re.sub(r'\s+', ' ', str(row.get('title') or '').strip())
+            url = NemoWebSearch._clean_url(str(row.get('href') or row.get('url') or row.get('link') or ''))
+            snippet = re.sub(r'\s+', ' ', str(row.get('body') or row.get('content') or row.get('snippet') or '').strip())
+            if not title or not url or url in seen:
+                continue
+            seen.add(url)
+            out.append({'title': title[:240], 'url': url, 'snippet': snippet[:600]})
+            if len(out) >= limit:
+                break
+        return out
+
+    @staticmethod
+    def _settings_search_config() -> dict[str, str]:
+        config = {
+            'tavily_api_key': os.getenv('TAVILY_API_KEY', ''),
+            'brave_search_api_key': os.getenv('BRAVE_SEARCH_API_KEY', ''),
+            'searxng_url': os.getenv('SEARXNG_URL', ''),
+            'searxng_api_key': os.getenv('SEARXNG_API_KEY', ''),
+        }
+        # Read only explicitly named search settings; never log or expose their values.
+        try:
+            settings_path = Path(__file__).resolve().parents[2] / 'data' / 'app_settings.json'
+            settings = json.loads(settings_path.read_text(encoding='utf-8'))
+            wanted = set(config)
+            def walk(node):
+                if isinstance(node, dict):
+                    for key, value in node.items():
+                        normalized = str(key).lower().replace('-', '_')
+                        if normalized in wanted and isinstance(value, str) and value.strip() and not config[normalized]:
+                            config[normalized] = value.strip()
+                        elif isinstance(value, (dict, list)):
+                            walk(value)
+                elif isinstance(node, list):
+                    for value in node:
+                        if isinstance(value, (dict, list)):
+                            walk(value)
+            walk(settings)
+        except Exception:
+            pass
+        return config
+
+    async def _configured_api_search(self, query: str, limit: int, config: dict[str, str]) -> tuple[str, list[dict[str, str]], list[str]]:
+        import httpx
+        failures: list[str] = []
+        timeout = httpx.Timeout(self.HTTP_TIMEOUT, connect=4.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=self.HTTP_HEADERS) as client:
+            if config.get('tavily_api_key'):
+                try:
+                    response = await client.post('https://api.tavily.com/search', json={
+                        'api_key': config['tavily_api_key'], 'query': query, 'max_results': limit, 'search_depth': 'basic'
+                    })
+                    response.raise_for_status()
+                    rows = self._normalize_rows(response.json().get('results', []), limit)
+                    if rows:
+                        return 'Tavily API', rows, failures
+                    failures.append('Tavily: no_results')
+                except Exception as exc:
+                    failures.append('Tavily: ' + self._safe_reason(exc))
+            if config.get('brave_search_api_key'):
+                try:
+                    response = await client.get('https://api.search.brave.com/res/v1/web/search',
+                        params={'q': query, 'count': limit, 'country': 'PL'},
+                        headers={'X-Subscription-Token': config['brave_search_api_key'], 'Accept': 'application/json'})
+                    response.raise_for_status()
+                    rows = self._normalize_rows(response.json().get('web', {}).get('results', []), limit)
+                    if rows:
+                        return 'Brave Search API', rows, failures
+                    failures.append('Brave API: no_results')
+                except Exception as exc:
+                    failures.append('Brave API: ' + self._safe_reason(exc))
+            if config.get('searxng_url'):
+                try:
+                    base = config['searxng_url'].strip().rstrip('/')
+                    endpoint = base if base.endswith('/search') else base + '/search'
+                    headers = {'Accept': 'application/json'}
+                    if config.get('searxng_api_key'):
+                        headers['Authorization'] = 'Bearer ' + config['searxng_api_key']
+                    response = await client.get(endpoint, params={'q': query, 'format': 'json'}, headers=headers)
+                    response.raise_for_status()
+                    rows = self._normalize_rows(response.json().get('results', []), limit)
+                    if rows:
+                        return 'SearXNG API', rows, failures
+                    failures.append('SearXNG: no_results')
+                except Exception as exc:
+                    failures.append('SearXNG: ' + self._safe_reason(exc))
+        return '', [], failures
+
+    async def _http_search(self, query: str, limit: int) -> tuple[list[dict[str, str]], list[str], list[str]]:
+        import httpx
+        failures: list[str] = []
+        sources: list[str] = []
+        timeout = httpx.Timeout(self.HTTP_TIMEOUT, connect=4.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=self.HTTP_HEADERS) as client:
+            async def bing_rss():
+                response = await client.get('https://www.bing.com/search', params={'q': query, 'format': 'rss'})
+                response.raise_for_status()
+                root = ET.fromstring(response.text)
+                rows = []
+                for item in root.findall('.//item'):
+                    rows.append({'title': item.findtext('title') or '', 'url': item.findtext('link') or '',
+                                 'snippet': item.findtext('description') or ''})
+                return self._normalize_rows(rows, limit)
+
+            async def seznam_html():
+                response = await client.get('https://search.seznam.cz/', params={'q': query})
+                response.raise_for_status()
+                from bs4 import BeautifulSoup
+                soup = BeautifulSoup(response.text, 'html.parser')
+                rows = []
+                anchors = soup.select('h3 a[href]') or soup.select('a[href]')
+                for anchor in anchors:
+                    title = anchor.get_text(' ', strip=True)
+                    url = self._clean_url(anchor.get('href', ''))
+                    host = (urlparse(url).hostname or '').lower() if url else ''
+                    if not title or not url or host.endswith(('seznam.cz', 'firmy.cz', 'mapy.cz')):
+                        continue
+                    parent = anchor.find_parent('div')
+                    container_text = ''
+                    for _ in range(3):
+                        if parent:
+                            candidate = re.sub(r'\s+', ' ', parent.get_text(' ', strip=True))
+                            if len(candidate) > len(title) + 24:
+                                container_text = candidate
+                                break
+                            parent = parent.parent
+                    snippet = container_text.replace(title, '', 1).strip() if container_text else ''
+                    snippet = re.sub(r'^[\w.-]+\s*/\s*', '', snippet)
+                    snippet = re.sub(r'\s+', ' ', snippet).strip(' |·-')
+                    rows.append({'title': title, 'url': url, 'snippet': snippet})
+                    if len(rows) >= limit:
+                        break
+                return self._normalize_rows(rows, limit)
+
+            results = await asyncio.gather(bing_rss(), seznam_html(), return_exceptions=True)
+            combined: list[dict[str, str]] = []
+            seen = set()
+            successful_lists: list[list[dict[str, str]]] = []
+            for source, result in zip(('Bing RSS', 'Seznam HTML'), results):
+                if isinstance(result, BaseException):
+                    failures.append(f'{source}: {self._safe_reason(result)}')
+                    continue
+                if result:
+                    sources.append(source)
+                    successful_lists.append(result)
+            # Interleave both independent providers so the first one cannot starve the second.
+            for index in range(limit):
+                for provider_rows in successful_lists:
+                    if index < len(provider_rows):
+                        row = provider_rows[index]
+                        if row['url'] not in seen:
+                            seen.add(row['url'])
+                            combined.append(row)
+                        if len(combined) >= limit:
+                            break
+                if len(combined) >= limit:
+                    break
+            return combined[:limit], sources, failures
+
+    async def execute(self, query: str = '', max_results: int = 6, region: str = '', **_: Any) -> ToolResult:
+        original_query = str(query or '').strip()
+        if not original_query:
+            return ToolResult.fail('empty query')
+        try:
+            limit = max(1, min(20, int(max_results or 6)))
+        except Exception:
+            limit = 6
+        safe_region = self._region_for_query(original_query, region)
+        failures: list[str] = []
+
+        # 1) Optional direct APIs, if the user has configured them already.
+        try:
+            api_name, api_rows, api_failures = await self._configured_api_search(
+                original_query, limit, self._settings_search_config())
+            failures.extend(api_failures)
+            if api_rows:
+                return ToolResult(output=f'Backend: {api_name}\n' + '\n'.join(
+                    f'{i}. {r["title"]}\n   {r["url"]}\n   {r["snippet"]}' for i, r in enumerate(api_rows, 1)))
+        except Exception as exc:
+            failures.append('Search API: ' + self._safe_reason(exc))
+
+        # 2) DDGS: individual, verified text backends only; no auto/all and no engine group.
+        query_variants = [original_query]
+        if re.search(r"\bwuko\b", original_query, re.I):
+            query_variants.append("WUKO cennik Polska")
+        simplified = re.sub(r"\b(?:19|20)\d{2}\b", " ", original_query)
+        simplified = re.sub(r"\b(?:za metr bieżący|za metr|metr bieżący|cena za metr|ceny za metr)\b", " ", simplified, flags=re.I)
+        simplified = re.sub(r"\s+", " ", simplified).strip(" ,;:-")
+        if len(simplified) >= 8 and all(simplified.casefold() != q.casefold() for q in query_variants):
+            query_variants.append(simplified)
+        try:
+            from ddgs import DDGS
+            from ddgs.engines import ENGINES
+            available = set(ENGINES.get('text', {}))
+            deadline = time.monotonic() + 9.0
+            attempted = 0
+            for query_index, search_query in enumerate(query_variants):
+                backend_candidates = self.DDGS_BACKENDS[:3] if query_index == 0 else self.DDGS_BACKENDS[:1]
+                for backend in backend_candidates:
+                    if backend not in available or attempted >= 5:
+                        continue
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.25:
+                        break
+                    attempted += 1
+                    timeout = min(2.8, remaining)
+                    def search_one(q=search_query, b=backend, t=timeout):
+                        with DDGS(timeout=t) as client:
+                            return list(client.text(q, region=safe_region, max_results=limit, backend=b))
+                    try:
+                        rows = await asyncio.wait_for(asyncio.to_thread(search_one), timeout=timeout + 0.45)
+                        normalized = self._normalize_rows(rows, limit)
+                        if normalized:
+                            note = f"\n[Query fallback: {search_query}]" if search_query != original_query else ''
+                            return ToolResult(output=f'Backend: DDGS / {backend}\n' + '\n'.join(
+                                f'{i}. {r["title"]}\n   {r["url"]}\n   {r["snippet"]}' for i, r in enumerate(normalized, 1)) + note)
+                        failures.append(f'DDGS {backend}: no_results')
+                    except Exception as exc:
+                        failures.append(f'DDGS {backend}: {self._safe_reason(exc)}')
+        except Exception as exc:
+            failures.append('DDGS unavailable: ' + self._safe_reason(exc))
+
+        # 3) Independent HTTP search channels: Bing RSS + Seznam HTML.
+        try:
+            http_rows, http_sources, http_failures = await self._http_search(original_query, limit)
+            failures.extend(http_failures)
+            if http_rows:
+                label = ' + '.join(http_sources)
+                return ToolResult(output=f'Backend: HTTP fallback ({label})\n' + '\n'.join(
+                    f'{i}. {r["title"]}\n   {r["url"]}\n   {r["snippet"]}' for i, r in enumerate(http_rows, 1)))
+        except Exception as exc:
+            failures.append('HTTP fallback: ' + self._safe_reason(exc))
+
+        detail = '; '.join(failures[:8]) or 'no_results'
+        return ToolResult.fail(
+            'search_backends_unavailable: web_search: wszystkie dostępne źródła wyszukiwania są chwilowo niedostępne '
+            f'({detail}). Nie ponawiaj web_search. Otwórz wyniki wyszukiwania przez browser_open_tab, następnie '
+            'odczytaj je browser_read_page(mode="ax"); jeśli znasz URL źródła, użyj web_fetch. '
+            'Nie wymyślaj wyników ani źródeł.'
+        )
+
 class ClipboardTool(BaseTool):
     name: str = 'clipboard'
     description: str = 'Schowek Linux: read lub write. Używa xclip/xsel; fallback Wayland wl-clipboard.'
@@ -318,13 +729,19 @@ class ClipboardTool(BaseTool):
 
 class BrowserEvalJSTool(BaseTool):
     name: str = 'browser_eval_js'
-    description: str = 'Uruchamia JS na aktywnej karcie roboczej Chromium przez CDP; zwraca wartość. Nie używaj na karcie Anonymous Agent.'
+    description: str = 'Uruchamia JS na aktywnej karcie roboczej przez wybrany backend CDP lub Firefox/Tor WebDriver BiDi; zwraca wartość. Nie używaj na karcie interfejsu Nemo.'
     parameters: ClassVar[dict] = {'type':'object','properties':{'script':{'type':'string'},'tab_index':{'type':'integer'},'frame_id':{'type':'string'},'timeout':{'type':'number','default':10}},'required':['script']}
     risk: RiskLevel = RiskLevel.MODERATE;egress: bool = True;reads_private_data: bool = True
     root:Path
     app_port:int|None=None
     async def execute(self,script='',tab_index=None,frame_id=None,timeout=10,**_):
         try:
+            try:
+                from app.tools.browser_bidi import _config, browser_eval_js_bidi
+                if _config()["engine"] == "bidi":
+                    return await browser_eval_js_bidi(script, self.app_port)
+            except Exception:
+                pass
             from app.tools.browser_cdp import _is_protected_url, get_browser_cdp_manager
             mgr=get_browser_cdp_manager(self.app_port)
             target=await mgr.get_target(tab_index)
