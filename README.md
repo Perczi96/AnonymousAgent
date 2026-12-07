@@ -18,11 +18,10 @@ Nemo is an independent project, not a cloud service and not a bundled LLM. Its l
 
 60-second walkthrough of Nemo running locally — Settings, Split-Screen live browser preview, and autonomous GitHub Trending research *(English subtitles)*:
 
-[
 
 https://github.com/user-attachments/assets/e72c9084-f67e-4654-8e51-c55496981cdd
 
-](https://github.com/Perczi96/AnonymousAgent/blob/main/assets/Demo_eng.MP4)
+(https://github.com/Perczi96/AnonymousAgent/blob/main/assets/Demo_eng.MP4)
 
 ## What makes Nemo different?
 
