@@ -113,3 +113,10 @@ These are project checks—not a complete security audit or cross-platform GUI t
 ## License and credits
 
 Anonymous Agent is licensed under **GNU GPL-3.0-or-later**. Nemo directly depends on **nanoMuse** (`nanomuse==1.0.9`), whose installed package metadata identifies its license as **GNU GPL-3.0-or-later**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for the project license and upstream attribution. Nemo is an independent project and is not endorsed by nanoMuse.
+
+## Support the Project
+
+[![Ko-fi — International / Cards / Apple Pay](https://img.shields.io/badge/Ko--fi-International%20%2F%20Cards%20%2F%20Apple%20Pay-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/perczi96)
+[![BuyCoffee.to — Poland / BLIK](https://img.shields.io/badge/BuyCoffee.to-Poland%20%2F%20BLIK-ff813f)](https://buycoffee.to/perczi96)
+
+The code is, and always will be, free and open source under **GPL-3.0**. If you need custom skills, workflows, or a configuration tailored to your needs, feel free to reach out via GitHub.
