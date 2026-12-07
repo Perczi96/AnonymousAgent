@@ -14,6 +14,16 @@ Nazwa **„Anonymous” domyślnie oznacza lokalne działanie aplikacji, brak wb
 
 Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołączonym LLM. „Lekki” oznacza niewielki narzut samego agenta i interfejsu. Zużycie RAM przez przeglądarkę i model zależy od zadania; lokalne uruchamianie LLM może wymagać znacznie mocniejszego sprzętu.
 
+## Demo
+
+60-sekundowy pokaz działania Nemo lokalnie — konfiguracja, podgląd przeglądarki na żywo (Split-Screen) i samodzielny research na GitHub Trending *(polskie napisy)*:
+
+
+
+https://github.com/user-attachments/assets/ddb936cb-641d-43a7-b17c-2ba9a6f338cc
+
+(https://github.com/Perczi96/AnonymousAgent/blob/main/assets/Demo_pl.MP4)
+
 ## Co wyróżnia Nemo?
 
 | Funkcja | Co robi |
