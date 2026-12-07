@@ -1,5 +1,9 @@
 [English README](README.md) · [Licencja](LICENSE) · [Atrybucja](NOTICE)
 
+<p align="center">
+  <img src="assets/banner.png" alt="Anonymous Agent — Nemo" width="100%">
+</p>
+
 # Anonymous Agent — Nemo
 
 **Wersja: 1.1.0**
