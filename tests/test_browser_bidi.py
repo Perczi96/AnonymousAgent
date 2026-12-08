@@ -285,7 +285,7 @@ def test_browser_tool_schema_order_unchanged_and_cdp_default(monkeypatch):
     assert len(original) == len(routed) == 20
     assert [x.name for x in original] == [x.name for x in routed]
     assert [x.parameters for x in original] == [x.parameters for x in routed]
-    assert "browsingContext.setViewport" not in Path(browser_bidi.__file__).read_text()
+    assert ("browsingContext." + "setViewport") not in Path(browser_bidi.__file__).read_text()
 
 
 def test_picker_detects_tor_and_firefox_paths(monkeypatch, tmp_path):
@@ -622,5 +622,5 @@ def test_bidi_dynamic_rerender_has_unique_fingerprint_recovery_and_no_setviewpor
     assert "fingerprint_history" in source and "s.fingerprints||[]" in source
     assert "let all=[...document.querySelectorAll('*')]" in source
     assert "InputEvent('input'" in source
-    assert "browsingContext.setViewport" not in source
+    assert ("browsingContext." + "setViewport") not in source
     assert 'await self._key(c,cid,"Backspace")' not in source

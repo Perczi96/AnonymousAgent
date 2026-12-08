@@ -208,6 +208,8 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "workspace_dir_name": getattr(sess, "workspace_dir_name", None) or getattr(getattr(sess, "workspace", None), "name", None) or str(sess.session_id),
             "interrupted": bool(getattr(sess, "interrupted", False)),
             "last_usage": getattr(sess, "last_usage", {}) or {},
+            "last_compression_summary": getattr(sess, "last_compression_summary", {}) or {},
+            "subagent_cards": getattr(sess, "subagent_cards", []) or [],
             "last_prompt_estimate": int(getattr(sess,"last_prompt_estimate",0) or 0),
             "messages": messages,
             "archived_messages": [(_dump_message(m) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],

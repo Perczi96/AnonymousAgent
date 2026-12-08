@@ -104,6 +104,8 @@ class BrowserCDPManager:
         self._page_revisions: dict[str, str] = {}
         self._element_fingerprints: dict[str, dict[int, str]] = {}
         self._read_snapshots: dict[str, tuple[str, str, str, str]] = {}
+        from app.tools.network_tap import NetworkTapStore
+        self.network_tap = NetworkTapStore()
 
     async def close(self) -> None:
         # Never close user's browser; only drop our cached WS sessions.
@@ -112,6 +114,7 @@ class BrowserCDPManager:
             self._sessions.clear()
             self._session_locks.clear()
             self._last_target_id = None
+            self.network_tap.clear()
         for s in sessions:
             try:
                 await s.close()
@@ -166,6 +169,7 @@ class BrowserCDPManager:
             self._read_snapshots.pop(target_id, None)
             self._element_fingerprints.pop(target_id, None)
             self._page_revisions.pop(target_id, None)
+            self.network_tap.clear(target_id)
         return out
 
     async def work_pages(self) -> list[dict[str, Any]]:
@@ -286,6 +290,10 @@ class BrowserCDPManager:
         await self._drop_session(target_id)
         sess = CDPSession(ws_url, timeout=8.0)
         await asyncio.wait_for(sess.connect(), timeout=8)
+        try:
+            await sess.call("Network.enable", {"maxTotalBufferSize": 1048576, "maxResourceBufferSize": 131072, "maxPostDataSize": 0}, timeout=4)
+        except Exception:
+            pass
         async with self._lock:
             self._sessions[target_id] = sess
             self._session_locks.setdefault(target_id, asyncio.Lock())
@@ -961,13 +969,14 @@ class BrowserNavigate(BaseTool):
 
 class BrowserReadPage(BaseTool):
     name: str = "browser_read_page"
-    description: str = "Czytaj stronę i klikalne ID. mode=outline daje szybki szkielet, mode=ax oszczędny Accessibility Tree z ID; scope zawęża odczyt. Po kliknięciu użyj diff=true zamiast ponownego pełnego odczytu."
+    description: str = "Czytaj stronę i klikalne ID; mode=network pokazuje przechwycone odpowiedzi JSON API."
     parameters: dict[str, Any] = {
         "type": "object",
         "properties": {
             "tab_index": {"type": "integer"},
             "max_chars": {"type": "integer", "description": "Limit znaków tekstu (domyślnie 8000)."},
-            "mode": {"type": "string", "enum": ["default", "ax", "outline"]},
+            "mode": {"type": "string", "enum": ["default", "ax", "outline", "diff", "network"]},
+            "network_id": {"type": "string", "description": "ID odpowiedzi JSON, np. n3."},
             "scope": {"type": "string"},
             "diff": {"type": "boolean"},
             "interactive_only": {"type": "boolean"},
@@ -983,17 +992,51 @@ class BrowserReadPage(BaseTool):
 
     async def execute(self, tab_index: int | None = None, max_chars: int = 8000, mode: str = "default",
                       scope: str | None = None, diff: bool = False, interactive_only: bool = False,
-                      **_: Any) -> ToolResult:
+                      network_id: str | None = None, **_: Any) -> ToolResult:
         try:
             mode = str(mode or "default").strip().lower()
-            if mode not in {"default", "ax", "outline"}:
-                return ToolResult.fail("Nieznany mode; użyj default, ax lub outline.")
+            if mode not in {"default", "ax", "outline", "diff", "network"}:
+                return ToolResult.fail("Nieznany mode; użyj default, ax, outline, diff lub network.")
+            if mode == "diff":
+                mode, diff = "default", True
             try:
                 max_chars = int(max_chars)
             except Exception:
                 max_chars = 8000
             max_chars = max(500, min(20000, max_chars))
             mgr = get_browser_cdp_manager(self._app_port)
+            if mode == "network":
+                async def _network_read(sess, target):
+                    target_id = str(target.get("id") or "")
+                    # A harmless command drains events already queued on the CDP socket.
+                    await sess.call("Network.enable", {"maxTotalBufferSize": 1048576, "maxResourceBufferSize": 131072, "maxPostDataSize": 0}, timeout=4)
+                    events = list(getattr(sess, "events", []) or [])
+                    store = mgr.network_tap
+                    for event in events:
+                        method = event.get("method", "")
+                        params = event.get("params") or {}
+                        request_id = str(params.get("requestId") or "")
+                        if not request_id:
+                            continue
+                        if method == "Network.requestWillBeSent":
+                            request = params.get("request") or {}
+                            store.queue_request(target_id, request_id, request.get("method", "GET"), request.get("url", ""), params.get("type", ""))
+                        elif method == "Network.responseReceived":
+                            response = params.get("response") or {}
+                            store.queue_response(target_id, request_id, response.get("status", 0), response.get("mimeType", ""), response.get("encodedDataLength", 0))
+                        elif method == "Network.loadingFinished":
+                            store.mark_complete(target_id, request_id, params.get("encodedDataLength", 0))
+                        elif method == "Network.loadingFailed":
+                            store.drop_request(target_id, request_id)
+                    for request_id in store.pending_ids(target_id):
+                        try:
+                            result = await sess.call("Network.getResponseBody", {"requestId": request_id}, timeout=4)
+                            store.record_body(target_id, request_id, result.get("body", ""), bool(result.get("base64Encoded")))
+                        except Exception:
+                            continue
+                    return store.render(target_id, network_id, str(scope or ""))
+                output = await mgr.with_page(tab_index, _network_read)
+                return ToolResult(output=str(output))
             if mode in {"ax", "outline"} or scope:
                 from app.tools.browser_read_light import read_light
                 result = await read_light(mgr, tab_index, mode, str(scope or ""), bool(diff), bool(interactive_only), max_chars)

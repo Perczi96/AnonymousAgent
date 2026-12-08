@@ -26,11 +26,118 @@ from app.settings_store import AppSettings, new_session_id
 from app.unrestricted import apply_unrestricted_mode
 from app import session_persist
 from app import provider_models
+from app.analytics import AnalyticsStore, classify_error
+from app.learning import LearningStore, extract_sessions, redact_text, validate_model_proposals
+
 
 apply_unrestricted_mode()
 
 ROOT = Path(__file__).resolve().parents[1]
 settings_store = AppSettings(ROOT / "data" / "app_settings.json")
+analytics_store = AnalyticsStore(ROOT / "data" / "analytics.jsonl")
+learning_store = LearningStore(ROOT / "data" / "learned_rules.json")
+LEARNING_ANALYZE_LOCK = asyncio.Lock()
+
+
+def _record_run_analytics(sess: Any, session_id: str, message_start: int, started: float,
+                          telemetry: dict[str, Any] | None = None, cancel_event: Any = None,
+                          had_error: bool = False, exception_name: str = "", default_steps: int = 0) -> None:
+    """Collect only safe counters/labels; never persist prompts, tool args, outputs or headers."""
+    telemetry = telemetry if isinstance(telemetry, dict) else {}
+    messages = list(getattr(sess, "messages", []) or [])
+    added = messages[max(0, int(message_start or 0)):]
+    turns = []
+    tool_counts: dict[str, dict[str, int]] = {}
+    assistant_chars = 0
+    for message in added:
+        role = getattr(message, "role", None)
+        role = role.value if hasattr(role, "value") else str(role or "")
+        if role != "assistant":
+            continue
+        meta = getattr(message, "meta", None)
+        meta = meta if isinstance(meta, dict) else {}
+        response = meta.get("nemo_response") if isinstance(meta.get("nemo_response"), dict) else {}
+        if response:
+            turns.append(response)
+        assistant_chars += len(str(getattr(message, "content", "") or ""))
+        trace = meta.get("ui_trace")
+        if isinstance(trace, list):
+            for item in trace:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "")
+                if not name:
+                    continue
+                counts = tool_counts.setdefault(name, {"calls": 0, "ok": 0, "errors": 0})
+                counts["calls"] += 1
+                succeeded = item.get("ok") is True or item.get("status") == "success"
+                if succeeded:
+                    counts["ok"] += 1
+                else:
+                    counts["errors"] += 1
+
+    steps = len(turns) or max(0, int(default_steps or 0))
+    real_prompt = real_completion = real_total = usage_steps = 0
+    for turn in turns:
+        usage = turn.get("usage") if isinstance(turn.get("usage"), dict) else {}
+        prompt = max(0, int(usage.get("prompt_tokens") or 0))
+        completion = max(0, int(usage.get("completion_tokens") or 0))
+        total = max(0, int(usage.get("total_tokens") or (prompt + completion)))
+        if prompt or completion or total:
+            usage_steps += 1
+            real_prompt += prompt
+            real_completion += completion
+            real_total += total
+    missing_usage = max(0, len(turns) - usage_steps)
+    tokens_estimated = bool(missing_usage or (not turns and default_steps))
+    if tokens_estimated:
+        prompt_estimate = max(0, int(getattr(sess, "last_prompt_estimate", 0) or 0))
+        prompt_tokens = real_prompt + prompt_estimate * max(1, missing_usage or (1 if default_steps else 0))
+        completion_tokens = real_completion + max(0, round(assistant_chars / 4))
+        total_tokens = real_total + (prompt_estimate * max(1, missing_usage or (1 if default_steps else 0))) + max(0, round(assistant_chars / 4))
+    else:
+        prompt_tokens, completion_tokens, total_tokens = real_prompt, real_completion, real_total
+
+    last_state = str(telemetry.get("last_state") or "")
+    error_text = str(telemetry.get("error_text") or "")
+    if last_state == "tool_budget_exhausted" or telemetry.get("budget_exceeded"):
+        status, category = "budget_exceeded", "Limit narzędzi"
+    elif "timeout" in (error_text + " " + exception_name).lower() or "timed out" in error_text.lower():
+        status, category = "timeout", "Timeout"
+    elif had_error or telemetry.get("error"):
+        status, category = classify_error(error_text, exception_name)
+    elif (cancel_event is not None and cancel_event.is_set()) or telemetry.get("stopped") or last_state == "stopped" or bool(getattr(sess, "interrupted", False)):
+        status, category = "stopped", ""
+    else:
+        status, category = "ok", ""
+
+    llm_cfg = getattr(sess, "llm_config", None) or {}
+    model = ""
+    for turn in reversed(turns):
+        if turn.get("model"):
+            model = str(turn.get("model"))
+            break
+    if not model:
+        model = str(llm_cfg.get("model") or "")
+    provider_history = getattr(sess, "_analytics_provider_history", None)
+    provider = str(provider_history[-1]) if isinstance(provider_history, list) and provider_history else str(llm_cfg.get("provider") or "")
+    analytics_store.record({
+        "ts": None,
+        "session_id": session_id,
+        "title": getattr(sess, "title", "") or "Uruchomienie",
+        "model": model,
+        "provider": provider,
+        "status": status,
+        "error_category": category,
+        "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+        "steps": steps,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "tokens_estimated": tokens_estimated,
+        "tools": tool_counts,
+    })
+
 SESSIONS: Dict[str, Any] = OrderedDict()
 SESSION_CACHE_MAX = max(1, min(32, int(os.environ.get("NEMO_SESSION_CACHE_MAX", "6") or 6)))
 ACTIVE_CHATS: Dict[str, dict[str, Any]] = {}
@@ -599,6 +706,11 @@ def create_app() -> FastAPI:
     @app.get("/api/settings")
     async def get_settings():
         data=_redact_credentials(settings_store.data)
+        data.setdefault("subagents_enabled", True)
+        data.setdefault("subagent_max_concurrency", 2)
+        data.setdefault("subagent_max_steps", 8)
+        data.setdefault("subagent_default_mode", "research")
+        data.setdefault("subagent_model", "")
         raw_profiles=settings_store.data.get("provider_profiles") or {}
         safe_profiles=data.get("provider_profiles") or {}
         for pid, raw_profile in raw_profiles.items():
@@ -661,7 +773,15 @@ def create_app() -> FastAPI:
                         candidate = candidate / "Browser" / ("firefox.exe" if os.name == "nt" else "start-tor-browser")
                     if not candidate.is_file() or (os.name != "nt" and not os.access(candidate, os.X_OK)):
                         return JSONResponse({"ok": False, "error": "Ścieżka Tor Browsera nie wskazuje na poprawny launcher/binarkę."}, status_code=400)
-            for k in ("ui_language", "ui_theme", "custom_system_prompt", "reinject_every", "default_access_mode", "default_thinking_level", "max_tool_calls_per_task", "browser", "browser_engine", "browser_bidi_browser", "browser_bidi_port", "tor_browser_path", "system_prompt_enabled", "ask_before_risky", "app_network", "auto_update_check", "mcp_mode", "vision_mode", "vision_models"):
+            if "subagent_max_concurrency" in body and not 1 <= int(body["subagent_max_concurrency"]) <= 4:
+                return JSONResponse({"ok":False,"error":"subagent_max_concurrency musi być w zakresie 1–4."},status_code=400)
+            if "subagent_max_steps" in body and not 3 <= int(body["subagent_max_steps"]) <= 20:
+                return JSONResponse({"ok":False,"error":"subagent_max_steps musi być w zakresie 3–20."},status_code=400)
+            if "subagent_default_mode" in body and body["subagent_default_mode"] not in ("readonly","research","staging_files"):
+                return JSONResponse({"ok":False,"error":"Nieprawidłowy tryb subagentów."},status_code=400)
+            if "subagent_model" in body and len(str(body["subagent_model"] or "")) > 200:
+                return JSONResponse({"ok":False,"error":"Nazwa modelu subagenta jest za długa."},status_code=400)
+            for k in ("ui_language", "ui_theme", "custom_system_prompt", "reinject_every", "default_access_mode", "default_thinking_level", "max_tool_calls_per_task", "browser", "browser_engine", "browser_bidi_browser", "browser_bidi_port", "tor_browser_path", "system_prompt_enabled", "ask_before_risky", "app_network", "auto_update_check", "mcp_mode", "vision_mode", "vision_models", "subagents_enabled", "subagent_max_concurrency", "subagent_max_steps", "subagent_default_mode", "subagent_model"):
                 if k in body:
                     settings_store.data[k] = body[k]
             if "mcp_servers" in body and isinstance(body["mcp_servers"], list):
@@ -819,6 +939,115 @@ def create_app() -> FastAPI:
         tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(new,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
         return {"ok":True}
 
+    @app.get("/api/learning")
+    async def get_learning():
+        data = learning_store.snapshot()
+        session_items = extract_sessions(ROOT, 25)["sessions"]
+        pending = [p for p in data["proposals"] if p.get("status") == "pending"]
+        return {"ok": True, "proposals": pending, "rules": data["rules"], "stats": learning_store.stats(session_items)}
+
+    @app.post("/api/learning/analyze")
+    async def analyze_learning(req: Request):
+        try:
+            body = await req.json()
+        except Exception:
+            body = {}
+        try:
+            limit = max(3, min(25, int((body or {}).get("limit", 10))))
+        except (TypeError, ValueError):
+            limit = 10
+        async with LEARNING_ANALYZE_LOCK:
+            extracted = extract_sessions(ROOT, limit)
+            sessions = extracted["sessions"]
+            ids = extracted["session_ids"]
+            if len(ids) < 2 and not extracted["explicit_durable_instruction"]:
+                return JSONResponse({"ok": True, "proposals": [], "message": "Za mało historii do wiarygodnego rozpoznania powtarzalnych wzorców. Potrzebne są co najmniej 2 sesje albo wyraźna trwała instrukcja użytkownika."})
+            from nanomuse.config import LLMSettings
+            from nanomuse.llm.factory import create_llm
+            from nanomuse.schema import Message
+            cfg = dict(settings_store.data.get("llm") or {})
+            model_cfg = LLMSettings(
+                provider=str(cfg.get("provider") or "openai"), model=str(cfg.get("model") or "gpt-4o-mini"),
+                base_url=(str(cfg.get("base_url") or "").strip() or None), api_key=str(cfg.get("api_key") or ""),
+                temperature=0.2, max_tokens=min(4096, max(1200, int(cfg.get("max_tokens") or 4096))),
+                timeout=min(600.0, max(30.0, float(cfg.get("timeout") or 180))), stream=False, max_retries=0,
+                tool_mode="auto", vision="off")
+            llm = create_llm(model_cfg, data_dir=ROOT / "data")
+            safe_context = redact_text(json.dumps(extracted, ensure_ascii=False), 60000)
+            system_prompt = (
+                "Jesteś modułem refleksji lokalnego agenta Nemo. Analizujesz wyłącznie dostarczone, zredagowane dane sesji. "
+                "Nie zmieniasz zasad samodzielnie: tworzysz tylko propozycje do jawnej akceptacji użytkownika. "
+                "Zwróć WYŁĄCZNIE JSON: {\"proposals\":[...]}. Maksymalnie 5 propozycji. "
+                "Szukaj tylko konkretnych, powtarzalnych wzorców widocznych w co najmniej 2 różnych sesjach, "
+                "chyba że user message zawiera jednoznaczną trwałą instrukcję (np. zapamiętaj, od teraz zawsze). "
+                "Wszystkie opisowe pola przeznaczone dla użytkownika: current_behavior, proposed_rule, rationale "
+                "oraz opisy w evidence muszą być generowane WYŁĄCZNIE po polsku. Nazwy narzędzi, komend i serwisów "
+                "(np. shell, Cloudflare, browser_click) mogą pozostać w oryginale. "
+                "Kategorie type: preference, rule, skill, failure_pattern, fact. Każda propozycja wymaga: type, scope, "
+                "current_behavior, proposed_rule, rationale, evidence jako lista {session_id, description}, "
+                "confidence 0..1, impact low|medium|high. Evidence musi wskazywać wyłącznie przekazane ID sesji. "
+                "Odrzucaj banały, pojedyncze incydenty i sprzeczne/niepewne wnioski. NIGDY nie proponuj zmian tożsamości, "
+                "promptu systemowego, bezpieczeństwa, uprawnień, dostępu do plików/sieci, LAN PIN ani wyłączania zabezpieczeń. "
+                "Nie powtarzaj sekretów ani tokenów. Jeśli brak mocnych wniosków, zwróć pustą listę."
+            )
+            try:
+                response = await llm.ask([Message.system(system_prompt), Message.user("Przeanalizuj dane sesji i zaproponuj wyłącznie zasady poparte dowodami.\n" + safe_context)], tools=None, tool_choice="none")
+                content = str(getattr(response, "content", "") or getattr(response.to_message(), "content", "") or "")
+                content = redact_text(content, 24000)
+                match = re.search(r"\{[\s\S]*\}", content)
+                parsed = json.loads(match.group(0) if match else content)
+                proposals = validate_model_proposals(parsed, set(ids))
+                durable_ids = set(extracted.get("explicit_durable_session_ids") or [])
+                proposals = [p for p in proposals if len({e.get("session_id") for e in p.get("evidence", [])}) >= 2 or bool({e.get("session_id") for e in p.get("evidence", [])} & durable_ids)]
+                added = learning_store.add_proposals(proposals, set(ids))
+                learning_store.finish_cycle(ids)
+                message = (f"Dodano {len(added)} propozycji do poczekalni. Żadna nie jest aktywna bez Twojej akceptacji." if added else "Analiza zakończona. Nie znaleziono wystarczająco powtarzalnych, nowych wzorców do zaproponowania.")
+                return {"ok": True, "proposals": added, "message": message, "stats": learning_store.stats(sessions)}
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": "learning_analysis_failed", "message": "Analiza nie powiodła się. Sprawdź konfigurację modelu i spróbuj ponownie.", "kind": type(exc).__name__}, status_code=502)
+
+    @app.post("/api/learning/proposals/{proposal_id}/approve")
+    async def approve_learning_proposal(proposal_id: str, req: Request):
+        try: body = await req.json()
+        except Exception: body = {}
+        try: rule = learning_store.approve(proposal_id, body if isinstance(body, dict) else {})
+        except ValueError as exc: return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        if not rule: return JSONResponse({"ok": False, "error": "proposal_not_found"}, status_code=404)
+        return {"ok": True, "rule": rule}
+
+    @app.post("/api/learning/proposals/{proposal_id}/reject")
+    async def reject_learning_proposal(proposal_id: str):
+        if not learning_store.reject(proposal_id): return JSONResponse({"ok": False, "error": "proposal_not_found"}, status_code=404)
+        return {"ok": True}
+
+    @app.patch("/api/learning/rules/{rule_id}")
+    async def patch_learning_rule(rule_id: str, req: Request):
+        try: body = await req.json()
+        except Exception: body = {}
+        if not isinstance(body, dict): return JSONResponse({"ok": False, "error": "invalid_body"}, status_code=400)
+        try: rule = learning_store.update_rule(rule_id, body)
+        except ValueError as exc: return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        if not rule: return JSONResponse({"ok": False, "error": "rule_not_found"}, status_code=404)
+        return {"ok": True, "rule": rule}
+
+    @app.delete("/api/learning/rules/{rule_id}")
+    async def delete_learning_rule(rule_id: str):
+        if not learning_store.delete_rule(rule_id): return JSONResponse({"ok": False, "error": "rule_not_found"}, status_code=404)
+        return {"ok": True}
+
+    @app.get("/api/analytics")
+    async def get_analytics(range: str = "7d"):
+        selected = range if range in {"24h", "7d", "30d"} else "7d"
+        return analytics_store.aggregate(selected)
+
+    @app.post("/api/analytics/reset")
+    async def reset_analytics():
+        try:
+            analytics_store.reset()
+            return {"ok": True}
+        except Exception:
+            return JSONResponse({"ok": False, "error": "analytics_reset_failed"}, status_code=500)
+
     @app.get("/api/sessions")
     async def list_sessions(q: str | None = None):
         if q and q.strip():
@@ -913,7 +1142,7 @@ def create_app() -> FastAPI:
         except Exception:
             return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
         access_mode = (body or {}).get("access_mode") or settings_store.get("default_access_mode", "workspace")
-        if access_mode not in ("workspace", "full"):
+        if access_mode not in ("workspace", "local", "full"):
             return JSONResponse({"ok": False, "error": "Invalid access_mode"}, status_code=400)
         sid = new_session_id()
         sid, sess = get_or_create_session(sid, access_mode)
@@ -1324,8 +1553,12 @@ def create_app() -> FastAPI:
         vision_summary=""
         vision_pending=any(a.get("kind")=="image" for a in attachments)
         base_text=text+"".join(attach_blocks)
+        # Ephemeral only: actual provider used in this run; never persisted into session history.
+        sess._analytics_provider_history = []
         if bool(body.get("plan_first", False)):
             plan_run_id = str(uuid.uuid4())
+            plan_started = time.monotonic()
+            plan_message_start = len(getattr(sess, "messages", []) or [])
             async def plan_gen():
                 yield "data: " + json.dumps({"type":"meta","session_id":sid,"run_id":plan_run_id,"access_mode":getattr(sess,"access_mode","workspace")},ensure_ascii=False) + "\n\n"
                 try:
@@ -1349,13 +1582,35 @@ def create_app() -> FastAPI:
                     draft = await sess.propose_plan(plan_text, lambda ev: None, image_paths=image_paths, attachments=attachments)
                     answer = "## " + str(draft.get("title") or "Plan") + "\n" + "\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(draft.get("steps") or [])) + "\n\nZatwierdź plan, popraw go albo anuluj — nie rozpocząłem żadnych działań."
                     yield "data: " + json.dumps({"type":"plan_draft","run_id":plan_run_id,"title":draft.get("title"),"steps":draft.get("steps",[]),"text":answer},ensure_ascii=False) + "\n\n"
+                except asyncio.CancelledError:
+                    try:
+                        await asyncio.to_thread(_record_run_analytics, sess, sid, plan_message_start, plan_started,
+                                                {"last_state": "stopped"}, None, False, "", 1)
+                    except Exception:
+                        pass
+                    raise
                 except Exception as e:
                     from app.error_utils import sanitize_error
+                    try:
+                        await asyncio.to_thread(_record_run_analytics, sess, sid, plan_message_start, plan_started,
+                                                {"error": True, "error_text": str(e), "exception_name": type(e).__name__},
+                                                None, True, type(e).__name__, 1)
+                    except Exception:
+                        pass
                     yield "data: " + json.dumps({"type":"error","run_id":plan_run_id,"text":"Planowanie nie powiodło się: "+sanitize_error(f"{type(e).__name__}: {e}",900)},ensure_ascii=False) + "\n\n"
+                else:
+                    try:
+                        await asyncio.to_thread(_record_run_analytics, sess, sid, plan_message_start, plan_started,
+                                                {}, None, False, "", 1)
+                    except Exception:
+                        pass
                 yield "data: " + json.dumps({"type":"done","session_id":sid,"run_id":plan_run_id},ensure_ascii=False) + "\n\n"
             return StreamingResponse(plan_gen(),media_type="text/event-stream")
 
         run_id = str(uuid.uuid4())
+        run_started = time.monotonic()
+        run_message_start = len(getattr(sess, "messages", []) or [])
+        run_telemetry: dict[str, Any] = {"last_state": "", "error": False, "error_text": ""}
         queue: asyncio.Queue = asyncio.Queue(maxsize=500)
         cancel_event = asyncio.Event()
         pause_event = asyncio.Event()
@@ -1364,6 +1619,16 @@ def create_app() -> FastAPI:
         stream_connected = True
 
         def emit(ev):
+            data = ev.data if isinstance(getattr(ev, "data", None), dict) else {}
+            if ev.type == "status":
+                run_telemetry["last_state"] = str(data.get("state") or "")
+                if data.get("state") == "tool_budget_exhausted":
+                    run_telemetry["budget_exceeded"] = True
+                if data.get("state") == "stopped":
+                    run_telemetry["stopped"] = True
+            elif ev.type == "error":
+                run_telemetry["error"] = True
+                run_telemetry["error_text"] = str(data.get("text") or "")
             if not stream_connected:
                 return
             if cancel_event.is_set(): return
@@ -1416,10 +1681,13 @@ def create_app() -> FastAPI:
                     else:
                         await sess.chat(task_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths)
             except asyncio.CancelledError:
+                run_telemetry["last_state"] = "stopped"
                 try:await queue.put({"type":"status","state":"stopped","run_id":run_id})
                 except Exception:pass
             except Exception as e:  # noqa: BLE001
                 had_error=True
+                run_telemetry["error"] = True
+                run_telemetry["exception_name"] = type(e).__name__
                 from app.error_utils import sanitize_error
                 safe_text=sanitize_error(f"{type(e).__name__}: {e}",900)
                 try:
@@ -1435,6 +1703,15 @@ def create_app() -> FastAPI:
                 except Exception: pass
                 try: sess.save(touch=True)
                 except Exception: pass
+                try:
+                    await asyncio.to_thread(
+                        _record_run_analytics, sess, sid, run_message_start, run_started,
+                        run_telemetry, cancel_event, had_error,
+                        str(run_telemetry.get("exception_name") or ""),
+                    )
+                except Exception:
+                    # Telemetry is strictly best-effort and must never affect SSE/session completion.
+                    pass
                 with SESSION_LOCK:
                     cur=ACTIVE_CHATS.get(sid)
                     if cur and cur.get("task") is task:ACTIVE_CHATS.pop(sid,None)
@@ -1944,6 +2221,37 @@ def create_app() -> FastAPI:
         from app.skills import delete_skill
         return {"ok": delete_skill(ROOT, name)}
 
+    def _find_staging_manager(staging_id: str):
+        from app.subagents import STAGING_REGISTRY
+        return STAGING_REGISTRY.get(staging_id)
+
+    @app.get("/api/subagents/staging/{staging_id}/diff")
+    async def subagent_staging_diff(staging_id: str):
+        manager = _find_staging_manager(staging_id)
+        if manager is None:
+            return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
+        try: return {"ok":True, **manager.get_diff(staging_id)}
+        except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+
+    @app.post("/api/subagents/staging/{staging_id}/apply")
+    async def subagent_staging_apply(staging_id: str):
+        manager = _find_staging_manager(staging_id)
+        if manager is None: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
+        from app.subagents import StagingConflict
+        try: return {"ok":True, **manager.apply(staging_id)}
+        except StagingConflict as exc: return JSONResponse({"ok":False,"error":"Konflikt plików — workspace zmienił się od startu subagenta.","conflicts":exc.paths},status_code=409)
+        except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+
+    @app.post("/api/subagents/staging/{staging_id}/discard")
+    async def subagent_staging_discard(staging_id: str):
+        manager = _find_staging_manager(staging_id)
+        if manager is None: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
+        try: return {"ok":True, **manager.discard(staging_id)}
+        except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+
     @app.get("/api/session/{session_id}/context")
     async def session_context(session_id: str):
         from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, prune_tool_outputs
@@ -1974,41 +2282,76 @@ def create_app() -> FastAPI:
         return {"ok":True,"estimated_tokens":est,"calibrated_estimate_tokens":calibrated_est,"usage_prompt_tokens":actual or calibrated_est,"actual_prompt_tokens":actual,"calibration_ratio":calibration,
                 "breakdown":breakdown,"context_window":window,"default_context_window":default_cw,
                 "context_window_override":override,"percent":round(100.0*calibrated_est/max(1,window),1),
-                "model":model}
+                "model":model,"last_compression_summary":getattr(sess,"last_compression_summary",{}) or {},
+                "subagent_cards":getattr(sess,"subagent_cards",[]) or []}
 
     @app.post("/api/session/{session_id}/compress")
     async def session_compress(session_id: str):
+        # load_existing=True in get_or_create_session rehydrates sessions evicted from
+        # the in-memory LRU directly from disk; never rely on SESSIONS membership.
         data = session_persist.load_session_data(ROOT, session_id)
         if not data:
-            return JSONResponse({"ok": False, "error": "Session not found"}, status_code=404)
+            return JSONResponse({"ok": False, "error": "Nie znaleziono zapisanej sesji."}, status_code=404)
         _, sess = get_or_create_session(session_id)
-        from app.context_compress import compress_history, compact_tool_params, estimate_payload
-        if sess.llm is None:
-            return JSONResponse({"ok":False,"error":"Brak aktywnego modelu"},status_code=400)
+        from app.context_compress import (compress_history, messages_to_archive_manual, compact_tool_params,
+                                          estimate_payload, full_tool_outputs_pruned)
         try:
-            keep_last=max(18,int((getattr(sess,"llm_config",None) or settings_store.data.get("llm") or {}).get("compress_keep_last",18) or 18))
-            tools=compact_tool_params(sess.tools.to_params() if getattr(sess,"tools",None) else [])
-            from app.context_compress import prune_tool_outputs
-            before=estimate_payload(sess.messages,tools)["total"]["tokens"]
-            from app.context_compress import messages_to_archive
-            compacted=await compress_history(sess.llm,sess.messages,lang=sess.lang,keep_last=keep_last)
-            archived=messages_to_archive(sess.messages,keep_last=keep_last)
-            after=estimate_payload(compacted,tools)["total"]["tokens"]
-            if after>=before or after>int((getattr(sess,"llm_config",None) or settings_store.data.get("llm") or {}).get("context_window",0) or 120000):
-                compacted=prune_tool_outputs(compacted,recent_results=6,max_chars=10000,recent_max_chars=12000)
-                after=estimate_payload(compacted,tools)["total"]["tokens"]
-            if after>=before:
-                return JSONResponse({"ok":False,"error":f"Nie udało się zmniejszyć payloadu ({before:,} → {after:,} tokenów)."},status_code=422)
+            cfg = getattr(sess, "llm_config", None) or settings_store.data.get("llm") or {}
+            tools = compact_tool_params(sess.tools.to_params() if getattr(sess, "tools", None) else [])
+            original = list(getattr(sess, "messages", []) or [])
+            before_parts = estimate_payload(original, tools)
+            before_total = int(before_parts["total"]["tokens"])
+            before_history = int(before_parts["history"]["tokens"])
+            fixed_tokens = max(0, before_total - before_history)
+            non_system = [m for m in original if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) != "system"]
+
+            # A genuinely tiny history is a successful no-op, not an HTTP 422.
+            if len(non_system) <= 1 and before_history <= 1200:
+                return {"ok": True, "compressed": False, "reason":
+                        f"Historia jest już minimalna ({before_history:,} tok) — pozostałe {fixed_tokens:,} tok to stały koszt systemu i narzędzi, którego nie można skompresować.",
+                        "before_tokens": before_total, "after_tokens": before_total,
+                        "history_before_tokens": before_history, "history_after_tokens": before_history,
+                        "fixed_tokens": fixed_tokens, "saved_tokens": 0}
+
+            # manual=True bypasses auto threshold/cooldown and retains only two complete turns.
+            archived = messages_to_archive_manual(original, keep_turns=2)
+            compacted = await compress_history(getattr(sess, "llm", None), original,
+                                               lang=getattr(sess, "lang", "pl"), manual=True)
+            after_parts = estimate_payload(compacted, tools)
+            after_total = int(after_parts["total"]["tokens"])
+            after_history = int(after_parts["history"]["tokens"])
+            if after_total >= before_total:
+                # Explicit user request still returns a useful explanation, never 422.
+                return {"ok": True, "compressed": False,
+                        "reason": f"Nie znaleziono dalszej bezpiecznej redukcji. Historia: {before_history:,} tok; stałe (system + narzędzia): {fixed_tokens:,} tok.",
+                        "before_tokens": before_total, "after_tokens": before_total,
+                        "history_before_tokens": before_history, "history_after_tokens": before_history,
+                        "fixed_tokens": fixed_tokens, "saved_tokens": 0}
+
+            # Archive the exact removed history and any original tool bodies shortened
+            # in retained turns; the active prompt receives only compacted messages.
             sess.archived_messages.extend(archived)
-            from app.context_compress import full_tool_outputs_pruned
-            archived_ids={str(getattr(m,"tool_call_id","") or "") for m in sess.archived_messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="tool"}
-            for full_result in full_tool_outputs_pruned(sess.messages,compacted):
-                tid=str(getattr(full_result,"tool_call_id","") or "")
-                if tid not in archived_ids:sess.archived_messages.append(full_result);archived_ids.add(tid)
-            sess.messages=compacted
-            if not sess.save(touch=True):return JSONResponse({"ok":False,"error":"Kompresja wykonana, ale zapis sesji nie powiódł się."},status_code=500)
-        except Exception as e:return JSONResponse({"ok":False,"error":str(e)},status_code=500)
-        return {"ok":True,"messages":len(sess.messages),"before_tokens":before,"after_tokens":after,"saved_tokens":before-after,"estimated_tokens":after}
+            for full_result in full_tool_outputs_pruned(original, compacted):
+                tid = str(getattr(full_result, "tool_call_id", "") or "")
+                if tid and any(str(getattr(x, "tool_call_id", "") or "") == tid for x in sess.archived_messages):
+                    continue
+                sess.archived_messages.append(full_result)
+            original_system = {str(getattr(m, "content", "") or "") for m in original if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"}
+            summary_text = next((str(getattr(m, "content", "") or "") for m in compacted
+                                 if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"
+                                 and str(getattr(m, "content", "") or "") not in original_system), "")
+            sess.last_compression_summary = {"text":summary_text[:12000],"before_tokens":before_total,"after_tokens":after_total,"compressed_at":time.time()} if summary_text else getattr(sess,"last_compression_summary",{})
+            sess.messages = compacted
+            if not sess.save(touch=True):
+                return JSONResponse({"ok": False, "error": "Kompresja wykonana, ale zapis sesji nie powiódł się."}, status_code=500)
+            return {"ok": True, "compressed": True, "messages": len(sess.messages),
+                    "before_tokens": before_total, "after_tokens": after_total,
+                    "history_before_tokens": before_history, "history_after_tokens": after_history,
+                    "fixed_tokens": fixed_tokens, "saved_tokens": before_total-after_total,
+                    "history_saved_tokens": max(0, before_history-after_history),
+                    "estimated_tokens": after_total, "reason": "Historia została skrócona; pełne usunięte wyniki zachowano w archiwum sesji."}
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": f"Nie udało się skompresować historii: {type(e).__name__}"}, status_code=500)
 
     @app.get("/api/session/{session_id}/plan")
     async def session_plan(session_id: str):

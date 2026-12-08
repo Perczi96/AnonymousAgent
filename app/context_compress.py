@@ -100,7 +100,9 @@ def _recent_cut(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> int:
     non_system=[i for i,m in enumerate(messages) if _role(m)!='system']
     if len(non_system)<=keep_last:return len(messages)
     users=[i for i,m in enumerate(messages) if _role(m)=='user']
-    if len(users)<=3:return 0
+    # Auto mode is intentionally conservative: only compress when there is at
+    # least one complete turn older than the six turns we promise to retain.
+    if len(users)<=6:return 0
     # Keep six complete user turns (their assistant/tool cycles remain together).
     cut=users[-6]
     # Ensure no tool result or assistant call is split at the retained boundary.
@@ -165,9 +167,12 @@ def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000) -> str:
     title='## Mechaniczny skrót wcześniejszej historii (fallback)\n' if lang=='pl' else '## Mechanical history summary (fallback)\n'
     return title+result
 
-async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_last: int=DEFAULT_KEEP_LAST) -> list[Any]:
+async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_last: int=DEFAULT_KEEP_LAST, manual: bool=False) -> list[Any]:
     from nanomuse.schema import Message
     if not messages:return messages
+    if manual:
+        compacted, _archived = await compress_history_manual(llm, messages, lang=lang, keep_turns=2)
+        return compacted
     cut=_recent_cut(messages,keep_last)
     if cut<=0 or cut>=len(messages):
         # If recent history itself is oversized, prune older tool results in a copy.
@@ -205,3 +210,101 @@ async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_l
         out.extend(other_systems)
         out.append(Message.system(summary));out.extend(prune_tool_outputs(recent,recent_results=6,max_chars=1000,recent_max_chars=12000))
     return out
+
+
+def _manual_recent_cut(messages: list[Any], keep_turns: int = 2) -> int:
+    """Return a user-turn boundary, retaining only the newest complete turns."""
+    users = [i for i, m in enumerate(messages or []) if _role(m) == "user"]
+    keep = max(1, min(2, int(keep_turns or 2)))
+    if len(users) <= keep:
+        return 0
+    cut = users[-keep]
+    # The boundary is always at a user message, so every preceding assistant/tool
+    # cycle stays together in the archived segment.
+    return cut
+
+
+def messages_to_archive_manual(messages: list[Any], keep_turns: int = 2) -> list[Any]:
+    cut = _manual_recent_cut(messages, keep_turns)
+    return [copy.deepcopy(m) for m in (messages or [])[:cut] if _role(m) != "system"]
+
+
+def _manual_shrink_tool_results(messages: list[Any], limit: int = 700) -> list[Any]:
+    """Copy and cap every tool result without removing its tool_call_id/message."""
+    copied = copy.deepcopy(messages or [])
+    limit = max(240, int(limit))
+    for message in copied:
+        if _role(message) != "tool":
+            continue
+        text = str(getattr(message, "content", "") or "")
+        if len(text) <= limit:
+            continue
+        head = max(160, limit - 220)
+        tail = min(140, max(40, limit - head))
+        omitted = max(0, len(text) - head - tail)
+        try:
+            message.content = ("[WYNIK NARZĘDZIA SKRÓCONY — pełna odpowiedź zachowana w archiwum lokalnym]\n"
+                              + text[:head] + f"\n[… pominięto {omitted} znaków …]\n" + text[-tail:])
+        except Exception:
+            pass
+    return copied
+
+
+async def compress_history_manual(llm: Any, messages: list[Any], lang: str = "pl",
+                                  keep_turns: int = 2) -> tuple[list[Any], list[Any]]:
+    """Aggressive user-requested compaction; returns compact messages and full archived prefix."""
+    from nanomuse.schema import Message
+    if not messages:
+        return messages, []
+    cut = _manual_recent_cut(messages, keep_turns)
+    first_system = next((m for m in messages if _role(m) == "system"), None)
+    other_systems = [m for m in messages if _role(m) == "system" and m is not first_system]
+    old = [m for m in messages[:cut] if _role(m) != "system"]
+    recent = [m for m in messages[cut:] if _role(m) != "system"]
+    archived = messages_to_archive_manual(messages, keep_turns)
+
+    # Compress tool payloads in the archived portion before giving it to the model.
+    old_compact = _manual_shrink_tool_results(old, 520)
+    summary = ""
+    if old_compact:
+        transcript = "\n".join(
+            f"[{_role(m)}] {str(getattr(m, 'content', '') or '')[:1800]}"
+            for m in old_compact if str(getattr(m, "content", "") or "").strip()
+        )
+        if llm is not None and transcript.strip():
+            try:
+                response = await llm.ask([Message.user((COMPRESS_PROMPT_PL if lang == "pl" else COMPRESS_PROMPT_EN) + transcript)],
+                                         tools=None, tool_choice="none")
+                result = response.to_message() if hasattr(response, "to_message") else response
+                summary = _strip_think(str(getattr(result, "content", "") or ""))
+                if not summary or len(summary) > 7000:
+                    summary = ""
+            except Exception:
+                summary = ""
+        if not summary:
+            summary = _mechanical_summary(old_compact, lang, limit_chars=1800)
+        # Never let a model-generated summary grow beyond a compact continuation note.
+        old_size = sum(len(str(getattr(m, "content", "") or "")) for m in old_compact)
+        if len(summary) > max(900, int(old_size * .45)):
+            summary = _mechanical_summary(old_compact, lang, limit_chars=max(700, min(1800, old_size // 5)))
+
+    # Retain the newest two complete turns, but aggressively trim oversized tool
+    # results there too. Their full originals are archived below.
+    recent_compact = _manual_shrink_tool_results(recent, 760)
+    out = []
+    if first_system is not None:
+        out.append(first_system)
+    out.extend(other_systems)
+    if summary:
+        out.append(Message.system(summary))
+    out.extend(recent_compact)
+
+    # A second mechanical pass guarantees a meaningful reduction for very large
+    # tool payloads even when the summarizer fails or returns a verbose answer.
+    if estimate_messages_tokens(out) >= estimate_messages_tokens(messages):
+        recent_compact = _manual_shrink_tool_results(recent, 360)
+        out = ([first_system] if first_system is not None else []) + other_systems
+        if old:
+            out.append(Message.system(_mechanical_summary(old_compact, lang, limit_chars=1000)))
+        out.extend(recent_compact)
+    return out, archived

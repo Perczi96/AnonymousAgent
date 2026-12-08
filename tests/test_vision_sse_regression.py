@@ -3,14 +3,21 @@ import json
 import uuid
 import unittest
 import shutil
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
 from fastapi.testclient import TestClient
+from app.analytics import AnalyticsStore
 import app.server as server
 
 class VisionSSERegression(unittest.TestCase):
     def setUp(self):
+        self.root_tmp=tempfile.TemporaryDirectory(prefix="nemo-vision-test-")
+        self.original_root=server.ROOT
+        server.ROOT=Path(self.root_tmp.name)
+        self.analytics_patch=patch.object(server,"analytics_store",AnalyticsStore(Path(self.root_tmp.name)/"data"/"analytics.jsonl"))
+        self.analytics_patch.start()
         self.client=TestClient(server.create_app())
         self.sid='vision-regression-'+uuid.uuid4().hex[:8]
         b=io.BytesIO();Image.new('RGB',(1200,800),'white').save(b,format='PNG')
@@ -21,6 +28,9 @@ class VisionSSERegression(unittest.TestCase):
         try:self.client.delete('/api/session/'+self.sid)
         except Exception:pass
         shutil.rmtree(Path(server.ROOT)/'data'/'uploads'/self.sid,ignore_errors=True)
+        self.analytics_patch.stop()
+        server.ROOT=self.original_root
+        self.root_tmp.cleanup()
     def test_vision_exception_emits_error_and_done(self):
         async def fail(*args,**kwargs):raise RuntimeError('mock Vision HTTP 429')
         with patch('app.attachments.analyze_images',fail):

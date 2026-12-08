@@ -1,36 +1,30 @@
 [English README](README.md) · [Licencja](LICENSE) · [Atrybucja](NOTICE)
 
-<p align="center">
-  <img src="assets/banner.png" alt="Anonymous Agent — Nemo" width="100%">
-</p>
+![Baner Anonymous Agent](assets/banner.png)
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.2.0**
+**Wersja: 1.3.0**
 
 Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
-Nazwa **„Anonymous” domyślnie oznacza lokalne działanie aplikacji, brak wbudowanej telemetrii oraz kontrolę użytkownika nad kluczami i danymi** — nie anonimowość sieciową. Opcjonalny tryb **Tor Browser (BiDi)** kieruje przez sieć Tor wyłącznie ruch przeglądarki (w tym `.onion`). Zapytania do zewnętrznych API modeli AI nadal wychodzą bezpośrednio przez zwykłe łącze użytkownika; dla prywatności także na poziomie inferencji użyj modelu lokalnego, np. Ollama.
+Nazwa **„Anonymous” domyślnie oznacza lokalne działanie aplikacji, brak zdalnej telemetrii oraz kontrolę użytkownika nad kluczami i danymi** — nie anonimowość sieciową. Opcjonalny tryb **Tor Browser (BiDi)** kieruje przez sieć Tor wyłącznie ruch przeglądarki (w tym `.onion`). Zapytania do zewnętrznych API modeli AI nadal wychodzą bezpośrednio przez zwykłe łącze użytkownika; dla prywatności także na poziomie inferencji użyj modelu lokalnego, np. Ollama.
 
 Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołączonym LLM. „Lekki” oznacza niewielki narzut samego agenta i interfejsu. Zużycie RAM przez przeglądarkę i model zależy od zadania; lokalne uruchamianie LLM może wymagać znacznie mocniejszego sprzętu.
 
-## Demo
-
-60-sekundowy pokaz działania Nemo lokalnie — konfiguracja, podgląd przeglądarki na żywo (Split-Screen) i samodzielny research na GitHub Trending *(polskie napisy)*:
-
-
-
-https://github.com/user-attachments/assets/ddb936cb-641d-43a7-b17c-2ba9a6f338cc
-
-(https://github.com/Perczi96/AnonymousAgent/blob/main/assets/Demo_pl.MP4)
-
 ## Co wyróżnia Nemo?
+
+Wersja 1.3.0 wprowadza przeprojektowany, responsywny interfejs, izolowanych Subagentów z zatwierdzaniem zmian plików przez Diff Gate, ograniczony Network Tap w `browser_read_page`, lokalną analitykę metadanych oraz audytowalne uczenie z propozycjami zatwierdzanymi przez użytkownika. Rejestr runtime zachowuje **35 narzędzi**.
 
 | Funkcja | Co robi |
 |---|---|
 | **Brak wbudowanej cenzury po stronie agenta (własny model)** | Nemo nie dokłada własnej warstwy moderacji treści ani ogólnej blocklisty narzędzi. Nadal obowiązują jawne wpisy `deny_tools`/reguły polityki i skonfigurowane uprawnienia. Wybrany model/provider może stosować własne zasady treści i użycia narzędzi. |
 | **Twój prompt i rola** | Własny system prompt, możliwość jego wyłączenia oraz ponowne wstrzykiwanie co określoną liczbę tur użytkownika, aby ograniczać odpływanie od roli w długich zadaniach. |
 | **CDP + natywny WebDriver BiDi** | CDP pozostaje domyślnym silnikiem Chromium. Firefox i Tor Browser obsługują natywny W3C WebDriver BiDi bez Playwrighta, Selenium i `geckodriver`; Quickstart klonuje profil Tor `profile.default` do `data/tor-agent-profile/`. BiDi nie wymusza zmiany viewportu i obsługuje `.onion`. |
+| **Network Tap (`browser_read_page`, `mode="network"`)** | Odczyt ograniczonych odpowiedzi JSON XHR/Fetch przez CDP lub BiDi, z buforem do 25 wpisów na kartę, redakcją sekretów i oznaczeniem niezaufanej treści. Bez dodawania nowego narzędzia. |
+| **Izolowani Subagenci + Diff Gate** | Delegowanie przez `subagent_run` z profilami `readonly`, `research` i `staging_files`. Zmiany plików powstają w odizolowanej kopii, są pokazywane jako diff z migawką SHA-256 i trafiają do workspace dopiero po zatwierdzeniu. |
+| **Lokalna Analityka** | Podsumowania wydajności, KPI, wykresy i tabele dla 24 godzin, 7 lub 30 dni. Zapisywane są wyłącznie metadane — bez promptów i wyników narzędzi. |
+| **Audytowalne Wnioski i zasady** | Analiza sesji na żądanie, dowody przy każdej propozycji oraz jawne zatwierdzanie, edycja lub odrzucanie odwracalnych zasad. Nic nie aktywuje się samodzielnie. |
 | **Lekki odczyt Browser CDP Pro** | Istniejące `browser_read_page` obsługuje tryby `outline`, `ax`, `scope` i `diff`; na badanych stronach zużywa 56–98% mniej tokenów i oznacza treść WWW jako niezaufaną. |
 | **Wielowarstwowy web_search** | Opcjonalne API Tavily, Brave Search lub SearXNG, pojedyncze silniki DDGS, a następnie niezależne fallbacki Bing RSS i Seznam HTML. |
 | **Okno aplikacji + pełne PWA** | Domyślne okno UI `--app=`, przełącznik zwykłej karty w Ustawieniach, instalowalne zasoby PWA i przywoływanie karty przeglądarki roboczej podczas przejęcia kontroli. |
@@ -79,7 +73,7 @@ Launchery utworzą `.venv`, zainstalują wymagania i uruchomią aplikację. Domy
 
 ### Firefox / Tor Browser (opcjonalny tryb BiDi)
 
-Nemo może automatyzować Firefoksa lub Tor Browser przez natywny W3C WebDriver BiDi. W Quickstart wskaż instalację Tor Browsera i sklonuj `TorBrowser/Data/Browser/profile.default` do osobnego profilu roboczego Nemo: `data/tor-agent-profile/`. Nemo nie zmienia viewportu Tor Browsera przez `browsingContext.setViewport`; okno przeglądarki musi pozostać widoczne i aktywne. Ruch przeglądarki (również `.onion`) przechodzi przez Tor, ale żądania do zewnętrznych API modeli — nie.
+Nemo może automatyzować Firefoksa lub Tor Browser przez natywny W3C WebDriver BiDi. W Quickstart wskaż instalację Tor Browsera i sklonuj `TorBrowser/Data/Browser/profile.default` do osobnego profilu roboczego Nemo: `data/tor-agent-profile/`. BiDi nie wymusza wymiarów viewportu Tor Browsera; okno przeglądarki musi pozostać widoczne i aktywne. Ruch przeglądarki (również `.onion`) przechodzi przez Tor, ale żądania do zewnętrznych API modeli — nie.
 
 ## Modele i providerzy
 
@@ -93,7 +87,7 @@ Dostęp LAN jest domyślnie wyłączony. Włączaj go tylko wtedy, gdy jest potr
 
 ## Prywatność
 
-- Aplikacja nie zawiera wbudowanej telemetrii ani analityki. Ustawienia runtime, klucze API, historie sesji, pamięć, skille, profil przeglądarki, certyfikaty TLS i workspace są przechowywane lokalnie i nie wchodzą w skład publicznego eksportu źródeł.
+- Aplikacja nie wysyła zdalnej telemetrii. Opcjonalna lokalna Analityka zapisuje w `data/analytics.jsonl` wyłącznie ograniczone metadane działania — bez promptów i wyników narzędzi. Ustawienia runtime, klucze API, historie sesji, zatwierdzone zasady, pamięć, skille, profile przeglądarek, certyfikaty TLS i workspace pozostają lokalne i nie wchodzą w skład publicznego eksportu źródeł.
 - Nie publikuj `data/`, `workspace/`, `narzedzia/`, `.env`, logów, backupów ani profili przeglądarki.
 - Wybrany zewnętrzny provider otrzymuje prompty i pliki, które do niego wysyłasz; obowiązują jego warunki i polityka prywatności.
 - Updater może sprawdzać aktualizacje i pokazywać changelog, ale instalacja wymaga kliknięcia. Whitelist aktualizacji nie obejmuje katalogów prywatnych danych.

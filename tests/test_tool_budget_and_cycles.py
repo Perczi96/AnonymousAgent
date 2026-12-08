@@ -9,7 +9,12 @@ def test_tool_budget_clamps_config_and_stops_at_limit():
     assert all(consume_task_tool_budget(budget) for _ in range(12))
     assert not consume_task_tool_budget(budget)
     assert budget['tool_calls'] == 12
-    assert new_task_tool_budget({'max_tool_calls_per_task': 999})['max_tool_calls'] == 80
+    assert new_task_tool_budget({'max_tool_calls_per_task': 999})['max_tool_calls'] == 200
+    assert new_task_tool_budget({'max_tool_calls_per_task': 200})['max_tool_calls'] == 200
+    budget_200 = new_task_tool_budget({'max_tool_calls_per_task': 200})
+    assert all(consume_task_tool_budget(budget_200) for _ in range(200))
+    assert not consume_task_tool_budget(budget_200)
+    assert budget_200['tool_calls'] == 200
     assert new_task_tool_budget({'max_tool_calls_per_task': 1})['max_tool_calls'] == 10
 
 

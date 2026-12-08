@@ -146,7 +146,7 @@
     .nemo-update-modal header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.nemo-update-modal h2{font-size:16px;margin:0}.nemo-update-modal header button{font-size:22px;background:transparent;border:0;color:var(--muted)}.nemo-update-body{padding:14px 16px}.nemo-update-changelog{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;padding:10px;background:var(--panel2);border-radius:8px;font-size:12px}.nemo-update-body button{margin-top:8px}.nemo-update-body #nemoUpdateProgress{font-size:12px;min-height:1.4em}.nemo-update-body a{display:inline-block;margin:8px 0;color:var(--accent)}
     .nemo-update-inline-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.nemo-update-inline-actions button{margin:0}.nemo-update-inline-error{color:var(--danger,#b42318);font-weight:600;margin:6px 0}.nemo-update-inline-link{display:inline-block;margin:6px 0;color:var(--accent)}.nemo-update-inline-progress{min-height:1.3em;font-size:12px;margin:4px 0}
 </style>
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261207-v1.2.0">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261208-v1.3.0">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -155,61 +155,147 @@
     <div class="brand">
       <h1 id="t_title">Anonymous Agent</h1>
       <div class="sub" id="t_sub">Agent: Nemo • lokalnie na Twoim komputerze</div>
-      <button id="sidebarToggle" class="icon-btn" title="Schowaj panel" aria-expanded="true">☰</button>
+      <button id="sidebarToggle" class="icon-btn" title="Schowaj panel" aria-expanded="true" aria-label="Schowaj panel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 9l-3 3 3 3"/></svg></button>
     </div>
-    <button id="newSessionBtn" class="primary">+ Nowa sesja</button>
+    <button id="newSessionBtn" class="primary"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> Nowa sesja</button>
+    <div id="viewSwitch" class="view-switch" role="group" aria-label="Widok aplikacji">
+      <button id="chatViewBtn" type="button" class="active" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z"/></svg>Czat</button>
+      <button id="analyticsViewBtn" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h17"/><rect x="7" y="12" width="3" height="5" rx=".5"/><rect x="13" y="8" width="3" height="9" rx=".5"/><rect x="19" y="4" width="3" height="13" rx=".5"/></svg>Analityka</button>
+    </div>
     <div class="search-row">
-      <input id="historySearch" placeholder="Szukaj w sesjach..." />
-      <button id="historySearchClear" type="button" class="small" title="Wyczyść wyszukiwanie" aria-label="Wyczyść wyszukiwanie">×</button>
+      <span class="search-field-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg></span>
+      <input id="historySearch" placeholder="Szukaj w sesjach..." aria-label="Szukaj w sesjach" />
+      <button id="historySearchClear" type="button" class="search-clear" title="Wyczyść wyszukiwanie" aria-label="Wyczyść wyszukiwanie" hidden>×</button>
     </div>
     <div id="sessionsList"></div>
     <div class="sidebar-footer">
-      <button id="settingsBtn">⚙ Ustawienia</button>
-      <button id="shutdownBtn">⏻ Zamknij aplikację</button>
+      <button id="settingsBtn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 2Z"/></svg> Ustawienia</button>
+      <button id="shutdownBtn"><svg viewBox="0 0 24 24"><path d="M12 2v10M6.2 5.8a8 8 0 1 0 11.6 0"/></svg> Zamknij aplikację</button>
     </div>
   </aside>
   <main class="main">
     <div class="topbar">
-      <button id="sidebarToggleTop" class="icon-btn" title="Pokaż panel" aria-expanded="false">☰</button>
-      <button id="mobileOptionsBtn" type="button" class="mobile-options-btn">⚙ Opcje</button>
-      <select id="accessMode">
-        <option value="workspace">Tylko folder roboczy</option>
-        <option value="local">Pełny dostęp do komputera</option>
-        <option value="full">Pełny dostęp (bez ograniczeń)</option>
-      </select>
-      <label class="exact-mode-toggle" title="Najpierw tworzy plan, realizuje go, a na końcu weryfikuje wynik (plan + weryfikator = dodatkowe wywołania LLM)."><input type="checkbox" id="exactMode" /><span>🔍 Tryb dokładny</span></label>
-      <div class="status">
-        <span id="statusText">Gotowy</span>
-        <select id="quickModelSelect" class="quick-model-select" aria-label="Szybki wybór modelu" title="Zmień aktywny model" disabled><option>Model…</option></select>
+      <div class="topbar-left">
+        <button id="sidebarToggleTop" class="icon-btn" title="Pokaż panel" aria-expanded="false" aria-label="Pokaż panel"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+        <button id="mobileOptionsBtn" type="button" class="mobile-options-btn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 13.5a7.5 7.5 0 0 0 0-3l1.5-1.2-1.6-2.8-1.9.7a7.5 7.5 0 0 0-2.6-1.5L14.1 3h-3.2l-.3 2.7A7.5 7.5 0 0 0 8 7.2l-1.9-.7-1.6 2.8L6 10.5a7.5 7.5 0 0 0 0 3l-1.5 1.2 1.6 2.8 1.9-.7a7.5 7.5 0 0 0 2.6 1.5l.3 2.7h3.2l.3-2.7a7.5 7.5 0 0 0 2.6-1.5l1.9.7 1.6-2.8Z"/></svg> Opcje</button>
+        <label class="topbar-select-label"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h7l2 2"/></svg><select id="accessMode" aria-label="Dostęp do folderu"><option value="workspace">Tylko folder roboczy</option><option value="local">Pełny dostęp do komputera</option><option value="full">Pełny dostęp (bez ograniczeń)</option></select></label>
+        <div class="topbar-model-group"><i class="model-dot" aria-hidden="true"></i><select id="quickModelSelect" class="quick-model-select" aria-label="Szybki wybór modelu" title="Zmień aktywny model" disabled><option>Model…</option></select></div>
+      </div>
+      <div class="topbar-right">
+        <span id="statusText" class="agent-status-pill"><i class="status-dot"></i>Gotowy</span>
         <span id="sessionInfo" class="pill"></span>
-        <span class="connection-status-cluster"><span id="serverStatus" class="pill">Serwer: —</span><span id="browserStatus" class="pill">Przeglądarka: —</span></span>
-        <span id="taskTimer" class="pill task-timer" style="display:none">⏱ 00:00</span>
-        <button id="takeoverInlineBtn" type="button" class="small" style="display:none">🖐</button>
-        <button id="browserConnectBtn" class="small">Połącz</button>
-        <button id="browserNewTabBtn" type="button" class="small">Nowa karta</button>
-        <button id="browserPreviewBtn" type="button" class="small" aria-label="Podgląd przeglądarki" aria-expanded="false" title="Podgląd przeglądarki">▣ <span class="preview-btn-label">Podgląd</span></button>
+        <span class="environment-wrap">
+          <button id="environmentBtn" type="button" class="environment-btn" aria-expanded="false" aria-controls="environmentPopover"><i class="status-dot server-dot"></i><i class="status-dot browser-dot"></i>Środowisko <svg class="chevron" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button>
+          <div id="environmentPopover" class="environment-popover" hidden>
+            <div class="environment-row"><span>Serwer lokalny</span><strong id="serverStatus" class="pill">Serwer: —</strong></div>
+            <div class="environment-row"><span id="environmentEngineName">Silnik przeglądarki</span><strong id="browserStatus" class="pill">Przeglądarka: —</strong></div>
+            <div class="environment-actions"><button id="browserConnectBtn" class="small">Połącz</button><button id="browserNewTabBtn" type="button" class="small">Nowa karta</button></div>
+          </div>
+        </span>
+        <span id="taskTimer" class="pill task-timer" style="display:none">00:00</span>
+        <button id="takeoverInlineBtn" type="button" class="small" style="display:none" aria-label="Przejmij lub oddaj kontrolę">Przejmij kontrolę</button>
+        <button id="browserPreviewBtn" type="button" class="small" aria-label="Podgląd przeglądarki" aria-expanded="false" title="Podgląd przeglądarki"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 20V9"/></svg><span class="preview-btn-label">Podgląd</span></button>
       </div>
     </div>
     <div id="activityStrip" class="activity-strip" style="display:none;" role="status" aria-live="polite">
-      <span id="agentActivity" class="activity-strip-text"></span><span id="takeoverActivityBanner" class="takeover-activity-banner" style="display:none">Kontrola przejęta — wykonaj ręczne czynności w przeglądarce <button id="focusWorkTabActivityBtn" type="button" class="small" onclick="focusActiveBrowserTab()">🪟 Otwórz kartę przeglądarki</button> <button id="resumeActivityBtn" type="button" class="small">🤖 Oddaj kontrolę Nemo</button></span>
+      <span id="agentActivity" class="activity-strip-text"></span><span id="takeoverActivityBanner" class="takeover-activity-banner" style="display:none">Kontrola przejęta — wykonaj ręczne czynności w przeglądarce <button id="focusWorkTabActivityBtn" type="button" class="small" onclick="focusActiveBrowserTab()"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg> Otwórz kartę przeglądarki</button> <button id="resumeActivityBtn" type="button" class="small">Oddaj kontrolę Nemo</button></span>
     </div>
 
+    <section id="analytics-view" hidden aria-label="Analityka i wydajność agenta">
+      <div class="analytics-scroll">
+        <header class="analytics-header">
+          <div class="analytics-heading">
+            <h1>Analityka i wydajność agenta</h1>
+            <p>Przegląd skuteczności narzędzi, czasu odpowiedzi i zużycia tokenów dla lokalnych sesji Nemo.</p>
+          </div>
+          <div class="analytics-controls">
+            <div class="analytics-range" role="group" aria-label="Zakres danych">
+              <button type="button" data-analytics-range="24h">24h</button>
+              <button type="button" data-analytics-range="7d" class="active" aria-pressed="true">7 dni</button>
+              <button type="button" data-analytics-range="30d">30 dni</button>
+            </div>
+            <button id="analyticsRefreshBtn" type="button" class="analytics-icon-btn" title="Odśwież" aria-label="Odśwież analitykę"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2"/></svg></button>
+            <button id="analyticsResetBtn" type="button" class="analytics-reset-btn">Wyczyść</button>
+          </div>
+        </header>
+        <nav class="learning-subtabs" role="tablist" aria-label="Widok analityki">
+          <button type="button" class="active" data-analytics-pane="performance" role="tab" aria-selected="true">Wydajność</button>
+          <button type="button" data-analytics-pane="learning" role="tab" aria-selected="false">Wnioski i zasady <span id="learningPendingBadge" class="learning-pending-badge" hidden>0</span></button>
+        </nav>
+        <div id="analyticsPerformancePane" class="analytics-pane">
+        <div id="analyticsContent" hidden>
+          <div class="analytics-kpis">
+            <article class="analytics-kpi"><span class="analytics-kpi-label">Ukończone zadania</span><strong id="analyticsTasks">0</strong><small id="analyticsTasksDelta">—</small></article>
+            <article class="analytics-kpi"><span class="analytics-kpi-label">Skuteczność narzędzi</span><strong id="analyticsToolRate">—</strong><small id="analyticsToolCount">—</small></article>
+            <article class="analytics-kpi"><span class="analytics-kpi-label">Śr. czas odpowiedzi</span><strong id="analyticsDuration">—</strong><small id="analyticsDurationDelta">—</small></article>
+            <article class="analytics-kpi"><span class="analytics-kpi-label">Zużycie tokenów</span><strong id="analyticsTokens">0</strong><small id="analyticsTokensAvg">0 / zadanie</small></article>
+          </div>
+        <div id="analyticsEmpty" class="analytics-empty" hidden>
+          <div class="analytics-empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h17"/><path d="M8 15v-3M13 15V8M18 15V4"/></svg></div>
+          <strong>Brak zarejestrowanych uruchomień w wybranym zakresie</strong>
+          <p>Wykonaj dowolne zadanie na czacie, a statystyki pojawią się tu automatycznie.</p>
+        </div>
+          <div class="analytics-charts">
+            <article class="analytics-card analytics-activity-card">
+              <div class="analytics-card-head"><h2>Aktywność zadań</h2><span id="analyticsPeak">Szczyt: 0 zadań</span></div>
+              <div id="analyticsActivityChart" class="analytics-activity-chart"></div>
+            </article>
+            <article class="analytics-card">
+              <div class="analytics-card-head"><h2>Najczęściej używane narzędzia</h2></div>
+              <div id="analyticsToolsChart" class="analytics-tools-chart"></div>
+            </article>
+          </div>
+          <section class="analytics-card analytics-table-card">
+            <div class="analytics-card-head"><h2>Ostatnie sesje i metryki wykonania</h2></div>
+            <div class="analytics-table-scroll"><table class="analytics-table">
+              <thead><tr><th>Zadanie</th><th>Model</th><th>Kroki</th><th>Tokeny</th><th>Czas</th><th>Status</th></tr></thead>
+              <tbody id="analyticsRunsBody"></tbody>
+            </table></div>
+          </section>
+        </div>
+        </div>
+        <section id="analyticsLearningPane" class="analytics-learning-pane" hidden aria-label="Wnioski i zasady Nemo">
+          <header class="learning-header">
+            <div><h2>Wnioski i zasady <span>(uczenie pod nadzorem)</span></h2><p>Nemo analizuje powtarzalne wzorce i wpadki z ostatnich sesji, ale niczego nie zapisuje bez Twojego zatwierdzenia.</p></div>
+          </header>
+          <div class="learning-actionbar">
+            <label for="learningSessionLimit">Zakres analizy</label>
+            <select id="learningSessionLimit"><option value="5">Ostatnie 5 sesji</option><option value="10" selected>Ostatnie 10 sesji</option><option value="15">Ostatnie 15 sesji</option></select>
+            <button type="button" id="learningAnalyzeBtn" class="learning-primary-btn">Przeanalizuj ostatnie sesje</button>
+            <span id="learningNewSessions" class="learning-new-sessions">Nowych sesji od ostatniej analizy: 0</span>
+          </div>
+          <div id="learningNotice" class="learning-notice" role="status" aria-live="polite" hidden></div>
+          <section class="learning-section"><div class="learning-section-head"><h3>Propozycje do zatwierdzenia</h3><span id="learningProposalCount">0 oczekujących</span></div><div id="learningProposals" class="learning-card-list"><div class="learning-empty">Ładowanie propozycji…</div></div></section>
+          <section class="learning-section"><div class="learning-section-head"><h3>Aktywne zasady Nemo</h3><span id="learningRuleCount">Aktywne: 0 / 20</span></div><div id="learningRules" class="learning-card-list"><div class="learning-empty">Ładowanie zasad…</div></div></section>
+        </section>
+      </div>
+    </section>
+
     <div id="browserPreviewPanel" class="browser-preview-panel" style="display:none" aria-hidden="true">
+      <div class="nemo-preview-tabs"><button type="button" class="active" data-preview-tab="browser">Przeglądarka</button><button type="button" data-preview-tab="subagents">Subagenci (<span id="nemo-preview-subagent-count">0</span>)</button></div>
+      <div id="nemo-preview-browser-pane">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
         <strong id="browserPreviewTitle" style="font-size:13px;">Podgląd przeglądarki</strong>
         <span id="browserPreviewMeta" class="hint" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px;"></span>
         <span style="flex:1"></span>
-        <button id="browserPreviewPinBtn" type="button" class="small" aria-pressed="false">📌 Przypnij</button>
-        <button id="takeoverBtn" type="button" class="small" style="display:none">🖐 Przejmij kontrolę</button>
-        <button id="browserPreviewRefreshBtn" type="button" class="small">Odśwież</button>
-        <button id="browserPreviewHideBtn" type="button" class="small">Ukryj</button>
+        <button id="takeoverBtn" type="button" class="small">Przejmij kontrolę</button>
+        <button id="focusWorkTabPreviewBtn" type="button" class="small" title="Otwórz aktywną kartę w oknie przeglądarki">Otwórz kartę</button>
+        <button id="browserPreviewRefreshBtn" type="button" class="small" aria-label="Odśwież podgląd" title="Odśwież"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2"/></svg></button>
       </div>
+      <div class="browser-address-bar"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span id="browserAddressText" title="">Brak aktywnej strony</span></div>
       <div class="browser-preview-frame">
-        <img id="browserPreviewImg" alt="Podgląd przeglądarki" style="width:100%;display:block;min-height:40px;" />
+        <img id="browserPreviewImg" alt="Podgląd przeglądarki" style="width:100%;display:none;min-height:40px;" />
+        <div id="browserPreviewEmpty" class="browser-preview-empty" role="status" aria-live="polite">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l2 2 5-5"/></svg>
+          <strong>Brak połączenia z przeglądarką</strong>
+          <span>Połącz w menu Środowisko, aby wyświetlić aktywną kartę</span>
+        </div>
       </div>
       <div class="hint" id="browserPreviewErr" style="margin-top:6px;"></div>
-      <div id="takeoverNotice" class="takeover-notice" style="display:none">Kontrola przejęta — wykonaj ręczne czynności w przeglądarce <button id="focusWorkTabNoticeBtn" type="button" class="small" onclick="focusActiveBrowserTab()">🪟 Otwórz kartę przeglądarki</button> <button id="resumeControlBtn" type="button" class="small">🤖 Oddaj kontrolę</button></div>
-      <details id="liveActivityDetails" class="live-activity-details"><summary>📋 Ostatnie czynności Nemo</summary><ol id="liveActivityHistory"></ol></details>
+      <div id="takeoverNotice" class="takeover-notice" style="display:none">Kontrola przejęta — wykonaj ręczne czynności w przeglądarce <button id="focusWorkTabNoticeBtn" type="button" class="small" onclick="focusActiveBrowserTab()"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg> Otwórz kartę przeglądarki</button> <button id="resumeControlBtn" type="button" class="small">Oddaj kontrolę</button></div>
+      <section id="liveActivityDetails" class="live-activity-details" aria-label="Ostatnie czynności Nemo"><div class="live-activity-heading"><strong>Ostatnie czynności Nemo</strong><span id="liveActivityCount">0</span></div><ol id="liveActivityHistory"></ol></section>
+      </div>
+      <div id="nemo-preview-subagents-pane" hidden><h3>Aktywni subagenci <small id="nemo-preview-active-count">0 / 2 aktywne</small></h3><div class="nemo-preview-orchestrator">Nemo (Orkiestrator)</div><div id="nemo-preview-subagent-list" class="nemo-preview-subagent-list"><p>Nie uruchomiono jeszcze subagentów w tej sesji.</p></div><p class="hint">Kopia robocza: zmiany w plikach trafiają na dysk dopiero po Twoim zatwierdzeniu</p></div>
     </div>
     <div id="chat" class="chat">
       <div id="welcomeScreen" class="welcome-screen">
@@ -226,13 +312,13 @@
       <div id="resumeBar" class="resume-bar" hidden style="display:none"><span id="resumeText">Zadanie przerwane</span><button id="resumeBtn" type="button">▶ Kontynuuj</button><button id="resumeHideBtn" type="button" aria-label="Ukryj">×</button></div>
       <div id="backgroundProcessBar" class="background-process-bar" style="display:none"><button id="backgroundProcessToggle" type="button" class="small">Procesy w tle: 0</button><div id="backgroundProcessList" style="display:none"></div></div>
       <div id="queueBar" class="queue-bar" style="display:none"></div>
-      <div class="composer-tools-row"><label class="plan-first-toggle" for="planFirstToggle" title="Najpierw pokaż plan do zatwierdzenia"><input id="planFirstToggle" type="checkbox" /><span>📋 Plan</span></label><span id="planFirstHint" class="composer-tool-hint" aria-live="polite">Najpierw pokaż plan do zatwierdzenia</span></div>
+      <div class="composer-tools-row"><label class="plan-first-toggle" for="planFirstToggle" title="Najpierw pokaż plan do zatwierdzenia"><input id="planFirstToggle" type="checkbox" /><span><svg viewBox="0 0 24 24"><path d="M9 5h10M9 12h10M9 19h10M4 5h.01M4 12h.01M4 19h.01"/></svg> Plan</span></label><label class="exact-mode-toggle" for="exactMode" title="Najpierw tworzy plan, realizuje go, a na końcu weryfikuje wynik (plan + weryfikator = dodatkowe wywołania LLM)."><input type="checkbox" id="exactMode" /><span><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg> Tryb dokładny</span></label><span id="planFirstHint" class="composer-tool-hint" aria-live="polite">Najpierw pokaż plan do zatwierdzenia</span></div>
       <div id="attachmentDropHint" class="attachment-drop-hint" aria-hidden="true">Upuść pliki tutaj, aby dodać do wiadomości</div><div id="attachmentChips" class="attachment-chips"></div><div class="composer-inner">
-        <button id="attachBtn" type="button" class="attach-btn" title="Dodaj pliki" aria-label="Dodaj pliki">＋</button><input id="attachmentInput" type="file" multiple accept="image/*,.pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.yaml,.yml,.log,.html,.css,.sh,.sql,.xml,.toml,.ini,.cfg,.diff,.patch" hidden />
-        <textarea id="input" placeholder="Napisz wiadomość do Nemo..."></textarea>
-        <div style="width:140px;display:flex;flex-direction:column;gap:8px">
-          <button id="sendBtn" class="primary">Wyślij</button>
-          <button id="stopBtn" type="button" disabled>Stop</button>
+        <div class="composer-attach-group"><button id="attachBtn" type="button" class="attach-btn" title="Dodaj pliki" aria-label="Dodaj pliki"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><span class="composer-send-hint">Enter wysyła · Shift+Enter nowa linia</span></div><input id="attachmentInput" type="file" multiple accept="image/*,.pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.yaml,.yml,.log,.html,.css,.sh,.sql,.xml,.toml,.ini,.cfg,.diff,.patch" hidden />
+        <textarea id="input" rows="1" placeholder="Napisz wiadomość do Nemo..."></textarea>
+        <div class="composer-action-slot">
+          <button id="sendBtn" class="primary"><span>Wyślij</span></button>
+          <button id="stopBtn" type="button" class="danger" disabled><span>Zatrzymaj</span></button>
         </div>
       </div>
     </div>
@@ -275,6 +361,8 @@ let pendingMsgs = [];
 let currentToolFold = null;
 let currentToolCount = 0;
 let currentThinkFold = null;
+let currentThinkCount = 0;
+let currentTimelineStartedAt = 0;
 let activeRunId = null, activeRunContainer = null, activeAssistantBubble = null, activeToolBlock = null;
 let activeRunEpoch = 0;
 let sealedRunIds = new Set();
@@ -376,8 +464,8 @@ function applyLang(){
   set('newSessionBtn',t('newSession')); set('sendBtn',t('send')); set('stopBtn',t('stop'));
   set('browserNewTabBtn',t('browserNewTab'));
   const bp=document.getElementById('browserPreviewPanel');
-  const previewBtn=document.getElementById('browserPreviewBtn'); if(previewBtn){const label='Podgląd';previewBtn.innerHTML='▣ <span class="preview-btn-label">'+label+'</span>';previewBtn.setAttribute('aria-label','Podgląd przeglądarki');previewBtn.setAttribute('aria-expanded',bp && bp.style.display!=='none'?'true':'false');}
-  set('browserPreviewTitle',t('browserPreviewTitle')); set('browserPreviewRefreshBtn',t('browserPreviewRefresh')); set('browserPreviewHideBtn',t('browserPreviewHide'));
+  const previewBtn=document.getElementById('browserPreviewBtn'); if(previewBtn){const label='Podgląd';previewBtn.innerHTML='<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 20V9"/></svg><span class="preview-btn-label">'+label+'</span>';previewBtn.setAttribute('aria-label','Podgląd przeglądarki');previewBtn.setAttribute('aria-expanded',bp && bp.style.display!=='none'?'true':'false');}
+  set('browserPreviewTitle',t('browserPreviewTitle')); set('browserPreviewRefreshBtn',t('browserPreviewRefresh'));
   set('resetBtn',t('reset')); set('shutdownBtn',t('shutdown'));
   set('l_thinking',t('thinkingLevel')); set('h_thinking',t('thinkingHint'));
   set('refreshModelsBtn',t('refreshModels'));
@@ -631,7 +719,7 @@ function refreshQuickModelOptions(){
   (settings.llm?.fallback_models||[]).forEach((item,index)=>{if(!item||!item.model)return;const prof=Object.values(profiles).find(p=>p&&p.base_url===item.base_url);if(prof&& (prof._api_key_set||['ollama','lmstudio'].includes(prof.template)))add('fallback',String(item.provider||''),item.model,'↳ Fallback · '+item.model,index);});
   sel.replaceChildren();rows.forEach(row=>{const opt=document.createElement('option');opt.value=JSON.stringify(row);opt.textContent=row.label;sel.appendChild(opt);});
   const match=Array.from(sel.options).find(o=>{try{const x=JSON.parse(o.value);return x.source==='profile'&&x.profile_id===currentId&&x.model===String(provider.model||'');}catch{return false;}});
-  if(match)sel.value=match.value;else if(sel.options.length)sel.selectedIndex=0;sel.disabled=rows.length===0;sel.title=rows.length?'Szybka zmiana modelu':'Brak skonfigurowanych modeli';
+  if(match)sel.value=match.value;else if(sel.options.length)sel.selectedIndex=0;sel.disabled=rows.length===0;sel.title=rows.length?(sel.selectedOptions[0]?.textContent||'Szybka zmiana modelu'):'Brak skonfigurowanych modeli';
 }
 
 async function quickSwitchModel(value){
@@ -663,7 +751,7 @@ function loadForm(){
   const abr=document.getElementById('askBeforeRisky'); if(abr) abr.checked = settings.ask_before_risky===true;
   const vm=document.getElementById('visionMode');if(vm)vm.value=settings.vision_mode||'auto';renderVisionModels();
   const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;
-  const toolBudget=document.getElementById('maxToolCallsPerTask');if(toolBudget)toolBudget.value=Math.max(10,Math.min(80,parseInt(settings.max_tool_calls_per_task||30,10)||30));
+  const toolBudget=document.getElementById('maxToolCallsPerTask');if(toolBudget)toolBudget.value=Math.max(10,Math.min(200,parseInt(settings.max_tool_calls_per_task||30,10)||30));
   const cct=document.getElementById('contextCompressThreshold');if(cct)cct.value=Math.min(120000,Math.max(12000,parseInt(settings.llm?.compress_token_budget||30000,10)||30000));
   const cca=document.getElementById('contextCompressAuto');if(cca)cca.checked=settings.llm?.compress_auto_enabled!==false;
   const autoUpdate=document.getElementById('nemoAutoUpdateCheck');if(autoUpdate)autoUpdate.checked=settings.auto_update_check!==false;
@@ -719,9 +807,14 @@ async function saveSettings(){
   settings.system_prompt_enabled=document.getElementById('systemPromptEnabled').checked;
   settings.default_access_mode=document.getElementById('accessMode').value;
   settings.default_thinking_level=document.getElementById('thinkingLevel').value;
-  settings.max_tool_calls_per_task=Math.max(10,Math.min(80,parseInt(document.getElementById('maxToolCallsPerTask')?.value||'30',10)||30));
+  settings.max_tool_calls_per_task=Math.max(10,Math.min(200,parseInt(document.getElementById('maxToolCallsPerTask')?.value||'30',10)||30));
   const abr=document.getElementById('askBeforeRisky'); if(abr) settings.ask_before_risky=abr.checked;
   settings.exact_mode=document.getElementById('exactMode')?.checked===true;
+  settings.subagents_enabled=document.getElementById('subagentsEnabled')?.checked!==false;
+  settings.subagent_model=document.getElementById('subagentModel')?.value||'';
+  settings.subagent_max_concurrency=Math.max(1,Math.min(4,parseInt(document.getElementById('subagentConcurrency')?.value||'2',10)||2));
+  settings.subagent_max_steps=Math.max(3,Math.min(20,parseInt(document.getElementById('subagentSteps')?.value||'8',10)||8));
+  settings.subagent_default_mode=document.getElementById('subagentMode')?.value||'research';
   settings.vision_mode=document.getElementById('visionMode')?.value||'auto';settings.vision_models=visionModels.slice();
   settings.mcp_servers=getMcpServers();
   settings.mcp_mode=document.getElementById('mcpMode')?.value||'lazy';
@@ -817,6 +910,7 @@ async function monitorSessionTask(id){
 }
 
 async function openSession(id){
+  setMainView('chat');
   const previousSessionId=sessionId;
   if(previousSessionId&&previousSessionId!==id)await stopAndDetachActiveRun(previousSessionId);
   pendingAttachments=[];renderAttachmentChips();sessionId=id; await syncTakeoverState(id);
@@ -841,6 +935,7 @@ async function openSession(id){
 }
 
 async function newSession(){
+  setMainView('chat');
   const previousSessionId=sessionId;
   if(busy&&previousSessionId)await stopAndDetachActiveRun(previousSessionId);
   pendingAttachments=[];renderAttachmentChips();
@@ -892,21 +987,19 @@ function renderMessages(msgs){
       const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : [];
       const reasoning = (m.reasoning||'').toString();
       if(reasoning.trim()){
-        const chatEl=document.getElementById('chat');
-        const details=document.createElement('details');
-        details.className='fold think';
-        details.innerHTML=`<summary><span class="think-indicator"></span> Tok myślenia <span class="think-status">na żywo</span></summary><div class="fold-body"></div>`;
-        (activeRunContainer||chatEl).appendChild(details);
-        details.querySelector('.fold-body').textContent = reasoning;
-        currentThinkFold = details;
+        const details=document.createElement('details');details.className='run-timeline-step think-step';
+        details.innerHTML='<summary><span class="think-indicator think-complete"></span><span>Tok myślenia</span><span class="think-status">Zakończono</span></summary><div class="fold-body"></div>';
+        ensureRunTimeline(activeRunContainer||document.getElementById('chat')).querySelector('.run-timeline-body').appendChild(details);
+        details.querySelector('.fold-body').textContent=reasoning;currentThinkFold=details;currentThinkCount++;updateRunTimelineSummary();
       }
-      // Render tool calls (names) so tools don't disappear on reload
+      // Saved history is always rendered as completed; it must never show a live marker.
       for(const tc of tcs){
         const name=(typeof tc==='string')?(tc):(tc&&(tc.name||tc.function?.name||tc.tool))||'tool';
         const args=(typeof tc==='object'&&tc)?(tc.args||tc.arguments||tc.function?.arguments):undefined;
-        const card=appendTool(name,{name:name,args:args,id:tc&&tc.id,step:tc&&tc.step,messageIndex:realIdx});
+        const card=appendTool(name,{name:name,args:args,id:tc&&tc.id,step:tc&&tc.step,messageIndex:realIdx,live:false});
         if(tc&&tc.status){finishTool(card,{status:tc.status,ok:tc.ok,output:tc.output,error:tc.error});}
         else if(tc&&tc.output!==undefined){finishTool(card,{ok:tc.ok!==false,output:tc.output,error:tc.error});}
+        else finishTool(card,{status:'unknown',output:'Wynik zapisany w historii sesji.'});
       }
       if(hasText){
         lastAssistantTextDiv = appendMessage('assistant', m.content||'', realIdx);
@@ -916,7 +1009,7 @@ function renderMessages(msgs){
       }
     } else if(m.role==='tool'){
       const nm = m.name ? (m.name+': ') : '';
-      appendTool(nm||'tool',{name:m.name||'tool',output:m.content||'',result:true,ok:true});
+      const card=appendTool(nm||'tool',{name:m.name||'tool',output:m.content||'',result:true,ok:true,live:false});finishTool(card,{ok:true,output:m.content||''});
     }
   }
   maybeScrollChat(true);
@@ -1026,17 +1119,18 @@ function appendMessage(role, content, idx, attachments=[]){
   }));
   (role==='assistant'&&activeRunContainer?activeRunContainer:chat).appendChild(div); maybeScrollChat(); return div;
 }
-function ensureToolFold(){
-  if(currentToolFold) return currentToolFold;
-  const chat=document.getElementById('chat');
-  const details=document.createElement('details');
-  details.className='fold tools';
-  details.innerHTML=`<summary>🔧 Użyte narzędzia <span class="tool-count">(0)</span></summary><div class="fold-body"></div>`;
-  (activeRunContainer||chat).appendChild(details);
-  currentToolFold = details;
-  currentToolCount = 0;
-  return details;
+function updateRunTimelineSummary(){
+  const fold=currentToolFold;if(!fold)return;const steps=currentToolCount+currentThinkCount,tools=currentToolCount;
+  const duration=Math.max(0,Math.floor((Date.now()-(currentTimelineStartedAt||Date.now()))/1000));
+  const summary=fold.querySelector('.run-timeline-summary');if(summary)summary.textContent='Wykonano '+steps+' kroków • Użyte narzędzia ('+tools+')';
+  const elapsed=fold.querySelector('.run-timeline-duration');if(elapsed)elapsed.textContent=String(Math.floor(duration/60)).padStart(2,'0')+':'+String(duration%60).padStart(2,'0');
 }
+function ensureRunTimeline(parent){
+  if(currentToolFold)return currentToolFold;const details=document.createElement('details');details.className='run-timeline';
+  details.innerHTML='<summary><span class="run-timeline-summary">Wykonano 0 kroków • Użyte narzędzia (0)</span><span class="run-timeline-duration">00:00</span></summary><div class="run-timeline-body"></div>';
+  (activeRunContainer||parent||document.getElementById('chat')).appendChild(details);currentToolFold=details;currentToolCount=0;currentThinkCount=0;currentTimelineStartedAt=Date.now();return details;
+}
+function ensureToolFold(){return ensureRunTimeline(activeRunContainer||document.getElementById('chat'));}
 function toolLabel(name){
   const n=String(name||'tool').toLowerCase();
   if(n.includes('browser')||n.includes('chrome')||n.includes('playwright'))return '🌐';
@@ -1048,27 +1142,19 @@ function toolLabel(name){
   return '🛠️';
 }
 function appendTool(text, meta){
-  const fold=ensureToolFold();currentToolCount++;
-  fold.querySelector('.tool-count').textContent='('+currentToolCount+')';
-  const item=document.createElement('details');item.className='tool-card tool-running';
-  const summary=document.createElement('summary');
-  const name=(meta&&meta.name)||String(text||'').replace(/^🛠\s*/,'').replace(/^↳\s*/,'').split(' — ')[0]||'Narzędzie';
-  summary.innerHTML='<span class="tool-icon">'+toolLabel(name)+'</span><span class="tool-name">'+esc(name)+'</span><span class="tool-step">'+esc((meta&&meta.step)||'')+'</span><span class="tool-state">⟳</span>';
-  item.appendChild(summary);
+  const fold=ensureToolFold();currentToolCount++;updateRunTimelineSummary();const item=document.createElement('details');item.className='tool-card tool-running';
+  const summary=document.createElement('summary');const name=(meta&&meta.name)||String(text||'').replace(/^🛠\s*/,'').replace(/^↳\s*/,'').split(' — ')[0]||'Narzędzie';const live=!(meta&&meta.live===false);
+  summary.innerHTML='<span class="tool-icon">'+toolLabel(name)+'</span><span class="tool-name">'+esc(name)+'</span><span class="tool-step">'+esc((meta&&meta.step)||'')+'</span><span class="tool-state">'+(live?'● na żywo':'·')+'</span>';item.appendChild(summary);
   if(meta&&meta.messageIndex!==null&&meta.messageIndex!==undefined){const branch=document.createElement('button');branch.type='button';branch.className='small branch-btn tool-branch-action';branch.textContent='🌿 Rozgałęź';branch.onclick=e=>{e.preventDefault();e.stopPropagation();branchMsg(Number(meta.messageIndex));};item.appendChild(branch);}
-  const detail=document.createElement('div');detail.className='tool-details';
-  if(meta&&meta.args!==undefined){const h=document.createElement('div');h.className='tool-detail-label';h.textContent='Argumenty';const pre=document.createElement('pre');pre.textContent=typeof meta.args==='string'?meta.args:JSON.stringify(meta.args,null,2);detail.append(h,pre);}
-  item.appendChild(detail);fold.querySelector('.fold-body').appendChild(item);
-  if(meta&&meta.id)item.dataset.toolId=meta.id;
-  item.dataset.toolName = name;
-  maybeScrollChat();return item;
+  const detail=document.createElement('div');detail.className='tool-details';if(meta&&meta.args!==undefined){const h=document.createElement('div');h.className='tool-detail-label';h.textContent='Argumenty';const pre=document.createElement('pre');pre.textContent=typeof meta.args==='string'?meta.args:JSON.stringify(meta.args,null,2);detail.append(h,pre);}
+  item.appendChild(detail);fold.querySelector('.run-timeline-body').appendChild(item);if(meta&&meta.id)item.dataset.toolId=meta.id;item.dataset.toolName=name;if(!live)item.classList.remove('tool-running');maybeScrollChat();return item;
 }
 function finishTool(item, meta){
   if(!item)return;
   const status=(meta&&meta.status)||((meta&&meta.ok===false)?'failed':((meta&&meta.ok===true)?'done':'unknown'));
   item.classList.remove('tool-running','tool-failed','tool-done','tool-unknown');
   item.classList.add(status==='failed'||status==='error'?'tool-failed':(status==='done'||status==='success'?'tool-done':'tool-unknown'));
-  const state=item.querySelector('.tool-state');if(state)state.textContent=status==='failed'||status==='error'?'✕':(status==='done'||status==='success'?'✓':'·');
+  const state=item.querySelector('.tool-state');if(state)state.textContent=status==='failed'||status==='error'?'✕':(status==='done'||status==='success'?'✓':'·');updateRunTimelineSummary();
   const detail=item.querySelector('.tool-details');
   if(detail){
     const h=document.createElement('div');h.className='tool-detail-label';
@@ -1192,7 +1278,7 @@ async function continueTask(){
 let taskTimerStartedAt=0, taskTimerInterval=null;
 const pendingLiveInjected=[];
 function updateTaskTimer(){const el=document.getElementById('taskTimer');if(!el)return;if(!taskTimerStartedAt){el.style.display='none';return;}const sec=Math.max(0,Math.floor((Date.now()-taskTimerStartedAt)/1000));el.textContent='⏱ '+String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');el.style.display='inline-flex';}
-function setBusy(v){ busy=v; const sb=document.getElementById('sendBtn'); const stop=document.getElementById('stopBtn'); if(sb) sb.disabled=false; if(stop) stop.disabled=!v; document.getElementById('statusText').textContent=v ? (t('working') + (pendingMsgs.length?' (+'+pendingMsgs.length+' '+t('queue').toLowerCase()+')':'')) : t('ready'); const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn'); if(take)take.style.display=v?'inline-flex':'none'; if(inlineTake)inlineTake.style.display=v?'inline-flex':'none'; if(v){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);if(!browserPreviewPinned&&document.querySelector('.main')?.classList.contains('preview-open'))setPreviewOpen(false);} }
+function setBusy(v){busy=v;const sb=document.getElementById('sendBtn'),stop=document.getElementById('stopBtn'),inner=document.querySelector('.composer-inner'),status=document.getElementById('statusText');if(sb)sb.disabled=false;if(stop)stop.disabled=!v;if(inner)inner.classList.toggle('busy',!!v);if(status){status.textContent=v?(t('working')+(pendingMsgs.length?' (+'+pendingMsgs.length+' '+t('queue').toLowerCase()+')':'')):t('ready');status.setAttribute('aria-busy',v?'true':'false');}const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn');if(take)take.style.display='inline-flex';if(inlineTake)inlineTake.style.display=v?'inline-flex':'none';if(v){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);}}
 async function injectQueuedMessage(i){
   const item = pendingMsgs[i];const msg=typeof item==='string'?item:item?.text;const attachments=typeof item==='object'?(item.attachments||[]):[];
   if(!msg || !sessionId) return;
@@ -1227,13 +1313,13 @@ const liveActivityItems=[];
 function setActivity(txt){
   const el=document.getElementById('agentActivity');
   if(!el) return;
-  const strip=document.getElementById('activityStrip');if(txt){ el.textContent=txt; el.style.display='block';if(strip)strip.style.display='flex';const now=Date.now();if(liveActivityItems[liveActivityItems.length-1]?.text!==txt){liveActivityItems.push({time:now,text:String(txt)});if(liveActivityItems.length>30)liveActivityItems.shift();const list=document.getElementById('liveActivityHistory');if(list){list.innerHTML='';liveActivityItems.slice(-8).reverse().forEach(item=>{const li=document.createElement('li');const stamp=new Date(item.time).toLocaleTimeString();li.textContent=stamp+' — '+item.text;list.appendChild(li);});}}}
+  const strip=document.getElementById('activityStrip');if(txt){ el.textContent=txt; el.style.display='block';if(strip)strip.style.display='flex';const now=Date.now();if(liveActivityItems[liveActivityItems.length-1]?.text!==txt){liveActivityItems.push({time:now,text:String(txt)});if(liveActivityItems.length>30)liveActivityItems.shift();const list=document.getElementById('liveActivityHistory');if(list){list.innerHTML='';liveActivityItems.slice(-8).reverse().forEach(item=>{const li=document.createElement('li');const time=document.createElement('time');time.textContent=new Date(item.time).toLocaleTimeString();li.append(time,document.createTextNode(' — '+item.text));list.appendChild(li);});}const count=document.getElementById('liveActivityCount');if(count)count.textContent=String(liveActivityItems.length);}}
   else { el.style.display='none'; el.textContent='';if(strip)strip.style.display='none'; }
 }
 
 function sealAssistantRun(label){
   if(activeRunContainer){
-    activeRunContainer.dataset.runSealed='true';
+    activeRunContainer.dataset.runSealed='true';updateRunTimelineSummary();
     if(label&&!activeRunContainer.querySelector('.run-seal')){const note=document.createElement('div');note.className='run-seal';note.textContent=label;activeRunContainer.appendChild(note);}
     activeRunContainer.querySelectorAll('.tool-running').forEach(card=>finishTool(card,{status:'stopped',output:'Przerwano'}));
     activeRunContainer.querySelectorAll('.think-status').forEach(el=>el.textContent=label||'Zakończono');
@@ -1261,7 +1347,7 @@ async function _sendNow(text, attachments=[], options={}){
   setBusy(true);
   beginTaskTitle();
   setActivity(t('working'));
-  currentToolFold = null; currentToolCount = 0; currentThinkFold = null;
+  currentToolFold = null; currentToolCount = 0; currentThinkFold = null;currentThinkCount=0;currentTimelineStartedAt=0;
   const myRunEpoch=++activeRunEpoch;
   const runAbort=new AbortController();
   let runReader=null,runThinkFold=null;
@@ -1275,7 +1361,7 @@ async function _sendNow(text, attachments=[], options={}){
     activeRunContainer=document.createElement('div');activeRunContainer.className='assistant-run assistant-continuation';
     document.getElementById('chat').appendChild(activeRunContainer);runContainers.push(activeRunContainer);
     assistantDiv=null;contentEl=null;activeAssistantBubble=null;activeToolBlock=null;
-    currentToolFold=null;currentToolCount=0;currentThinkFold=null;runThinkFold=null;
+    currentToolFold=null;currentToolCount=0;currentThinkFold=null;currentThinkCount=0;currentTimelineStartedAt=0;runThinkFold=null;
     streamed=false;pendingTextDelta='';pendingReasoningDelta='';
     maybeScrollChat();
   }
@@ -1313,12 +1399,11 @@ async function _sendNow(text, attachments=[], options={}){
           const ttxt = payload.text||'';
           if(ttxt){
             if(!currentThinkFold){
-              const chat=document.getElementById('chat');
-              const details=document.createElement('details');
-              details.className='fold think';
-              details.innerHTML=`<summary><span class="think-indicator"></span> Tok myślenia <span class="think-status">na żywo</span></summary><div class="fold-body"></div>`;
-              (activeRunContainer||chat).appendChild(details);
-              currentThinkFold = details;runThinkFold=details;
+              activeRunContainer?.querySelectorAll('.tool-state').forEach(el=>{if(el.textContent.includes('na żywo'))el.textContent='W toku';});
+              const timeline=ensureRunTimeline(activeRunContainer||document.getElementById('chat'));
+              const details=document.createElement('details');details.className='run-timeline-step think-step';
+              details.innerHTML='<summary><span class="think-indicator"></span><span>Tok myślenia</span><span class="think-status">na żywo</span></summary><div class="fold-body"></div>';
+              timeline.querySelector('.run-timeline-body').appendChild(details);currentThinkFold=details;runThinkFold=details;currentThinkCount++;updateRunTimelineSummary();
             }
             pendingReasoningDelta+=ttxt;queueStreamFrame();
           }
@@ -1340,7 +1425,8 @@ async function _sendNow(text, attachments=[], options={}){
           else if(c && streamed && ensureAssistantContent().textContent.trim()===''){ ensureAssistantContent().textContent=c; }
           setActivity('');
         } else if(ev==='tool_call'||ev==='tool_start'){
-          currentThinkFold=null;
+          if(currentThinkFold){const live=currentThinkFold.querySelector('.think-status');if(live)live.textContent='Zakończono';const dot=currentThinkFold.querySelector('.think-indicator');if(dot)dot.classList.add('think-complete');currentThinkFold.open=false;currentThinkFold=null;}
+          activeRunContainer?.querySelectorAll('.tool-state').forEach(el=>{if(el.textContent.includes('na żywo'))el.textContent='W toku';});
           const name=payload.name||'tool';
           if(name){appendTool(name,{name:name,step:payload.step,args:payload.args,id:payload.id});setActivity(t('actTool')+name);}
         } else if(ev==='tool_result'){
@@ -1425,9 +1511,11 @@ async function _sendNow(text, attachments=[], options={}){
     const runWasAborted=runAbort.signal.aborted;
     if(myRunEpoch===activeRunEpoch)flushStreamFrame();
     else{if(streamFrame!==null)cancelAnimationFrame(streamFrame);streamFrame=null;pendingTextDelta='';pendingReasoningDelta='';}
+    if(myRunEpoch===activeRunEpoch)updateRunTimelineSummary();
     runContainers.forEach(segment=>{
+      segment.querySelectorAll('.tool-state').forEach(el=>{if(el.textContent.includes('na żywo'))el.textContent='·';});
       if(!segment)return;
-      segment.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
+      segment.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');segment.querySelectorAll('.tool-state').forEach(el=>{if(el.textContent.includes('na żywo'))el.textContent='·';});
       segment.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
       const emptyBubble=segment.querySelector('.msg.assistant .content');
       if(emptyBubble&&!emptyBubble.textContent.trim())emptyBubble.closest('.msg').remove();
@@ -1539,10 +1627,10 @@ async function refreshServerStatus(){
     const d=await r.json();
     const pill=document.getElementById('serverStatus');
     const healthy=!!(r.ok&&d.ok);
-    pill.textContent=healthy?t('serverOk'):t('serverDown');
-    pill.classList.toggle('ok',healthy);pill.classList.toggle('off',!healthy);
+    pill.textContent=healthy?'Działa':'Rozłączony';
+    pill.classList.toggle('ok',healthy);pill.classList.toggle('off',!healthy);const dot=document.querySelector('.environment-btn .server-dot');if(dot)dot.style.background=healthy?'#22C55E':'#8D90A0';
   }catch{
-    const pill=document.getElementById('serverStatus');pill.textContent=t('serverDown');pill.classList.remove('ok');pill.classList.add('off');
+    const pill=document.getElementById('serverStatus');pill.textContent='Rozłączony';pill.classList.remove('ok');pill.classList.add('off');const dot=document.querySelector('.environment-btn .server-dot');if(dot)dot.style.background='#8D90A0';
   }
 }
 async function refreshBrowserStatus(){
@@ -1550,10 +1638,12 @@ async function refreshBrowserStatus(){
   const btn=document.getElementById('browserConnectBtn');
   try{
     const r=await fetch('/api/browser/status',{cache:'no-store'}); const d=await r.json();
-    const engine=d.engine||'CDP';
-    if(d.connected){ pill.textContent=engine+': Połączona'; pill.classList.add('ok'); pill.classList.remove('off'); if(btn) btn.style.display='none'; }
-    else { pill.textContent=engine+': Brak połączenia'; pill.classList.add('off'); pill.classList.remove('ok'); if(btn) btn.style.display='inline-block'; }
-  }catch{ pill.textContent=t('browserDisconnected'); pill.classList.add('off'); pill.classList.remove('ok'); if(btn) btn.style.display='inline-block'; }
+    const raw=String(d.engine||'Browser'),engine=raw.replace(/_/g,' ').replace(/\b(cdp)\b/i,'CDP').replace(/\b(bidi)\b/i,'BiDi').replace(/\b(firefox|tor|chrome|chromium)\b/gi,x=>x[0].toUpperCase()+x.slice(1));
+    const name=document.getElementById('environmentEngineName');if(name)name.textContent=engine;
+    if(d.connected){pill.textContent='Połączono';pill.classList.add('ok');pill.classList.remove('off');if(btn)btn.style.display='none';}
+    else{pill.textContent='Brak połączenia';pill.classList.add('off');pill.classList.remove('ok');if(btn)btn.style.display='inline-flex';}
+    const dot=document.querySelector('.environment-btn .browser-dot');if(dot)dot.style.background=d.connected?'#22C55E':'#8D90A0';
+  }catch{pill.textContent='Brak połączenia';pill.classList.add('off');pill.classList.remove('ok');const name=document.getElementById('environmentEngineName');if(name)name.textContent='Silnik przeglądarki';if(btn)btn.style.display='inline-flex';}
 }
 async function browserNewTab(){
   const btn=document.getElementById('browserNewTabBtn'); btn.disabled=true; btn.textContent=t('browserNewTabOpening');
@@ -1618,18 +1708,36 @@ function startHeartbeat(){
   window.addEventListener('beforeunload', ()=>{ window.__aaClosing=true; try{ navigator.sendBeacon('/api/client-closing', new Blob([JSON.stringify({closing:true})],{type:'application/json'})); }catch{} });
   document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) beat(); });
 }
-let browserPreviewTimer=null,browserPreviewPinned=false,takeoverActive=false,browserPreviewInFlight=false;
+let browserPreviewTimer=null,takeoverActive=false,browserPreviewInFlight=false;
 async function refreshBrowserPreview(){
- const img=document.getElementById('browserPreviewImg'),meta=document.getElementById('browserPreviewMeta'),err=document.getElementById('browserPreviewErr');if(!img||browserPreviewInFlight)return;browserPreviewInFlight=true;if(err)err.textContent='';
- try{const r=await fetch('/api/browser/screenshot?quality=65&full_page=false',{cache:'no-store'});const d=await r.json();if(d.ok&&d.data){img.src='data:'+(d.mime_type||'image/jpeg')+';base64,'+d.data;img.style.width='100%';img.style.height='auto';img.style.maxHeight='none';img.style.maxWidth='100%';img.style.objectFit='contain';img.style.cursor='zoom-in';meta.textContent=(d.title||'')+(d.url?(' — '+d.url):'');}else{img.removeAttribute('src');meta.textContent='';if(err)err.textContent=d.error||t('browserPreviewNo');}}
- catch(e){img.removeAttribute('src');if(meta)meta.textContent='';if(err)err.textContent='Nie udało się pobrać podglądu: '+String(e);}
- finally{browserPreviewInFlight=false;}
+ const img=document.getElementById('browserPreviewImg'),empty=document.getElementById('browserPreviewEmpty'),meta=document.getElementById('browserPreviewMeta'),err=document.getElementById('browserPreviewErr');
+ if(!img||browserPreviewInFlight)return;
+ const showEmpty=()=>{img.removeAttribute('src');img.style.display='none';if(empty)empty.hidden=false;if(err)err.textContent='';};
+ browserPreviewInFlight=true;if(err)err.textContent='';
+ try{
+  const r=await fetch('/api/browser/screenshot?quality=65&full_page=false',{cache:'no-store'});
+  const d=await r.json();
+  if(d.ok&&d.data){
+   if(empty)empty.hidden=true;
+   img.style.display='block';img.src='data:'+(d.mime_type||'image/jpeg')+';base64,'+d.data;
+   img.style.width='100%';img.style.height='auto';img.style.maxHeight='none';img.style.maxWidth='100%';img.style.objectFit='contain';img.style.cursor='zoom-in';
+   meta.textContent=(d.title||'')+(d.url?(' — '+d.url):'');
+   const address=document.getElementById('browserAddressText');if(address){address.textContent=d.url||'Aktywna karta';address.title=d.url||'';}
+  }else{
+   showEmpty();if(meta)meta.textContent='';
+   const address=document.getElementById('browserAddressText');if(address){address.textContent='Brak aktywnej strony';address.title='';}
+  }
+ }catch(e){
+  showEmpty();if(meta)meta.textContent='';
+  const address=document.getElementById('browserAddressText');if(address){address.textContent='Brak połączenia';address.title='';}
+ }finally{browserPreviewInFlight=false;}
 }
+
 function setPreviewOpen(show){
  const panel=document.getElementById('browserPreviewPanel'),main=document.querySelector('.main'),btn=document.getElementById('browserPreviewBtn');
  if(!panel||!main||!btn)return;
  panel.style.display=show?'block':'none';panel.setAttribute('aria-hidden',show?'false':'true');main.classList.toggle('preview-open',show);
- btn.setAttribute('aria-expanded',show?'true':'false');btn.innerHTML='▣ <span class="preview-btn-label">Podgląd</span>';btn.setAttribute('aria-label','Podgląd przeglądarki');
+ btn.setAttribute('aria-expanded',show?'true':'false');btn.innerHTML='<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 20V9"/></svg><span class="preview-btn-label">Podgląd</span>';btn.setAttribute('aria-label','Podgląd przeglądarki');
  if(show){refreshBrowserPreview();if(browserPreviewTimer)clearInterval(browserPreviewTimer);browserPreviewTimer=setInterval(()=>{if(!document.hidden&&main.classList.contains('preview-open'))refreshBrowserPreview();},5000);}
  else if(browserPreviewTimer){clearInterval(browserPreviewTimer);browserPreviewTimer=null;}
 }
@@ -1650,13 +1758,31 @@ async function resumeControl(){
  if(!sessionId)return;try{const r=await fetch('/api/chat/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);setTakeoverUi(false);setActivity('🤖 Nemo wznawia zadanie — sprawdza stan przeglądarki');}catch(e){setActivity('Nie udało się wznowić: '+e.message);}
 }
 async function syncTakeoverState(id){try{const r=await fetch('/api/chat/status/'+encodeURIComponent(id),{cache:'no-store'});if(r.ok){const d=await r.json();setTakeoverUi(!!d.paused);if(d.paused){setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}}}catch(_e){}}
-// ---------- nowy UI: sidebar, modal ustawień, powitanie, presety w modalu ----------
+
+
+// ---------- główny przełącznik Czat / Analityka ----------
+function setMainView(view){
+ const analytics=view==='analytics',main=document.querySelector('.main');
+ if(!main)return;
+ main.classList.toggle('analytics-open',analytics);
+ const panel=document.getElementById('analytics-view');if(panel)panel.hidden=!analytics;
+ const chatBtn=document.getElementById('chatViewBtn'),analyticsBtn=document.getElementById('analyticsViewBtn');
+ if(chatBtn){chatBtn.classList.toggle('active',!analytics);chatBtn.setAttribute('aria-pressed',String(!analytics));}
+ if(analyticsBtn){analyticsBtn.classList.toggle('active',analytics);analyticsBtn.setAttribute('aria-pressed',String(analytics));}
+ closeMobileSidebar();
+ if(analytics)window.dispatchEvent(new CustomEvent('nemo-analytics-open'));
+}
 function switchTab(tab){
   if(tab==='mcp' && typeof mcpRefreshStatus==='function') mcpRefreshStatus();
   document.querySelectorAll('.modal-tab').forEach(b=>{ if(b) b.classList.toggle('active', b.dataset.tab===tab); });
   document.querySelectorAll('.modal-tab-panel').forEach(p=>{ if(p) p.classList.toggle('active', p.id==='tab-'+tab); });
 }
-function openSettings(tab){ const m=document.getElementById('settingsModal'); if(m){ m.classList.add('open'); switchTab(tab||'model'); if(tab==='memory')loadMemory(); } }
+function syncSubagentSettingsUI(){
+  const enabled=document.getElementById('subagentsEnabled'),model=document.getElementById('subagentModel'),con=document.getElementById('subagentConcurrency'),steps=document.getElementById('subagentSteps'),mode=document.getElementById('subagentMode');
+  if(!enabled)return;enabled.checked=settings?.subagents_enabled!==false;if(con)con.value=settings?.subagent_max_concurrency||2;if(steps)steps.value=settings?.subagent_max_steps||8;if(mode)mode.value=settings?.subagent_default_mode||'research';
+  if(model){const current=settings?.subagent_model||'';model.replaceChildren(new Option('Ten sam co główny',''));const profiles=settings?.provider_profiles||{};Object.keys(profiles).sort().forEach(pid=>{const p=profiles[pid]||{};const template=p.template||pid;if(p.model){const value=pid+'::'+p.model;model.add(new Option(template+' · '+p.model,value));}});const active=settings?.provider?.model;if(active&&!Array.from(model.options).some(o=>o.value===active)){model.add(new Option('Aktywny model · '+active,active));}model.value=current;}
+}
+function openSettings(tab){ const m=document.getElementById('settingsModal'); if(m){ m.classList.add('open'); switchTab(tab||'model'); if(tab==='memory')loadMemory(); syncSubagentSettingsUI(); } }
 function closeSettings(){ const m=document.getElementById('settingsModal'); if(m) m.classList.remove('open'); }
 function toggleSidebar(){
  const app=document.querySelector('.app'); if(!app)return;
@@ -1747,13 +1873,19 @@ document.getElementById('stopBtn').addEventListener('click', stopChat);
 document.getElementById('saveBtn').addEventListener('click', saveSettings);
 document.getElementById('agentBrowserEngine')?.addEventListener('change',updateAgentBrowserSettings);
 document.getElementById('visionAddBtn')?.addEventListener('click',addVisionModel);document.getElementById('visionTestBtn')?.addEventListener('click',testVisionModels);document.getElementById('visionProvider')?.addEventListener('change',updateVisionHints);setupAttachmentUI();
-document.getElementById('newSessionBtn').addEventListener('click', ()=>{closeMobileSidebar();newSession();});
+document.getElementById('newSessionBtn').addEventListener('click', ()=>{setMainView('chat');newSession();});
+document.getElementById('chatViewBtn')?.addEventListener('click',()=>setMainView('chat'));
+document.getElementById('analyticsViewBtn')?.addEventListener('click',()=>setMainView('analytics'));
+document.addEventListener('nemo-analytics-open-session',e=>{const sid=e.detail&&e.detail.sessionId;if(sid){setMainView('chat');openSession(sid);}});
 document.getElementById('browserNewTabBtn').addEventListener('click', browserNewTab);
 document.getElementById('browserPreviewBtn').addEventListener('click', toggleBrowserPreview);
-document.getElementById('browserPreviewPinBtn')?.addEventListener('click',()=>{browserPreviewPinned=!browserPreviewPinned;const b=document.getElementById('browserPreviewPinBtn');b.setAttribute('aria-pressed',browserPreviewPinned?'true':'false');b.textContent=browserPreviewPinned?'📌 Przypięto':'📌 Przypnij';document.getElementById('browserPreviewPanel')?.classList.toggle('preview-pinned',browserPreviewPinned);});
+document.querySelectorAll('[data-preview-tab]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-preview-tab]').forEach(x=>x.classList.toggle('active',x===b));const sub=b.dataset.previewTab==='subagents';document.getElementById('nemo-preview-browser-pane').hidden=sub;document.getElementById('nemo-preview-subagents-pane').hidden=!sub;}));
+
+
 document.getElementById('takeoverBtn')?.addEventListener('click',takeoverControl);
 document.getElementById('resumeControlBtn')?.addEventListener('click',resumeControl);document.getElementById('resumeActivityBtn')?.addEventListener('click',resumeControl);
 document.getElementById('takeoverInlineBtn')?.addEventListener('click',takeoverControl);
+document.getElementById('browserPreviewImg').addEventListener('error',()=>{const img=document.getElementById('browserPreviewImg'),empty=document.getElementById('browserPreviewEmpty');if(img)img.style.display='none';if(empty)empty.hidden=false;});
 document.getElementById('browserPreviewImg').addEventListener('click',()=>{
   const img=document.getElementById('browserPreviewImg');if(!img.getAttribute('src'))return;
   let overlay=document.getElementById('browserPreviewLightbox');
@@ -1761,14 +1893,16 @@ document.getElementById('browserPreviewImg').addEventListener('click',()=>{
   overlay.querySelector('img').src=img.src;overlay.classList.add('open');
 });
 document.getElementById('browserPreviewRefreshBtn').addEventListener('click', refreshBrowserPreview);
-document.getElementById('browserPreviewHideBtn').addEventListener('click', ()=>{ const p=document.getElementById('browserPreviewPanel'); if(document.querySelector('.main')?.classList.contains('preview-open')) toggleBrowserPreview(); });
+document.getElementById('focusWorkTabPreviewBtn')?.addEventListener('click',focusActiveBrowserTab);
+
 document.getElementById('resetBtn').addEventListener('click', resetConversation);
 document.getElementById('shutdownBtn').addEventListener('click', shutdownApp);
+document.addEventListener('click',e=>{if(e.target.closest('#shutdownSettingsBtn'))shutdownApp();});
 document.getElementById('thinkingLevel').addEventListener('change', ()=>changeThinking());
 document.getElementById('refreshModelsBtn').addEventListener('click', refreshModels);
 document.getElementById('modelPicker').addEventListener('change', (e)=>{ if(e.target.value) document.getElementById('modelName').value=e.target.value; });
-document.getElementById('historySearch').addEventListener('input', ()=>{ clearTimeout(window.__hsT); window.__hsT=setTimeout(loadSessions, 250); });
-document.getElementById('historySearchClear').addEventListener('click', ()=>{ document.getElementById('historySearch').value=''; loadSessions(); });
+document.getElementById('historySearch').addEventListener('input', ()=>{const q=document.getElementById('historySearch'),x=document.getElementById('historySearchClear');if(x)x.hidden=!q.value;clearTimeout(window.__hsT);window.__hsT=setTimeout(loadSessions,250);});
+document.getElementById('historySearchClear').addEventListener('click', ()=>{const q=document.getElementById('historySearch');q.value='';document.getElementById('historySearchClear').hidden=true;loadSessions();q.focus();});
 document.getElementById('uiLang').addEventListener('change', ()=>{ settings.ui_language=document.getElementById('uiLang').value; applyLang(); });
 document.getElementById('theme').addEventListener('change', ()=>{ settings.ui_theme=document.getElementById('theme').value; applyTheme(); });
 document.getElementById('accessMode').addEventListener('change', async (e)=>{
@@ -1799,7 +1933,7 @@ document.getElementById('mobileOptionsBtn')?.addEventListener('click',()=>docume
 document.getElementById('settingsModalClose').addEventListener('click', closeSettings);
 document.getElementById('settingsModal').addEventListener('click', (e)=>{ if(e.target===e.currentTarget) closeSettings(); });
 document.addEventListener('keydown', (e)=>{ if(e.key==='Escape') closeSettings(); });
-document.querySelectorAll('.modal-tab').forEach(b=>{ b.addEventListener('click', ()=>{switchTab(b.dataset.tab);if(b.dataset.tab==='memory')loadMemory();}); });
+document.querySelectorAll('.modal-tab').forEach(b=>{ b.addEventListener('click', ()=>{switchTab(b.dataset.tab);if(b.dataset.tab==='memory')loadMemory();syncSubagentSettingsUI();}); });
 // Memory category filter state
 let currentMemoryFilter = 'all';
 
@@ -1864,12 +1998,12 @@ document.getElementById('memorySave')?.addEventListener('click',async()=>{
 document.getElementById('apiKeyToggle').addEventListener('click', toggleApiKey);
 document.getElementById('apiKeyClear').addEventListener('click', ()=>{if(!confirm('Usunąć zapisany klucz API dla tego providera?'))return;document.getElementById('apiKey').value='';settings.provider=settings.provider||{};settings.provider.clear_api_key=true;document.getElementById('apiKey').placeholder='Klucz usunięty — zapisz ustawienia';});
 document.getElementById('providerTemplate').addEventListener('change',e=>providerSwitch(e.target.value));
-document.getElementById('quickModelSelect')?.addEventListener('change',e=>quickSwitchModel(e.target.value));
+document.getElementById('quickModelSelect')?.addEventListener('change',e=>{const q=e.target; q.title=q.selectedOptions?.[0]?.textContent||q.value; quickSwitchModel(e.target.value);});
 (function setupCompactComposerToolbar(){
  const row=document.querySelector('.composer-tools-row');if(!row)return;
  const exact=document.querySelector('.topbar .exact-mode-toggle');if(exact)row.appendChild(exact);
  const original=document.getElementById('thinkingLevel');if(original&&!document.getElementById('thinkingQuickLevel')){
-   const wrap=document.createElement('label');wrap.className='thinking-quick-wrap';wrap.htmlFor='thinkingQuickLevel';wrap.textContent='🧠 Myślenie ';
+   const wrap=document.createElement('label');wrap.className='thinking-quick-wrap';wrap.htmlFor='thinkingQuickLevel';wrap.innerHTML='<svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M8 14c-1.5-1.1-2.5-2.8-2.5-4.8a6.5 6.5 0 1 1 13 0c0 2-1 3.7-2.5 4.8-.7.5-1 1.2-1 2h-6c0-.8-.3-1.5-1-2Z"/></svg> Myślenie ';
    const quick=original.cloneNode(true);quick.id='thinkingQuickLevel';quick.removeAttribute('name');quick.value=original.value;quick.addEventListener('change',async()=>{await changeThinking(quick.value);});
    original.addEventListener('change',()=>{quick.value=original.value;});wrap.appendChild(quick);row.appendChild(wrap);
  }
@@ -1891,7 +2025,7 @@ document.getElementById('browserConnectBtn').addEventListener('click', async ()=
     let health;try{const hr=await fetch('/api/health',{cache:'no-store',signal:healthController.signal});health=hr.ok?await hr.json():null;}catch(_){health=null;}
     clearTimeout(healthTimer);
     if(!health?.ok){
-      const pill=document.getElementById('serverStatus');pill.textContent=t('serverDown');pill.classList.remove('ok');pill.classList.add('off');
+      const pill=document.getElementById('serverStatus');pill.textContent='Rozłączony';pill.classList.remove('ok');pill.classList.add('off');const dot=document.querySelector('.environment-btn .server-dot');if(dot)dot.style.background='#8D90A0';
       nemoConnectToast('Lokalny serwer Nemo nie działa. Uruchom go ponownie launcherem start_nemo_linux.sh / Start_Nemo_Windows.bat lub skrótem z pulpitu. Gdy serwer wystartuje, kliknij Połącz ponownie.','error');return;
     }
     await refreshServerStatus();
@@ -1938,7 +2072,8 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261207-v1.2.0"></script>
+<script src="/static/nemo_addons.js?v=20261208-v1.3.0"></script>
+<script src="/static/nemo_learning.js?v=20261208-v1.3.0"></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -1954,6 +2089,16 @@ init();
       <div class="modal-tab" data-tab="mcp">Serwery MCP</div>
       <div class="modal-tab" data-tab="app">Aplikacja</div>
       <div class="modal-tab" data-tab="memory">Pamięć</div>
+      <div class="modal-tab" data-tab="subagents">Subagenci</div>
+    </div>
+    <div id="tab-subagents" class="modal-tab-panel">
+      <h3>Subagenci</h3>
+      <label class="inline-check"><input id="subagentsEnabled" type="checkbox" checked /> Włącz delegację do subagentów</label>
+      <label for="subagentModel">Model subagentów</label><select id="subagentModel"><option value="">Ten sam co główny</option></select>
+      <label for="subagentConcurrency">Maks. równoległych subagentów (1–4)</label><input id="subagentConcurrency" type="number" min="1" max="4" value="2" />
+      <label for="subagentSteps">Maks. kroków na subagenta (3–20)</label><input id="subagentSteps" type="number" min="3" max="20" value="8" />
+      <label for="subagentMode">Domyślny tryb uprawnień</label><select id="subagentMode"><option value="readonly">Tylko odczyt</option><option value="research">Research (Sieć)</option><option value="staging_files">Kopia robocza plików (Diff)</option></select>
+      <p class="hint">Subagenci działają w osobnym kontekście. Tryb Kopia robocza nie zapisuje zmian w workspace bez zatwierdzenia Diff Gate.</p>
     </div>
     <div id="tab-model" class="modal-tab-panel active">
       <h3>Model AI</h3>
@@ -2067,6 +2212,7 @@ init();
     </div>
     <div id="tab-app" class="modal-tab-panel">
       <h3>Aplikacja</h3>
+      <section class="app-network-section"><h3>Zamykanie</h3><p class="hint">Zamknij interfejs Nemo i lokalny serwer.</p><button id="shutdownSettingsBtn" type="button" class="small shutdown-settings-btn">Zamknij aplikację</button></section>
       <label>Język interfejsu: <select id="uiLang"><option value="pl">Polski</option><option value="en">English</option></select></label>
       <label>Motyw: <select id="theme"><option value="light">Jasny</option><option value="dark">Ciemny</option></select></label>
       <section class="app-network-section" id="nemoWindowModeSettings">
@@ -2085,7 +2231,7 @@ init();
         <label><input type="checkbox" id="askBeforeRisky" /> Pytaj o zgodę przed ryzykownymi akcjami</label>
       </div>
       <div class="hint" id="l_askRisky">Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.</div>
-      <section class="app-network-section" id="nemoContextSettings"><h3>Kontekst i kompresja</h3><label>Limit wywołań narzędzi na jedno zadanie (10–80): <input id="maxToolCallsPerTask" type="number" min="10" max="80" step="1" value="30" /></label><div class="hint">Chroni przed zapętleniem agenta. Po osiągnięciu limitu Nemo zatrzyma się i pokaże przycisk Kontynuuj.</div><label>Próg automatycznej kompresji (tokeny): <input id="contextCompressThreshold" type="number" min="12000" max="120000" step="1000" value="30000"/></label><label><input id="contextCompressAuto" type="checkbox" checked/> Włącz automatyczną kompresję</label><div class="hint">Auto-kompresja działa wyłącznie po przekroczeniu progu tokenowego (domyślnie 30 000; zakres 12–120 tys.). Liczba wiadomości nie uruchamia jej samodzielnie. Ręczne „Kompresuj rozmowę” działa niezależnie od tego przełącznika.</div></section>
+      <section class="app-network-section" id="nemoContextSettings"><h3>Kontekst i kompresja</h3><label>Limit wywołań narzędzi na jedno zadanie (10–200): <input id="maxToolCallsPerTask" type="number" min="10" max="200" step="1" value="30" /></label><div class="hint">Chroni przed zapętleniem agenta. Po osiągnięciu limitu Nemo zatrzyma się i pokaże przycisk Kontynuuj.</div><label>Próg automatycznej kompresji (tokeny): <input id="contextCompressThreshold" type="number" min="12000" max="120000" step="1000" value="30000"/></label><label><input id="contextCompressAuto" type="checkbox" checked/> Włącz automatyczną kompresję</label><div class="hint">Auto-kompresja działa wyłącznie po przekroczeniu progu tokenowego (domyślnie 30 000; zakres 12–120 tys.). Liczba wiadomości nie uruchamia jej samodzielnie. Ręczne „Kompresuj rozmowę” działa niezależnie od tego przełącznika.</div></section>
       <section class="app-network-section" id="nemoUpdateSettings">
         <h3>Wersja i aktualizacje</h3>
         <div class="hint" id="nemoUpdateVersion">Wersja: —</div>

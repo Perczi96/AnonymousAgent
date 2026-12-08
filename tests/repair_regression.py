@@ -57,7 +57,7 @@ def test_source_regressions():
     settings_defaults=(ROOT/"app/settings_store.py").read_text()
     assert '"lan_enabled": False' in settings_defaults
     assert 'preferred_browser' in main
-    assert 'id="browserChoice"' in ui and 'Firefox (Playwright — jeszcze nieobsługiwany)' in ui
+    assert 'id="browserChoice"' in ui and 'id="agentBrowserEngine"' in ui and 'Firefox (WebDriver BiDi)' in ui
     assert 'HTTP wyłącznie na loopback' in ui and 'LAN używa HTTPS' in ui
     wait_chunk=browser[browser.index("class BrowserWait"):browser.index("class BrowserWaitForText")]
     assert "return ToolResult(output=f" in wait_chunk and "elapsed = await mgr.with_page(tab_index, _smart_wait)" in wait_chunk

@@ -174,7 +174,7 @@ def test_ui_and_service_worker_keep_app_mode_and_api_network_only():
     assert "beforeinstallprompt" in html
     assert "focus-active-tab" in html
     assert "nemo_app=1" in (root / "app" / "main.py").read_text(encoding="utf-8")
-    assert "nemo-shell-v1-20261207-v1.2.0" in sw
+    assert "nemo-shell-v1-20261208-v1.3.0" in sw
     assert "if(u.pathname.startsWith('/api/')){e.respondWith(fetch(e.request));return;}" in sw
     assert "nemo-icon-192.png" in sw and "nemo-icon-maskable-512.png" in sw
 

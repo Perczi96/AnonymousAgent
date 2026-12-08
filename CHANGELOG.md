@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.3.0 (2026-12-08)
+
+- **Redesigned local UI:** unified graphite/navy dark palette using local CSS/SVG only; grouped `Środowisko` topbar popover; collapsible, grouped thinking/tool timeline; simplified Composer Dock with dynamic `Wyślij ↔ Zatrzymaj` action; and full-size browser Split-Screen preview, including mobile layouts.
+- **Isolated Subagents and staging Diff Gate (`subagent_run`, 35 tools):** three explicit permission profiles (`readonly`, `research`, `staging_files`), recursion depth limited to 1, configurable concurrency `1–4` (default `2`) and step budget `3–20`, optional separate subagent model, and a `burned → returned tokens` context-savings metric. File-writing work happens in an isolated copy with SHA-256 snapshots, unified diffs, conflict detection (`HTTP 409`), and one-click review/apply/reject actions (`Podgląd różnic`, `Zastosuj zmiany`, `Odrzuć`). Added `Przeglądarka | Subagenci` tabs in the right panel and Settings configuration.
+- **Network Tap (`mode="network"` in `browser_read_page`, CDP and BiDi):** two-stage, bounded JSON XHR/Fetch response inspection backed by a lightweight ring buffer (maximum 25 entries per tab), automatic token/Cookie/Authorization/JWT redaction, and explicit `[UNTRUSTED WEB CONTENT]` boundaries. No additional tool was added.
+- **Local analytics and agent performance (`app/analytics.py`):** privacy-bounded metadata telemetry in `data/analytics.jsonl` (no prompts or tool outputs), `Czat | Analityka` switch, KPI summaries, CSS/SVG charts and tables for `24h`, `7d`, and `30d`; the browser preview remains available in Analytics, protected by the LAN PIN.
+- **Auditable learning — `Wnioski i zasady` (`app/learning.py`):** user-triggered analysis of recent sessions, an evidence-backed proposal queue with `Zatwierdź` / `Edytuj` / `Odrzuć`, safeguards against changing the system prompt or security foundations, reversible active rules with `Wł/Wył`, and preserved KV-Cache prefix stability. Descriptive proposal fields are required to be Polish.
+- **Manual context compression and summary preview:** separated automatic compression from deliberate `Skompresuj teraz` (`manual=True`), fixed the `HTTP 422` and `_recent_cut()` indexing failures, clarified history-reduction versus fixed context cost, and added a preview of the latest compression summary in the context popover.
+
 ## v1.2.0 (2026-12-07)
 
 - **Natywny WebDriver BiDi dla Tor Browsera i Firefoksa:** obok domyślnego CDP dostępny jest bezpośredni transport W3C WebDriver BiDi — bez Playwrighta, Selenium i `geckodriver`. Quickstart opisuje klonowanie `profile.default` do `data/tor-agent-profile/`; BiDi nie wymusza viewportu (`setViewport`), obsługuje nawigację `.onion` i utrzymuje osobny kontekst przeglądarki roboczej względem okna UI `--app=`. `browser_type` odzyskuje jednoznaczne elementy po re-renderze SPA na podstawie historii do pięciu fingerprintów i nie używa globalnego `Backspace`.

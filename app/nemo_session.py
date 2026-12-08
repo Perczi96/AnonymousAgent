@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -182,7 +183,7 @@ class ChatEvent:
 
 def new_task_tool_budget(app_settings: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
-        limit = max(10, min(80, int((app_settings or {}).get("max_tool_calls_per_task", 30) or 30)))
+        limit = max(10, min(200, int((app_settings or {}).get("max_tool_calls_per_task", 30) or 30)))
     except Exception:
         limit = 30
     return {"tool_calls": 0, "max_tool_calls": limit, "recent_tools": []}
@@ -190,7 +191,7 @@ def new_task_tool_budget(app_settings: dict[str, Any] | None = None) -> dict[str
 
 def consume_task_tool_budget(budget: dict[str, Any]) -> bool:
     used = int(budget.get("tool_calls", 0))
-    limit = max(10, min(80, int(budget.get("max_tool_calls", 30))))
+    limit = max(10, min(200, int(budget.get("max_tool_calls", 30))))
     if used >= limit:
         return False
     budget["tool_calls"] = used + 1
@@ -260,6 +261,30 @@ async def execute_parallel_web_searches(tool_calls: list[Any], tools: Any, senti
         if isinstance(result, BaseException):
             result = ToolResult.fail(f"{name} parallel execution: {type(result).__name__}")
         out[id(call)] = result
+    return out
+
+
+async def execute_parallel_subagents(tool_calls: list[Any], tools: Any) -> dict[int, Any]:
+    """Fan out same-turn subagent requests; each runner enforces its own semaphore."""
+    selected=[]
+    for call in tool_calls or []:
+        name=getattr(call,"name","") or getattr(getattr(call,"function",None),"name","")
+        if name == "subagent_run" and tools is not None:
+            tool=tools.get(name)
+            if tool is not None:selected.append((call,tool))
+    if len(selected)<2:return {}
+    async def run_one(call,tool):
+        args=getattr(call,"arguments",None) or getattr(getattr(call,"function",None),"arguments",{}) or {}
+        if isinstance(args,str):
+            try:args=json.loads(args)
+            except Exception:args={}
+        return await tool.execute(**(args if isinstance(args,dict) else {}))
+    results=await asyncio.gather(*(run_one(call,tool) for call,tool in selected),return_exceptions=True)
+    out={}
+    for (call,_tool),result in zip(selected,results):
+        if isinstance(result,asyncio.CancelledError):raise result
+        if isinstance(result,BaseException):result=ToolResult.fail(f"subagent_run: {type(result).__name__}")
+        out[id(call)]=result
     return out
 
 
@@ -1022,6 +1047,12 @@ class NemoSession:
                 root, session_id, create=True, allocate=True, created_at=self.created_at
             )
         self.workspace_dir_name = self.workspace.name
+        from app.subagents import StagingManager, SubagentSemaphore
+        self.staging_manager = StagingManager(self.workspace)
+        self.staging_manager.cleanup_expired()
+        self.subagent_semaphore = SubagentSemaphore(app_settings.get("subagent_max_concurrency", 2))
+        self.subagent_cards: list[dict[str, Any]] = list(data.get("subagent_cards") or []) if loaded and isinstance(data.get("subagent_cards"), list) else []
+        self.last_compression_summary: dict[str, Any] = dict(data.get("last_compression_summary") or {}) if loaded and isinstance(data.get("last_compression_summary"), dict) else {}
         self._build(restore=len(self.messages) > 0)
         if not loaded:
             self.save(touch=True)
@@ -1107,6 +1138,134 @@ class NemoSession:
         payload = {"system": system_prompt, "tools": self._get_kv_tool_params()}
         return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
+    async def _run_subagent(self, title: str, task: str, mode: str, paths: list[str] | None = None) -> str:
+        """Run an isolated, depth-one tool loop. No browser, shell, Python or memory tools."""
+        from app.subagents import token_estimate
+        from app.tools.nemo_tools import NemoFiles, DocumentReadTool, FileEditTool, NemoWebSearch
+        from nanomuse.tools.web import WebFetch
+        from nanomuse.schema import Message
+        from nanomuse.tools import Files as NanoFiles
+        from nanomuse.schema import ToolResult
+        import json as _json
+        started = time.perf_counter()
+        sid = None
+        workdir = self.workspace
+        staging = None
+        if mode == "staging_files":
+            sid, workdir = self.staging_manager.create(paths or None)
+        if mode in ("readonly", "research"):
+            class ReadOnlyFiles(NemoFiles):
+                async def execute(self, action="", **kwargs):
+                    if action not in ("read", "list", "search"):
+                        return ToolResult.fail("Ten profil pozwala wyłącznie czytać, listować i wyszukiwać pliki.")
+                    return await super().execute(action=action, **kwargs)
+            files = ReadOnlyFiles(workspace=workdir, extra_roots=[])
+            files.parameters = {**files.parameters, "properties": {**files.parameters.get("properties", {}), "action": {"type":"string","enum":["read","list","search"]}}}
+        else:
+            files = NemoFiles(workspace=workdir, extra_roots=[])
+        allowed = [files]
+        if mode != "staging_files":
+            allowed.append(DocumentReadTool(workspace=workdir, root=self.root, full_access=False))
+        if mode == "staging_files":
+            class StagingFileEditTool(FileEditTool):
+                async def execute(self, **kwargs):
+                    kwargs["backup"] = False
+                    return await super().execute(**kwargs)
+            allowed.append(StagingFileEditTool(workspace=workdir, root=self.root, full_access=False))
+        elif mode == "research":
+            try:
+                allowed.append(NemoWebSearch(provider=WebSearchProvider(SearchSettings(provider="duckduckgo"))))
+            except Exception:
+                pass
+            allowed.append(WebFetch())
+        toolset = ToolCollection(*allowed)
+        max_steps = max(3, min(20, int(self.app_settings.get("subagent_max_steps", 8) or 8)))
+        model_cfg = self._llm_settings()
+        requested_model = str(self.app_settings.get("subagent_model") or "").strip()
+        if requested_model:
+            try:
+                if "::" in requested_model:
+                    profile_id, selected_model = requested_model.split("::", 1)
+                    profile = (self.app_settings.get("provider_profiles") or {}).get(profile_id) or {}
+                    if profile and selected_model:
+                        model_cfg = model_cfg.model_copy(update={
+                            "provider": str(profile.get("template") or profile_id),
+                            "model": selected_model,
+                            "base_url": str(profile.get("base_url") or model_cfg.base_url or ""),
+                            "api_key": str(profile.get("api_key") or ""),
+                            "max_tokens": int(profile.get("max_tokens") or model_cfg.max_tokens),
+                            "temperature": float(profile.get("temperature") if profile.get("temperature") is not None else model_cfg.temperature),
+                            "timeout": int(profile.get("timeout") or model_cfg.timeout),
+                        })
+                else:
+                    model_cfg = model_cfg.model_copy(update={"model": requested_model})
+            except Exception:
+                pass
+        sub_llm = create_llm(model_cfg, data_dir=self.data_dir)
+        messages = [Message.system("Jesteś izolowanym subagentem Nemo. Wykonaj wyłącznie powierzone zadanie. Nie próbuj delegować dalej. Zwróć zwięzły, konkretny wynik po polsku."), Message.user(task)]
+        trace = []
+        burned = 0
+        card_id = uuid.uuid4().hex[:12]
+        emit = getattr(self, "_current_emit", None)
+        def send(kind, payload):
+            if emit:
+                try: emit(ChatEvent(kind, payload))
+                except Exception: pass
+        send("subagent_start", {"id":card_id,"title":title,"mode":mode,"model":getattr(model_cfg,"model","")})
+        semaphore = getattr(self, "subagent_semaphore", None)
+        try:
+            async def work():
+                nonlocal burned
+                for step in range(1, max_steps + 1):
+                    response = await sub_llm.ask(messages, tools=toolset.to_params(), tool_choice="auto")
+                    assistant = response.to_message() if hasattr(response, "to_message") else response
+                    messages.append(assistant)
+                    usage = getattr(response, "usage", None)
+                    if usage:
+                        try: burned += int(getattr(usage, "total_tokens", 0) or usage.get("total_tokens", 0))
+                        except Exception: pass
+                    calls = getattr(assistant, "tool_calls", None) or []
+                    if not calls:
+                        return str(getattr(assistant, "content", "") or "Subagent zakończył bez tekstowego podsumowania.")
+                    for call in calls:
+                        name = getattr(call, "name", "") or (getattr(getattr(call,"function",None),"name","") or "")
+                        args = getattr(call, "arguments", None) or getattr(getattr(call,"function",None),"arguments",{}) or {}
+                        if isinstance(args, str):
+                            try: args = _json.loads(args)
+                            except Exception: args = {}
+                        tool = toolset.get(name)
+                        if not tool or name == "subagent_run":
+                            result = ToolResult.fail("Narzędzie niedostępne w tym profilu uprawnień.")
+                        else:
+                            result = await tool.execute(**(args if isinstance(args,dict) else {}))
+                        trace.append({"tool":name,"ok":bool(getattr(result,"ok",False))})
+                        send("subagent_step", {"id":card_id,"step":step,"max_steps":max_steps,"tool_name":name,"note":"Wykonano narzędzie" if getattr(result,"ok",False) else "Narzędzie zwróciło błąd","burned_tokens":burned})
+                        messages.append(Message.tool(result.for_model(5000), getattr(call,"id",""), name))
+                return "Osiągnięto limit kroków. Poniżej częściowy wynik zebrany do tej pory."
+            summary = await asyncio.wait_for(semaphore.run(work()) if semaphore else work(), timeout=120)
+            if sid:
+                staging = self.staging_manager.finalize(sid)
+            returned = token_estimate(summary)
+            staging_meta = ({k: staging.get(k) for k in ("staging_id", "status", "files_changed", "lines_added", "lines_removed")} if staging else None)
+            result = {"id":card_id,"title":title,"mode":mode,"model":getattr(model_cfg,"model",""),"steps":len(trace),"burned_tokens":burned,"returned_tokens":returned,"duration_ms":int((time.perf_counter()-started)*1000),"status":"pending" if staging else "completed","summary":summary[:2500],"trace":trace[-12:],"staging":staging_meta}
+            self.subagent_cards.append(result)
+            del self.subagent_cards[:-30]
+            send("subagent_end", result)
+            self.save(touch=False)
+            return summary[:2500] + ("\nSTAGING: " + _json.dumps(staging,ensure_ascii=False) if staging else "")
+        except asyncio.CancelledError:
+            if sid:
+                try: self.staging_manager.discard(sid)
+                except Exception: pass
+            send("subagent_end", {"id":card_id,"status":"cancelled","summary":"Anulowano","mode":mode})
+            raise
+        except Exception as exc:
+            if sid:
+                try: self.staging_manager.discard(sid)
+                except Exception: pass
+            send("subagent_end", {"id":card_id,"status":"error","summary":type(exc).__name__,"mode":mode})
+            raise
+
     def _build_tools(self, include_mcp: bool = False) -> ToolCollection:
         ws = self.workspace
         extra = drive_roots() if self.access_mode == "full" else []
@@ -1124,6 +1283,14 @@ class NemoSession:
                 return resolved
             files_tool._resolve = _resolve_any  # type: ignore[assignment]
         tools = ToolCollection(Terminate(), files_tool)
+        try:
+            from app.subagents import SubagentRunTool
+            cfg = getattr(self, "app_settings", {}) or {}
+            tools.add(SubagentRunTool(runner=self._run_subagent,
+                                      enabled=cfg.get("subagents_enabled", True),
+                                      default_mode=cfg.get("subagent_default_mode", "research")))
+        except Exception:
+            pass
         shell_tool = None
         try:
             shell_tool = NemoShell(workspace=ws)
@@ -1391,6 +1558,15 @@ class NemoSession:
             pass
         rebuild_tools = False
         rebuild_llm = False
+        subagent_tool = self.tools.get("subagent_run") if getattr(self, "tools", None) else None
+        if subagent_tool is not None:
+            subagent_tool.enabled = app_settings.get("subagents_enabled", True)
+            subagent_tool.default_mode = app_settings.get("subagent_default_mode", "research")
+        try:
+            from app.subagents import SubagentSemaphore
+            self.subagent_semaphore = SubagentSemaphore(app_settings.get("subagent_max_concurrency", 2))
+        except Exception:
+            pass
         if access_mode and access_mode != self.access_mode:
             self.access_mode = access_mode
             rebuild_tools = True
@@ -1529,6 +1705,7 @@ class NemoSession:
     async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, int] | None = None) -> str:
         ui = EventUI(emit)
         if _task_budget is None:
+            self._analytics_provider_history = []
             _task_budget = new_task_tool_budget(self.app_settings)
             reset_healing_state(self)
         self.interrupted = False
@@ -1602,6 +1779,14 @@ class NemoSession:
                     return False
                 self._compression_no_gain_sig=None
                 if archived:self.archived_messages.extend(archived)
+                original_system = {str(getattr(m, "content", "") or "") for m in self.messages
+                                   if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"}
+                summary_text = next((str(getattr(m, "content", "") or "") for m in compacted
+                                     if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"
+                                     and str(getattr(m, "content", "") or "") not in original_system), "")
+                if summary_text:
+                    self.last_compression_summary = {"text":summary_text[:12000],"before_tokens":before_est,
+                                                     "after_tokens":after_est,"compressed_at":time.time()}
                 from app.context_compress import full_tool_outputs_pruned
                 archived_ids={str(getattr(m,"tool_call_id","") or "") for m in self.archived_messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="tool"}
                 for full_result in full_tool_outputs_pruned(self.messages,compacted):
@@ -1656,6 +1841,18 @@ class NemoSession:
         except Exception:
             pass
         
+        # r13: inject only user-approved learning rules as a bounded dynamic context block.
+        # This is deliberately separate from the frozen base prompt and tool schema (KV-Cache prefix).
+        try:
+            from app.learning import LearningStore
+            rules_context = LearningStore(self.root / "data" / "learned_rules.json").active_context(max_rules=20, max_chars=2000)
+            marker = "=== ZATWIERDZONE ZASADY NEMO"
+            self.messages = [m for m in self.messages if not (getattr(m, "role", None) and getattr(m.role, "value", str(m.role)) == "system" and marker in str(getattr(m, "content", "") or ""))]
+            if rules_context:
+                self.messages.append(Message.system(rules_context))
+        except Exception:
+            pass
+
         emit(ChatEvent("status", {"state": "working"}))
         final_text = ""
         assistant_text_this_turn = ""
@@ -1754,8 +1951,14 @@ class NemoSession:
                 primary_llm_cfg = dict(getattr(self, "llm_config", None) or self.app_settings.get("llm") or {})
                 primary_model = str(primary_llm_cfg.get("model") or "unknown")
                 primary_provider = str(primary_llm_cfg.get("provider") or "unknown")
+                active_provider_name = primary_provider
                 # Helper to call LLM with stats recording
                 async def _ask_with_stats(llm_obj, model_name: str, provider_name: str, *a, **kw):
+                    nonlocal active_provider_name
+                    active_provider_name = provider_name
+                    history = getattr(self, "_analytics_provider_history", None)
+                    if isinstance(history, list):
+                        history.append(provider_name)
                     start = time.perf_counter()
                     cfg_timeout = (getattr(getattr(llm_obj, "settings", None), "timeout", None) or (getattr(self, "llm_config", None) or self.app_settings.get("llm") or {}).get("timeout", 180))
                     try:
@@ -2051,6 +2254,7 @@ class NemoSession:
                 if (not _cancelled() and not (pause_event and pause_event.is_set()) and len(tool_calls) > 1
                         and len(tool_calls) <= max(0, remaining_budget)):
                     parallel_web_results = await execute_parallel_web_searches(tool_calls, self.tools, self.sentinel)
+                    parallel_web_results.update(await execute_parallel_subagents(tool_calls, self.tools))
                 for tc_index, tc in enumerate(tool_calls):
                     if not consume_task_tool_budget(_task_budget):
                         limit = int(_task_budget.get("max_tool_calls", 30))

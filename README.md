@@ -1,35 +1,30 @@
 [Polski README](README_PL.md) · [License](LICENSE) · [Attribution](NOTICE)
 
-<p align="center">
-  <img src="assets/banner.png" alt="Anonymous Agent — Nemo" width="100%">
-</p>
+![Anonymous Agent banner](assets/banner.png)
 
 # Anonymous Agent — Nemo
 
-**Version: 1.2.0**
+**Version: 1.3.0**
 
 Nemo is a local-first, tool-using AI agent with a lightweight web UI and browser automation through Chromium CDP or native W3C WebDriver BiDi for Firefox/Tor Browser. You choose the model, provider, tools, and level of autonomy. The application runs on your machine; the selected model may be remote or local, depending on your configuration.
 
-Here, **“Anonymous” by default means local operation, no built-in telemetry, and user control over credentials and data**—not network anonymity. The optional **Tor Browser (BiDi)** mode routes browser traffic only (including `.onion`) through the Tor network. Requests to external AI model APIs still leave directly over your normal connection; for end-to-end network privacy, use a local model such as Ollama.
+Here, **“Anonymous” by default means local operation, no remote telemetry, and user control over credentials and data**—not network anonymity. The optional **Tor Browser (BiDi)** mode routes browser traffic only (including `.onion`) through the Tor network. Requests to external AI model APIs still leave directly over your normal connection; for end-to-end network privacy, use a local model such as Ollama.
 
 Nemo is an independent project, not a cloud service and not a bundled LLM. Its lightweight footprint refers to the agent runtime and UI; browser memory and model/provider requirements vary, and local inference can require substantially more resources.
 
-## Demo
-
-60-second walkthrough of Nemo running locally — Settings, Split-Screen live browser preview, and autonomous GitHub Trending research *(English subtitles)*:
-
-
-https://github.com/user-attachments/assets/e72c9084-f67e-4654-8e51-c55496981cdd
-
-(https://github.com/Perczi96/AnonymousAgent/blob/main/assets/Demo_eng.MP4)
-
 ## What makes Nemo different?
+
+Version 1.3.0 adds a redesigned mobile-ready interface, isolated Subagents with an approval-gated file staging workflow, bounded Network Tap inspection in `browser_read_page`, local metadata-only analytics, and user-approved, evidence-backed learning rules. The runtime tool registry remains at **35 tools**.
 
 | Feature | What it does |
 |---|---|
 | **Zero built-in agent censorship (BYO model)** | Nemo adds no content-moderation layer or blanket tool blocklist of its own. Explicit `deny_tools`/policy rules and configured access controls still apply. Your chosen model/provider may enforce its own content and tool-use policies. |
 | **Your prompt, your role** | Set a custom system prompt, enable/disable it, and reinject it every configurable number of user turns to reduce role drift in longer sessions. |
 | **Browser CDP + native WebDriver BiDi** | CDP remains the default Chromium engine. Firefox and Tor Browser can use native W3C WebDriver BiDi without Playwright, Selenium, or `geckodriver`; the Tor browser profile is cloned from `profile.default` into `data/tor-agent-profile/` by the Quickstart. BiDi avoids forced viewport changes and supports `.onion` browsing. |
+| **Network Tap (`browser_read_page`, `mode="network"`)** | Inspect bounded JSON XHR/Fetch responses through CDP or BiDi, with a 25-entry-per-tab buffer, secret redaction, and untrusted-content boundaries. No extra tool is registered. |
+| **Isolated Subagents + Diff Gate** | Delegate through `subagent_run` with `readonly`, `research`, or `staging_files` permissions. File changes are staged separately, reviewed as SHA-256-backed unified diffs, conflict-checked, and applied only after approval. |
+| **Local Analytics** | Review metadata-only performance summaries, KPIs, charts, and tables for 24 hours, 7 days, or 30 days. Prompts and tool outputs are not recorded. |
+| **Auditable Learning** | Analyze recent sessions on request, inspect evidence-backed proposals, and explicitly approve, edit, or reject reversible rules. No rule becomes active automatically. |
 | **Lightweight Browser CDP Pro reading** | Existing `browser_read_page` supports `outline`, `ax`, `scope`, and `diff` modes; measured pages use 56–98% fewer tokens, with untrusted web content explicitly marked. |
 | **Layered web search** | Optional Tavily, Brave Search, or SearXNG APIs, individual DDGS engines, then independent Bing RSS and Seznam HTML fallbacks. |
 | **App window + full PWA** | Default `--app=` UI window with a Settings switch to a normal tab, installable PWA assets, and a way to reopen the working browser tab while taking control. |
@@ -78,7 +73,7 @@ The launchers create a local `.venv`, install requirements, and start the app. T
 
 ### Firefox / Tor Browser (optional BiDi mode)
 
-Nemo can also automate Firefox or Tor Browser through native W3C WebDriver BiDi. Use the in-app Quickstart to locate Tor Browser and clone its `TorBrowser/Data/Browser/profile.default` into Nemo's separate `data/tor-agent-profile/` working profile. Nemo does not change the Tor viewport with `browsingContext.setViewport`; the browser window must remain visible and active. Browser navigation (including `.onion`) uses Tor, but remote model/API requests do not.
+Nemo can also automate Firefox or Tor Browser through native W3C WebDriver BiDi. Use the in-app Quickstart to locate Tor Browser and clone its `TorBrowser/Data/Browser/profile.default` into Nemo's separate `data/tor-agent-profile/` working profile. BiDi does not force the Tor browser viewport dimensions; the browser window must remain visible and active. Browser navigation (including `.onion`) uses Tor, but remote model/API requests do not.
 
 ## Models and providers
 
@@ -92,7 +87,7 @@ LAN access is off by default. Enable it only when needed, prefer HTTPS, and cons
 
 ## Privacy
 
-- The application has no built-in telemetry/analytics. Runtime settings, API keys, session histories, memory, skills, browser profile, TLS certificates, and workspaces are stored locally and are not part of the source release.
+- There is no remote telemetry. Optional local Analytics records bounded operational metadata only in `data/analytics.jsonl`; it does not store prompts or tool outputs. Runtime settings, API keys, session histories, learned rules, memory, skills, browser profiles, TLS certificates, and workspaces remain local and are excluded from the source release.
 - Keep `data/`, `workspace/`, `narzedzia/`, `.env`, logs, backups, and browser profiles out of Git.
 - The selected hosted provider receives the prompts/files you send to it, subject to that provider's terms and privacy policy.
 - The updater is opt-in for installation: it can check and show release notes, but applies files only after a user click. Its update whitelist does not include private user-data directories.

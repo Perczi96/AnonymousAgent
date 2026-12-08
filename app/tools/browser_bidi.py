@@ -392,6 +392,8 @@ class BrowserBiDiManager:
         # commands multiplexed through BrowserBiDiClient's single reader loop.
         self._screenshot_lock = asyncio.Lock()
         self._last_url: dict[str, str] = {}
+        from app.tools.network_tap import NetworkTapStore
+        self.network_tap = NetworkTapStore()
 
     async def connect(self) -> BrowserBiDiClient:
         async with self._lock:
@@ -448,6 +450,7 @@ class BrowserBiDiManager:
             self.fingerprint_history.pop(stale, None)
             self.revisions.pop(stale, None)
             self._last_url.pop(stale, None)
+            self.network_tap.clear(stale)
         self.contexts = out
         if self.context_id not in live:
             self.context_id = out[-1]["id"] if out else ""
@@ -536,6 +539,7 @@ class BrowserBiDiManager:
         self.fingerprint_history.pop(cid, None)
         self.revisions.pop(cid, None)
         self._last_url.pop(cid, None)
+        self.network_tap.clear(cid)
         if self.context_id == cid:
             self.context_id = ""
         await self.refresh_contexts()
@@ -562,6 +566,7 @@ class BrowserBiDiManager:
 
     async def close(self):
         c, self.client = self.client, None
+        self.network_tap.clear()
         if c:
             await c.close()
 
@@ -779,7 +784,36 @@ class BiDiDispatcher:
         events = [e for e in c.events[-20:] if str(e.get("method", "")).startswith("nemo.userPrompt")]
         return ("\nOkienka JS: " + json.dumps([{"event":e.get("method"),"detail":e.get("params")} for e in events], ensure_ascii=False)) if events else ""
 
+    async def _install_network_tap(self, c, cid):
+        js = r"""function(){
+          if(window.__nemoNetworkTapInstalled)return true;
+          const state=window.__nemoNetworkTap={entries:[]};
+          const jsonMime=/^(application\/(?:[^;]+\+)?json|application\/graphql(?:-response)?(?:\+json)?|text\/json)/i;
+          const push=(method,url,status,mime,body)=>{try{if(!jsonMime.test(String(mime||'')))return;let text=String(body||'');let bytes=new TextEncoder().encode(text).length; if(bytes>131072)text=new TextDecoder().decode(new TextEncoder().encode(text).slice(0,131072));state.entries.push({id:'page-'+Date.now()+'-'+state.entries.length,method:String(method||'GET'),url:String(url||''),status:Number(status||0),mime:String(mime||''),size_bytes:bytes,body:text});if(state.entries.length>25)state.entries.splice(0,state.entries.length-25);}catch(_e){}};
+          try{const originalFetch=window.fetch;if(originalFetch)window.fetch=function(input,init){const url=typeof input==='string'?input:(input&&input.url)||'';const method=(init&&init.method)||(input&&input.method)||'GET';return originalFetch.apply(this,arguments).then(response=>{try{const mime=response.headers.get('content-type')||'';if(jsonMime.test(mime))response.clone().text().then(body=>push(method,url,response.status,mime,body)).catch(()=>{});}catch(_e){}return response;});};}catch(_e){}
+          try{const open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(method,url){this.__nemoTapMethod=method;this.__nemoTapUrl=url;return open.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){this.addEventListener('load',function(){try{const mime=this.getResponseHeader('content-type')||'';if(jsonMime.test(mime)){let body=this.responseType==='json'?JSON.stringify(this.response):(this.responseType===''||this.responseType==='text'?this.responseText:'');if(body)push(this.__nemoTapMethod,this.__nemoTapUrl,this.status,mime,body);}}catch(_e){}},{once:true});return send.apply(this,arguments);};}catch(_e){}
+          window.__nemoNetworkTapInstalled=true;return true;
+        }"""
+        try:
+            await self._eval(c, cid, js, timeout=4)
+        except Exception:
+            pass
+
+    async def _network_read(self, mgr, c, target, cid, scope="", network_id=None):
+        await self._install_network_tap(c, cid)
+        try:
+            entries = await self._eval(c, cid, "function(){return (window.__nemoNetworkTap&&window.__nemoNetworkTap.entries)||[]}", timeout=5)
+            mgr.network_tap.add_page_entries(cid, entries if isinstance(entries, list) else [])
+        except Exception:
+            pass
+        try:
+            mgr.network_tap.ingest_bidi_events(c.events)
+        except Exception:
+            pass
+        return mgr.network_tap.render(cid, network_id, scope)
+
     async def _read(self, mgr, c, target, cid, mode="default", scope="", diff=False, interactive_only=False, max_chars=8000):
+        await self._install_network_tap(c, cid)
         try:
             data = await self._eval(c, cid, _DOM_READ_JS)
         except Exception as exc:
@@ -1058,7 +1092,13 @@ function(s){
                 await c.command("browsingContext.traverseHistory",{"context":cid,"delta":-1},timeout=15)
                 return ToolResult(output="Cofnięto historię przeglądania.")
             if tool_name == "browser_read_page":
-                out=await self._read(mgr,c,target,cid,str(kw.get("mode") or "default"),str(kw.get("scope") or ""),bool(kw.get("diff")),bool(kw.get("interactive_only")),max(500,min(20000,int(kw.get("max_chars") or 8000))))
+                mode=str(kw.get("mode") or "default").lower()
+                if mode == "network":
+                    out=await self._network_read(mgr,c,target,cid,str(kw.get("scope") or ""),kw.get("network_id"))
+                else:
+                    diff=bool(kw.get("diff")) or mode == "diff"
+                    if mode == "diff": mode="default"
+                    out=await self._read(mgr,c,target,cid,mode,str(kw.get("scope") or ""),diff,bool(kw.get("interactive_only")),max(500,min(20000,int(kw.get("max_chars") or 8000))))
                 return ToolResult(output=out)
             if tool_name in {"browser_click","browser_type","browser_select"}:
                 before = await self._body_text(c,cid)

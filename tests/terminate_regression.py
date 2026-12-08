@@ -53,7 +53,7 @@ def test_static_and_dynamic_ids_labels():
     assert len(dynamic_templates)==7 and len(set(dynamic_templates))==7, dynamic_templates
     assert 'id="nemo-plan"' not in js and "el.className = 'nemo-plan'" in js
     assert 'id="nemo-ctx-bar"' not in js and "el.className = 'nemo-ctx-bar'" in js
-    cache=re.search(r'20261202-[a-z0-9-]+',ui)
+    cache=re.search(r'20261208-v1\.3\.0',ui)
     assert cache and cache.group(0) in (ROOT/'app/static/nemo-sw.js').read_text()
     assert 'backdrop-filter' not in (ROOT/'app/static/nemo_addons.css').read_text()
     generated=[f'mcp-{idx}-{suffix}' for idx in (0,1) for suffix in dynamic_templates]

@@ -262,10 +262,10 @@ def test_target_crash_gets_exactly_one_recovery_retry(monkeypatch):
 def test_browser_read_page_schema_additions_are_compact_and_legacy_default():
     from app.tools.browser_cdp import BrowserReadPage
     tool = BrowserReadPage()
-    assert tool.parameters["properties"]["mode"]["enum"] == ["default","ax","outline"]
-    assert set(tool.parameters["properties"]) == {"tab_index","max_chars","mode","scope","diff","interactive_only"}
+    assert tool.parameters["properties"]["mode"]["enum"] == ["default","ax","outline","diff","network"]
+    assert set(tool.parameters["properties"]) == {"tab_index","max_chars","mode","network_id","scope","diff","interactive_only"}
     assert tool.parameters["required"] == []
-    assert "mode=outline" in tool.description and "diff=true" in tool.description
+    assert "mode=network" in tool.description
 
 
 def test_ax_scope_filters_to_requested_accessibility_subtree(monkeypatch):
@@ -331,7 +331,7 @@ def test_schema_growth_stays_below_ninety_estimated_tokens():
     assert 0 < delta <= 90
 
 
-def test_full_nemo_tool_registry_stays_at_34_without_duplicates(tmp_path):
+def test_full_nemo_tool_registry_stays_at_35_without_duplicates(tmp_path):
     from app.nemo_session import NemoSession
     from app.tools.browser_cdp import make_browser_cdp_tools
     workspace = tmp_path / "workspace"
@@ -343,7 +343,7 @@ def test_full_nemo_tool_registry_stays_at_34_without_duplicates(tmp_path):
     session.app_port = None
     tools = session._build_tools()
     names = [tool.name for tool in tools]
-    assert len(names) == 34
+    assert len(names) == 35
     assert len(names) == len(set(names))
     assert names.count("browser_read_page") == 1
     assert len(make_browser_cdp_tools()) == 20

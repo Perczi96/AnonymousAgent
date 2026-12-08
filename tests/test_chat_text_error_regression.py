@@ -1,19 +1,30 @@
 import json
 import uuid
 import unittest
+import tempfile
+from pathlib import Path
 from fastapi.testclient import TestClient
 from unittest.mock import patch
+from app.analytics import AnalyticsStore
 import app.server as server
 from app.nemo_session import NemoSession, ChatEvent
 from app.error_utils import sanitize_error, provider_error
 
 class ChatTextErrorRegression(unittest.TestCase):
     def setUp(self):
+        self.root_tmp=tempfile.TemporaryDirectory(prefix="nemo-chat-test-")
+        self.original_root=server.ROOT
+        server.ROOT=Path(self.root_tmp.name)
+        self.analytics_patch=patch.object(server,"analytics_store",AnalyticsStore(Path(self.root_tmp.name)/"data"/"analytics.jsonl"))
+        self.analytics_patch.start()
         self.client=TestClient(server.create_app())
         self.sid='text-regression-'+uuid.uuid4().hex[:8]
     def tearDown(self):
         try:self.client.delete('/api/session/'+self.sid)
         except Exception:pass
+        self.analytics_patch.stop()
+        server.ROOT=self.original_root
+        self.root_tmp.cleanup()
     def test_text_chat_has_initialized_image_paths(self):
         async def fake_chat(self,text,emit,**kwargs):
             emit(ChatEvent('assistant',{'content':'MOCK_TEXT_OK'}))
