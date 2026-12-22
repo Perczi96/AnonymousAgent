@@ -6,7 +6,7 @@ UI = ROOT / "app/ui.html"
 CSS = ROOT / "app/static/nemo_addons.css"
 SW = ROOT / "app/static/nemo-sw.js"
 PALETTE = ROOT / "app/static/nemo_command_palette.js"
-VERSION = "20261222-v1.4.0-r33"
+VERSION = "20261222-v1.4.1-r33"
 
 
 def test_command_palette_is_wired_into_the_real_ui():
@@ -36,7 +36,7 @@ def test_no_backdrop_filters_or_remote_frontend_assets():
 def test_service_worker_cache_and_asset_query_are_in_sync():
     html = UI.read_text(encoding="utf-8")
     sw = SW.read_text(encoding="utf-8")
-    assert "const CACHE='nemo-shell-v1.4.0-r33'" in sw
+    assert "const CACHE='nemo-shell-v1.4.1-r33'" in sw
     assert f"?v={VERSION}" in sw and f"?v={VERSION}" in html
     assert f"/static/nemo_command_palette.js?v={VERSION}" in sw
     assert sw.count("nemo_command_palette.js") == 1

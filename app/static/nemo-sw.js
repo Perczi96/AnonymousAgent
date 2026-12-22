@@ -8,11 +8,11 @@
 // Legacy literal expected by historical regression tests: const CACHE='nemo-shell-v1.3.0-r27'
 // Legacy preview asset marker retained for regression compatibility: 20261217-live-preview-r27
 // Retired asset query references retained for regression compatibility: /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22
-const CACHE='nemo-shell-v1.4.0-r33';
-const ASSETS=['/','/manifest.webmanifest','/static/nemo_addons.css?v=20261222-v1.4.0-r33','/static/nemo_addons.js?v=20261222-v1.4.0-r33',
-  '/static/nemo_spatial_layout.js?v=20261222-v1.4.0-r33','/static/nemo_automations.js?v=20261222-v1.4.0-r33',
-  '/static/nemo_command_palette.js?v=20261222-v1.4.0-r33',
-  '/static/nemo-mask-logo.jpg','/static/nemo_virtual_desktop.js?v=20261222-v1.4.0-r33','/static/nemo_learning.js?v=20261222-v1.4.0-r33','/static/nemo-icon.svg','/static/nemo-icon-180.png','/static/nemo-icon-192.png','/static/nemo-icon-512.png','/static/nemo-icon-maskable-512.png'];
+const CACHE='nemo-shell-v1.4.1-r33';
+const ASSETS=['/','/manifest.webmanifest','/static/nemo_addons.css?v=20261222-v1.4.1-r33','/static/nemo_addons.js?v=20261222-v1.4.1-r33',
+  '/static/nemo_spatial_layout.js?v=20261222-v1.4.1-r33','/static/nemo_automations.js?v=20261222-v1.4.1-r33',
+  '/static/nemo_command_palette.js?v=20261222-v1.4.1-r33',
+  '/static/nemo-mask-logo.jpg','/static/nemo_virtual_desktop.js?v=20261222-v1.4.1-r33','/static/nemo_learning.js?v=20261222-v1.4.1-r33','/static/nemo-icon.svg','/static/nemo-icon-180.png','/static/nemo-icon-192.png','/static/nemo-icon-512.png','/static/nemo-icon-maskable-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{

@@ -501,6 +501,13 @@ class BrowserBiDiManager:
             except Exception:
                 pass
             out.append({"id": cid, "type": "page", "url": url, "title": title, "context": cid})
+        # Keep tab indices stable even if getTree changes its enumeration order.
+        previous_order = [str(x.get("id") or "") for x in self.contexts]
+        by_id = {str(x.get("id") or ""): x for x in out}
+        ordered_ids = [cid for cid in previous_order if cid in by_id]
+        known = set(ordered_ids)
+        ordered_ids.extend(cid for cid in by_id if cid not in known)
+        out = [by_id[cid] for cid in ordered_ids]
         live = {x["id"] for x in out}
         for stale in set(self.snapshots) - live:
             self.snapshots.pop(stale, None)
@@ -539,10 +546,12 @@ class BrowserBiDiManager:
             # Waiting for a readable viewport is safe: ensure_active_context no longer activates or resizes the tab.
             await self.ensure_active_context(cid, c, wait_s=5.0)
         self.context_id = cid
-        await self.refresh_contexts()
+        tabs = await self.refresh_contexts()
         if _PROCESS_PROFILE:
             guard_profile_windows(str(_PROCESS_PROFILE), previous_active=previous_active, settle_s=0.25)
-        return next((t for t in self.contexts if t["id"] == cid), {"id": cid, "url": url, "title": "(nowa karta)"})
+        target = next((dict(t) for t in tabs if t["id"] == cid), {"id": cid, "url": url, "title": "(nowa karta)"})
+        target["tab_index"] = next((i for i, tab in enumerate(tabs) if tab["id"] == cid), None)
+        return target
 
     async def ensure_active_context(self, cid: str, client: BrowserBiDiClient | None = None,
                                     wait_s: float = 3.0) -> dict[str, Any]:
@@ -1149,7 +1158,7 @@ function(s){
                 return ToolResult(output="\n".join([f"Liczba kart roboczych: {len(tabs)}"]+[f"[{i}] {t.get('title')}\n    {t.get('url')}" for i,t in enumerate(tabs)]) or "Brak kart roboczych.")
             if tool_name == "browser_open_tab":
                 target = await mgr.new_tab(str(kw.get("url") or "about:blank"))
-                return ToolResult(output=f"Otwarto kartę roboczą w tle.\nURL: {target.get('url','')}")
+                return ToolResult(output=f"Otwarto kartę roboczą w tle.\ntab_index: {target.get('tab_index')}\nURL: {target.get('url','')}")
             if tool_name == "browser_close_tab":
                 target = await mgr.close_tab(int(kw.get("tab_index")))
                 return ToolResult(output=f"Zamknięto kartę: {target.get('url','')}")
@@ -1313,7 +1322,7 @@ function(s){
                 overlay_added = False
                 if annotate:
                     try:
-                        await self._eval(c,cid,"function(){const ov=document.createElement('div');ov.id='nemo-som-overlay';ov.style.cssText='position:fixed;inset:0;z-index:2147483647;pointer-events:none';let n=0;for(const e of document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=tab]')){const r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;const b=document.createElement('span');b.textContent='['+(e.getAttribute('data-nemo-id')||++n)+']';b.style.cssText='position:absolute;left:'+r.left+'px;top:'+r.top+'px;background:#ffc400;color:#111;padding:2px 4px;font:bold 12px Arial';ov.appendChild(b)}document.documentElement.appendChild(ov);return true}")
+                        await self._eval(c,cid,"function(fullPage){document.getElementById('nemo-som-overlay')?.remove();const ov=document.createElement('div');ov.id='nemo-som-overlay';ov.style.cssText='position:fixed;inset:0;z-index:2147483647;pointer-events:none;overflow:hidden';const priority=e=>({input:0,textarea:0,select:0,button:0,a:0,label:2}[e.tagName.toLowerCase()]??1);const all=[...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=tab],[role=link],label')].filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>1&&r.height>1&&s.display!=='none'&&s.visibility!=='hidden'&&!(e.tagName==='LABEL'&&e.querySelector('input,textarea,select,button'))});const byId=new Map();for(const e of all){const id=e.getAttribute('data-nemo-id');if(!id)continue;const prev=byId.get(id);if(!prev||priority(e)<priority(prev))byId.set(id,e)}let count=0;for(const [id,e] of byId){const r=e.getBoundingClientRect();if(!fullPage&&(r.bottom<=0||r.top>=innerHeight||r.right<=0||r.left>=innerWidth))continue;if(count++>=80)break;const b=document.createElement('span');b.textContent='['+id+']';const control=['INPUT','TEXTAREA','SELECT'].includes(e.tagName);const badgeW=34,badgeH=20;let left=Math.max(0,Math.min(innerWidth-badgeW,r.left));let top;if(control){if(r.top>=badgeH+2)top=r.top-badgeH-2;else{top=Math.max(0,Math.min(innerHeight-badgeH,r.top+2));left=Math.max(0,Math.min(innerWidth-badgeW,r.right-badgeW-2))}}else{top=Math.max(0,Math.min(innerHeight-badgeH,r.top-8))}b.style.cssText='position:absolute;left:'+left+'px;top:'+top+'px;background:#ffc400;color:#111;padding:2px 4px;border:1px solid #111;border-radius:3px;font:bold 12px Arial;white-space:nowrap';ov.appendChild(b)}document.documentElement.appendChild(ov);return {count:ov.childElementCount}}",[bool(kw.get('full_page'))])
                         overlay_added = True
                     except Exception:
                         overlay_added = False
@@ -1671,7 +1680,7 @@ async def browser_new_tab_engine(url: str = "about:blank", app_port: int | None 
     if _config()["engine"] == "bidi":
         try:
             target = await get_manager(_config()["port"], app_port).new_tab(url)
-            return {"ok": True, "output": f"Otwarto nową kartę roboczą w tle. URL: {target.get('url','')}"}
+            return {"ok": True, "output": f"Otwarto nową kartę roboczą w tle. tab_index: {target.get('tab_index')}. URL: {target.get('url','')}"}
         except Exception as exc:
             return {"ok": False, "error": _exception_message(exc)}
     from app.tools.browser_cdp import BrowserOpenTab

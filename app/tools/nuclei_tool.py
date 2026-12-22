@@ -52,6 +52,35 @@ async def run_argv(argv, timeout, limit=8*1024*1024):
     if len(out)>=limit or len(err)>=limit: stderr=(stderr+"\nWyjście ograniczono limitem pamięci.").strip()
     return (proc.returncode if proc.returncode is not None else 124),stdout,stderr
 
+def stderr_excerpt(value: str, limit: int = 5000) -> str:
+    """Keep the diagnostic head (where crashes are reported) and a short tail."""
+    text = sanitize_output(value).strip()
+    if len(text) <= limit:
+        return text
+    head_size = max(1, int(limit * 0.72))
+    tail_size = max(1, limit - head_size - 40)
+    return text[:head_size] + "\n… [stderr skrócono; pominięto środek] …\n" + text[-tail_size:]
+
+
+def normalize_tags(value: Any) -> set[str]:
+    """Normalize a comma-separated string or list of tag values."""
+    values = value if isinstance(value, (list, tuple, set)) else [value]
+    result: set[str] = set()
+    for item in values:
+        if not isinstance(item, str):
+            continue
+        for tag in item.split(","):
+            cleaned = tag.strip().strip("\\\"'[] ").lower()
+            if cleaned:
+                result.add(cleaned)
+    return result
+
+
+def template_tags(head: str) -> set[str]:
+    match = re.search(r"(?im)^\s*tags\s*:\s*(.*?)\s*(?:#.*)?$", head)
+    return normalize_tags(match.group(1)) if match else set()
+
+
 def json_flag_for_version(version_text: str) -> str:
     return "-json" if re.search("Version: *v?2[.]", str(version_text or ""), re.I) else "-jsonl"
 
@@ -95,7 +124,7 @@ try:
             "keyword":{"type":"string"},"target":{"type":"string"},
             "targets":{"type":"array","items":{"type":"string"},"maxItems":100},
             "templates":{"type":"array","items":{"type":"string"},"maxItems":100},
-            "tags":{"type":"array","items":{"type":"string"},"maxItems":30},
+            "tags":{"type":["array","string"],"items":{"type":"string"},"maxItems":30},
             "exclude_tags":{"type":"array","items":{"type":"string"},"maxItems":30},
             "severity":{"type":"array","items":{"type":"string","enum":["info","low","medium","high","critical"]}},
             "rate_limit":{"type":"integer","minimum":1,"maximum":200},"concurrency":{"type":"integer","minimum":1,"maximum":30},
@@ -128,16 +157,20 @@ try:
                     td=templates_dir()
                     if not td: return ToolResult.fail("Nie znaleziono katalogu nuclei-templates.")
                     key=str(kw.get("keyword") or "").lower()[:80]; found=[]
+                    requested_tags = normalize_tags(kw.get("tags"))
                     for p in td.rglob("*.yaml"):
                         rel=p.relative_to(td).as_posix()
                         try:
                             head=p.read_text(encoding="utf-8",errors="ignore")[:8192]
                         except OSError:
                             continue
-                        tags_match=re.search(r"(?m)^ *tags: *(.*)$",head)
-                        name_match=re.search(r"(?m)^ *name: *(.*)$",head)
+                        tags_match=re.search(r"(?im)^\s*tags\s*:\s*(.*?)\s*(?:#.*)?$",head)
+                        name_match=re.search(r"(?im)^\s*name\s*:\s*(.*?)\s*(?:#.*)?$",head)
                         tags=tags_match.group(1).strip()[:240] if tags_match else ""
                         name=name_match.group(1).strip()[:180] if name_match else ""
+                        actual_tags = template_tags(head)
+                        if requested_tags and not requested_tags.intersection(actual_tags):
+                            continue
                         if not key or key in rel.lower() or key in tags.lower() or key in name.lower():
                             found.append({"path":rel,"name":name,"tags":tags})
                         if len(found)>=100: break
@@ -205,7 +238,9 @@ try:
                     stamp=time.strftime("%Y%m%d-%H%M%S")+"-"+str(time.time_ns())
                     jp=reports/("nuclei-"+stamp+".jsonl"); mp=reports/("nuclei-"+stamp+".md")
                     jp.write_text(sanitize_output(raw),encoding="utf-8")
-                    lines=["# Raport Nuclei","","Czas: "+str(elapsed)+" s","Wyniki: "+str(len(findings)),""]
+                    lines=["# Raport Nuclei","",("## BŁĄD WYKONANIA — Nuclei zakończyło się kodem "+str(code) if code != 0 else "## Status: OK"),"","Czas: "+str(elapsed)+" s","Wyniki: "+str(len(findings)),""]
+                    if code != 0 and err:
+                        lines += ["### stderr", "", "```text", stderr_excerpt(err, 3000), "```", ""]
                     for sev in ORDER:
                         rows=[x for x in findings if x["severity"]==sev]
                         if rows:
@@ -215,7 +250,7 @@ try:
                     mp.write_text("\n".join(lines),encoding="utf-8")
                     report_json=str(jp.relative_to(self.workspace)); report_md=str(mp.relative_to(self.workspace))
                 grouped={s:sum(1 for x in findings if x["severity"]==s) for s in ORDER}
-                result={"exit_code":code,"duration_seconds":elapsed,"total_findings":len(findings),"by_severity":{k:v for k,v in grouped.items() if v},"findings":findings[:200],"report_jsonl":report_json,"report_markdown":report_md,"stderr":err[-5000:]}
+                result={"ok":code==0,"execution_error":code!=0,"status":"ok" if code==0 else "execution_error","exit_code":code,"duration_seconds":elapsed,"total_findings":len(findings),"by_severity":{k:v for k,v in grouped.items() if v},"findings":findings[:200],"report_jsonl":report_json,"report_markdown":report_md,"stderr":stderr_excerpt(err)}
                 return ToolResult(output=json.dumps(result,ensure_ascii=False))
             except asyncio.CancelledError: raise
             except Exception as exc: return ToolResult.fail("Nuclei: "+type(exc).__name__+": "+sanitize_output(exc)[:400])

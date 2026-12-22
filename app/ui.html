@@ -153,7 +153,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261222-v1.4.0-r33">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261222-v1.4.1-r33">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -352,7 +352,7 @@
   </main>
 </div>
 
-<script src="/static/nemo_spatial_layout.js?v=20261222-v1.4.0-r33"></script>
+<script src="/static/nemo_spatial_layout.js?v=20261222-v1.4.1-r33"></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -2397,14 +2397,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261222-v1.4.0-r33"></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261222-v1.4.0-r33"></script>
+<script src="/static/nemo_addons.js?v=20261222-v1.4.1-r33"></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261222-v1.4.1-r33"></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?"Wykryto: "+d.detected_binary:"Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.";}catch(_e){status.textContent="Nie udało się odczytać ustawień Nuclei.";}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?"Nuclei włączone — dostępne w kolejnych turach nowych zadań.":"Nuclei wyłączone.";}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261222-v1.4.0-r33"></script>
-<script src="/static/nemo_automations.js?v=20261222-v1.4.0-r33"></script>
-<script src="/static/nemo_command_palette.js?v=20261222-v1.4.0-r33"></script>
+<script src="/static/nemo_learning.js?v=20261222-v1.4.1-r33"></script>
+<script src="/static/nemo_automations.js?v=20261222-v1.4.1-r33"></script>
+<script src="/static/nemo_command_palette.js?v=20261222-v1.4.1-r33"></script>
 
 
 <div class="modal-overlay" id="settingsModal">

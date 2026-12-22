@@ -168,8 +168,8 @@ def test_learning_ui_static_contract():
     combined="\n".join((html,css,js))
     assert "backdrop-filter" not in combined.lower()
     assert not re.search(r"(?i)(?:https?:)?//(?:cdn\\.|fonts\\.googleapis|fonts\\.gstatic|unpkg\\.com|cdnjs\\.com)",combined)
-    assert "20261222-v1.4.0-r33" in html and "20261222-v1.4.0-r33" in sw
-    assert "/static/nemo_learning.js?v=20261222-v1.4.0-r33" in sw
+    assert "20261222-v1.4.1-r33" in html and "20261222-v1.4.1-r33" in sw
+    assert "/static/nemo_learning.js?v=20261222-v1.4.1-r33" in sw
     assert "Wnioski i zasady" in html and "learningAnalyzeBtn" in html
     assert "learning" in js and "/api/learning/analyze" in js
 

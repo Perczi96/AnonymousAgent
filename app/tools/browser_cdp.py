@@ -164,6 +164,7 @@ class BrowserCDPManager:
     def __init__(self, app_port: int | None = None):
         self.app_port = app_port
         self._last_target_id: str | None = None
+        self._tab_order: list[str] = []
         self._lock = asyncio.Lock()
         self._sessions: dict[str, CDPSession] = {}
         self._session_locks: dict[str, asyncio.Lock] = {}
@@ -183,6 +184,7 @@ class BrowserCDPManager:
             self._sessions.clear()
             self._session_locks.clear()
             self._last_target_id = None
+            self._tab_order.clear()
             self.network_tap.clear()
         for s in sessions:
             try:
@@ -231,6 +233,14 @@ class BrowserCDPManager:
             if _is_protected_url(url, self.app_port):
                 continue
             out.append(t)
+        # Chrome's /json/list ordering is not guaranteed across requests. Keep
+        # established tabs in their prior order and append newly discovered tabs.
+        by_id = {str(t.get("id") or ""): t for t in out if t.get("id")}
+        live_ids = set(by_id)
+        self._tab_order = [tid for tid in self._tab_order if tid in live_ids]
+        known = set(self._tab_order)
+        self._tab_order.extend(tid for tid in by_id if tid not in known)
+        out = [by_id[tid] for tid in self._tab_order if tid in by_id]
         live = {str(t.get("id") or "") for t in out if t.get("id")}
         stale = set(self._sessions) - live
         for target_id in stale:
@@ -269,6 +279,8 @@ class BrowserCDPManager:
             if not data:
                 data={"id":target_id,"type":"page","url":u,"title":"(nowa karta)"}
             await self.remember_target(data)
+            work_tabs = await self.work_pages()
+            data["tab_index"] = next((i for i, tab in enumerate(work_tabs) if str(tab.get("id") or "") == target_id), None)
             if _CDP_WORKER_PROFILE:
                 guard_profile_windows(_CDP_WORKER_PROFILE, previous_active=previous_active, settle_s=0.25)
             return data
@@ -497,6 +509,37 @@ async def _page_meta(sess: CDPSession) -> dict[str, str]:
     except Exception:
         pass
     return {"title": title, "url": url}
+
+
+async def _ensure_new_tab_loaded(sess: CDPSession, requested_url: str) -> dict[str, str]:
+    """Do not mistake a newly-created about:blank target for a completed navigation."""
+    wanted = str(requested_url or "").strip()
+    if wanted and not re.match(r"^https?://|^about:", wanted, re.I):
+        wanted = "https://" + wanted
+    await _ensure_runtime(sess)
+    current_url = ""
+    for _ in range(10):
+        probe = await sess.call(
+            "Runtime.evaluate",
+            {"expression": "({url:location.href,ready:document.readyState})", "returnByValue": True},
+            timeout=4,
+        )
+        state = (((probe.get("result") or {}).get("value")) or {})
+        current_url = str(state.get("url") or "")
+        if current_url.lower() not in {"", "about:blank", "chrome://newtab/", "chrome://new-tab-page/"}:
+            break
+        await asyncio.sleep(0.15)
+    if current_url.lower() in {"", "about:blank", "chrome://newtab/", "chrome://new-tab-page/"} and wanted and wanted.lower() != "about:blank":
+        await sess.call("Page.enable", {}, timeout=4)
+        nav = await sess.call("Page.navigate", {"url": wanted}, timeout=10)
+        if nav.get("errorText"):
+            raise RuntimeError(f"Nie udało się rozpocząć nawigacji nowej karty: {str(nav['errorText'])[:160]}")
+    await _wait_dom_ready(sess, timeout_s=15.0)
+    meta = await _page_meta(sess)
+    final_url = str(meta.get("url") or "")
+    if wanted and wanted.lower() != "about:blank" and final_url.lower() in {"", "about:blank", "chrome://newtab/", "chrome://new-tab-page/"}:
+        raise RuntimeError("Nowa karta pozostała na about:blank zamiast przejść pod żądany adres.")
+    return meta
 
 
 async def _wait_dom_ready(sess: CDPSession, timeout_s: float = 15.0) -> None:
@@ -1023,19 +1066,16 @@ class BrowserOpenTab(BaseTool):
         try:
             mgr = get_browser_cdp_manager(self._app_port)
             target = await mgr.new_tab(url or "https://www.google.com")
-            # after new tab, wait briefly for DOM
-            try:
-                target_id = str(target.get("id") or "")
-                if target_id:
-                    _, sess = await mgr._get_session(target)
-                    await _ensure_runtime(sess)
-                    await _wait_dom_ready(sess, timeout_s=15.0)
-                    await asyncio.sleep(0.5)
-            except Exception:
-                pass
+            target_id = str(target.get("id") or "")
+            if target_id:
+                _, sess = await mgr._get_session(target)
+                meta = await _ensure_new_tab_loaded(sess, str(target.get("url") or url or ""))
+                target.update({k: meta.get(k) for k in ("url", "title") if meta.get(k)})
+                live_tabs = await mgr.work_pages()
+                target["tab_index"] = next((i for i, tab in enumerate(live_tabs) if str(tab.get("id") or "") == target_id), target.get("tab_index"))
             title = str(target.get("title") or "(nowa karta)")
             cur = str(target.get("url") or url)
-            return ToolResult(output=f"Otwarto nową kartę roboczą w tle.\nTytuł: {title}\nURL: {cur}")
+            return ToolResult(output=f"Otwarto nową kartę roboczą w tle.\ntab_index: {target.get('tab_index')}\nTytuł: {title}\nURL: {cur}")
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -2128,8 +2168,8 @@ class BrowserScreenshot(BaseTool):
                 except Exception:
                     pass
                 if annotate:
-                    overlay_js="""(()=>{const ov=document.createElement('div');ov.id='nemo-som-overlay';ov.style.cssText='position:fixed;inset:0;z-index:2147483647;pointer-events:none';let n=0;const es=[...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=tab],[role=link],label')].filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>1&&r.height>1&&s.display!=='none'&&s.visibility!=='hidden'}).slice(0,80);es.forEach(e=>{let id=e.getAttribute('data-nemo-id');if(!id)id=String(++n);const r=e.getBoundingClientRect(),b=document.createElement('span');b.textContent='['+id+']';b.style.cssText='position:absolute;background:#ffc400;color:#111;font:bold 12px Arial;padding:2px 4px;border:1px solid #111;border-radius:3px;left:'+Math.max(0,r.left)+'px;top:'+Math.max(0,r.top)+'px';ov.appendChild(b)});document.documentElement.appendChild(ov);return true})()"""
-                    try:await sess.call("Runtime.evaluate",{"expression":overlay_js,"returnByValue":True},timeout=4)
+                    overlay_js="""(()=>{document.getElementById('nemo-som-overlay')?.remove();const ov=document.createElement('div');ov.id='nemo-som-overlay';ov.style.cssText='position:fixed;inset:0;z-index:2147483647;pointer-events:none;overflow:hidden';const priority=e=>({input:0,textarea:0,select:0,button:0,a:0,label:2}[e.tagName.toLowerCase()]??1);const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>1&&r.height>1&&s.display!=='none'&&s.visibility!=='hidden'};const all=[...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=tab],[role=link],label')].filter(e=>visible(e)&&!(e.tagName==='LABEL'&&e.querySelector('input,textarea,select,button')));const byId=new Map();for(const e of all){const id=e.getAttribute('data-nemo-id');if(!id)continue;const prev=byId.get(id);if(!prev||priority(e)<priority(prev))byId.set(id,e)}let count=0;for(const [id,e] of byId){const r=e.getBoundingClientRect();if(!FULL_PAGE&&(r.bottom<=0||r.top>=innerHeight||r.right<=0||r.left>=innerWidth))continue;if(count++>=80)break;const b=document.createElement('span');b.textContent='['+id+']';const control=['INPUT','TEXTAREA','SELECT'].includes(e.tagName);const badgeW=34,badgeH=20;let left=Math.max(0,Math.min(innerWidth-badgeW,r.left));let top;if(control){if(r.top>=badgeH+2)top=r.top-badgeH-2;else{top=Math.max(0,Math.min(innerHeight-badgeH,r.top+2));left=Math.max(0,Math.min(innerWidth-badgeW,r.right-badgeW-2))}}else{top=Math.max(0,Math.min(innerHeight-badgeH,r.top-8))}b.style.cssText='position:absolute;background:#ffc400;color:#111;font:bold 12px Arial;padding:2px 4px;border:1px solid #111;border-radius:3px;white-space:nowrap;left:'+left+'px;top:'+top+'px';ov.appendChild(b)}document.documentElement.appendChild(ov);return {count:ov.childElementCount}})()"""
+                    try:await sess.call("Runtime.evaluate",{"expression":overlay_js.replace("FULL_PAGE", "true" if full_page else "false"),"returnByValue":True},timeout=4)
                     except Exception:pass
                 params: dict[str, Any] = {"format": "jpeg", "quality": 70, "fromSurface": True, "captureBeyondViewport": False}
                 if bool(full_page):

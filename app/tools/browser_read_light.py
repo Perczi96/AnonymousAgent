@@ -6,12 +6,13 @@ import json
 from typing import Any
 
 AX_KEEP = {
+    "inputtime", "date", "datetime", "datetime-local", "time", "month", "week", "color",
     "heading", "link", "button", "textbox", "searchbox", "combobox", "checkbox",
     "radio", "switch", "tab", "tabpanel", "menuitem", "dialog", "alert",
     "navigation", "main", "form", "table", "row", "cell", "listitem",
     "banner", "contentinfo", "complementary", "region", "status", "alertdialog",
 }
-AX_INTERACTIVE = {"link", "button", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "tab", "menuitem"}
+AX_INTERACTIVE = {"link", "button", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "tab", "menuitem", "inputtime", "date", "datetime", "datetime-local", "time", "month", "week", "color"}
 
 
 TRUNCATION_NOTICE = "⚠️ UWAGA: Wynik ucięty (pokazano {shown} z {total} znaków). Nie zakładaj, że szukanej informacji nie ma na stronie — doczytaj dalszą część przez scope, większe max_chars lub browser_eval_js."
@@ -198,7 +199,16 @@ async def read_light(mgr, tab_index: int | None, mode: str, scope: str, diff: bo
                     if not node_id:
                         continue
                     eid = len(ids) + 1
-                    await sess.call("DOM.setAttributeValue", {"nodeId": int(node_id), "name": "data-nemo-id", "value": str(eid)}, timeout=5)
+                    try:
+                        await sess.call("DOM.setAttributeValue", {"nodeId": int(node_id), "name": "data-nemo-id", "value": str(eid)}, timeout=5)
+                    except Exception as exc:
+                        # Chromium exposes some native input internals in the AX tree,
+                        # but CDP forbids editing nodes inside user-agent shadow trees.
+                        # Skip only that internal node; keep processing the real control.
+                        message = str(exc).lower()
+                        if "-32000" in message or "user-agent shadow trees" in message:
+                            continue
+                        raise
                     resolved = await sess.call("DOM.resolveNode", {"nodeId": int(node_id)}, timeout=5)
                     object_id = ((resolved.get("object") or {}).get("objectId"))
                     fp = {}

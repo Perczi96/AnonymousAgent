@@ -169,7 +169,7 @@ def test_ui_analytics_controls_cache_and_static_safety():
     assert 'id="chatViewBtn"' in html and 'id="analyticsViewBtn"' in html
     assert 'id="analytics-view"' in html and 'id="analyticsActivityChart"' in html
     assert 'wireAnalytics' in js and 'fetchJSON(\'/api/analytics?range=' in js
-    assert '20261222-v1.4.0-r33' in html and 'nemo-shell-v1.4.0-r33' in sw
+    assert '20261222-v1.4.1-r33' in html and 'nemo-shell-v1.4.1-r33' in sw
     assert '20261207-v1.2.0-r9' in sw.splitlines()[0]
     css = (root / "app/static/nemo_addons.css").read_text(encoding="utf-8")
     assert '.main.analytics-open.preview-open' in css

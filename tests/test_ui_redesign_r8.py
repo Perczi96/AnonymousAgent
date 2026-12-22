@@ -67,7 +67,7 @@ def test_r9_live_interaction_and_layout_fixes_are_present():
 
 def test_cache_r9_is_consistent_and_keeps_version_unchanged():
     version = (ROOT / 'VERSION').read_text().strip()
-    assert version == '1.4.0'
+    assert version == '1.4.1'
     html = _html()
     sw = (ROOT / 'app' / 'static' / 'nemo-sw.js').read_text()
     assert '20261208-v1.3.0' in html

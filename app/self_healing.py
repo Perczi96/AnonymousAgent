@@ -46,6 +46,9 @@ class SelfHealingState:
 # ---------- Klasyfikacja błędów ----------
 
 ERROR_PATTERNS = [
+    (r"nieobsługiwany typ\s*:\s*[^\s,;]+",
+     "unsupported_file_type",
+     "Typ pliku nie jest obsługiwany przez document_read. Dla zwykłych plików tekstowych (.txt, .md, .log) i plików kodu użyj files(action=\"read\"). Nie ponawiaj document_read dla tego samego pliku."),
     (r"browser_session_secret_blocked",
      "browser_session_secret_blocked",
      "Odczyt magazynów sesji jest trwale zablokowany. Nie próbuj obchodzić zabezpieczenia ani pobierać cookies/tokenów; poproś użytkownika o «Przejmij kontrolę»."),
@@ -250,7 +253,7 @@ def record_tool_error(session: Any, tool_name: str, args: dict[str, Any], error_
         error_message=error_message,
         attempt=attempt,
         hint=hint,
-        retryable=error_type not in ("missing_dependency", "search_backends_unavailable", "stale_element", "truncated_tool_call", "wrong_element_type", "invalid_tab_index", "browser_session_secret_blocked", "http_not_found", "http_auth_required"),
+        retryable=error_type not in ("missing_dependency", "search_backends_unavailable", "stale_element", "truncated_tool_call", "wrong_element_type", "invalid_tab_index", "browser_session_secret_blocked", "http_not_found", "http_auth_required", "unsupported_file_type"),
     )
     state.error_history[key] = info
     state.error_sequence.append(key)

@@ -45,7 +45,7 @@ def test_r14_markup_has_unique_ids_no_cdn_and_required_thoughts_tab():
     assert "Brak zapisanych myśli dla bieżącego zadania" in html
     assert "20261212-r14" in html and "20261212-r14" in sw
     assert "nemo-shell-v1.3.0-r14" in sw
-    assert (ROOT / "VERSION").read_text().strip() == "1.4.0"
+    assert (ROOT / "VERSION").read_text().strip() == "1.4.1"
 
 
 def test_context_popover_is_portalled_and_closes_accessibly():

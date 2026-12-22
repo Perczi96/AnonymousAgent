@@ -31,7 +31,7 @@ def test_ux_polish_cache_bumped_consistently_without_version_change():
     html = (ROOT / "app/ui.html").read_text(encoding="utf-8")
     sw = (ROOT / "app/static/nemo-sw.js").read_text(encoding="utf-8")
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "1.4.0"
+    assert version == "1.4.1"
     assert "nemo_addons.css?v=20261214-browser-recipes-r22" in html and "nemo_addons.js?v=20261214-browser-recipes-r22" in html
     assert "nemo-shell-v1.3.0-r22" in sw
     assert "nemo_addons.css?v=20261214-browser-recipes-r22" in sw and "nemo_addons.js?v=20261214-browser-recipes-r22" in sw

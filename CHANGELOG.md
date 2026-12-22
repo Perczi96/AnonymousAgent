@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.1 (2026-12-22)
+
+- **Installation (`requirements.txt`):** replaced the unavailable PyPI pin `nanomuse==1.0.9` with the PEP 508 direct GitHub tag archive reference `nanomuse @ https://github.com/nano-muse/nanoMuse/archive/refs/tags/v1.0.9.tar.gz`. Clean installation works without Git being installed, including from the ZIP source package.
+- **Browser accessibility (`browser_read_light.py`, `browser_cdp.py`):** safely skip internal User-Agent Shadow DOM nodes, preventing CDP `-32000` crashes, and support date/time accessibility roles including `inputtime`.
+- **Annotated screenshots, tabs and documents (`browser_cdp.py`, `browser_bidi.py`, `self_healing.py`):** deduplicate annotation badges, apply viewport filtering with `full_page=False`, keep typed text unobscured, use an explicit stable `tab_index` in `browser_open_tab` without prematurely opening `about:blank`, and persist the `unsupported_file_type` category in `document_read`.
+- **Nuclei (`app/tools/nuclei_tool.py`):** filter `list_templates(tags=...)` against actual template tags and explicitly report execution failures (`exit_code != 0` → `execution_error: true`), preserving the beginning of `stderr` instead of misleadingly reporting zero findings.
+
 ## [1.4.0] - 2026-12-22
 
 - **Local automations:** added a local automation store, REST-only scheduler/runner endpoints, and a dedicated UI panel. Automations are managed through the application API rather than exposed as direct LLM tools.

@@ -101,3 +101,58 @@ def test_nuclei_never_enters_restricted_subagent_profiles(tmp_path, profile):
     session = NemoSession(tmp_path, {}, "nuclei-restricted-" + profile, profile, load_existing=False)
     session._get_kv_tool_params()
     assert "nuclei" not in [tool.name for tool in session.tools]
+
+
+@pytest.mark.parametrize("requested", [["wordpress"], "wordpress", ["wordpress", "cve"], "wordpress, cve"])
+def test_list_templates_filters_actual_tags(tmp_path, monkeypatch, requested):
+    templates = tmp_path / "templates"
+    samples = {
+        "http/wordpress/wp-detect.yaml": "id: wp-detect\ninfo:\n  name: WP detect\n  tags: wordpress, cms\n",
+        "http/cve/wp-cve.yaml": "id: wp-cve\ninfo:\n  name: WP CVE\n  tags: wordpress,cve\n",
+        "ssl/mismatched-ssl-certificate.yaml": "id: ssl-mismatch\ninfo:\n  name: SSL mismatch\n  tags: ssl, misconfig\n",
+        "workflows/glpi-workflow.yaml": "id: glpi-flow\ninfo:\n  name: GLPI workflow\n  tags: workflow, glpi\n",
+    }
+    for rel, content in samples.items():
+        path = templates / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(nt, "templates_dir", lambda: templates)
+    tool = nt.NucleiTool(workspace=tmp_path / "workspace", root=tmp_path)
+    result = asyncio.run(tool.execute(action="list_templates", tags=requested))
+    data = json.loads(result.output)
+    paths = {item["path"] for item in data["templates"]}
+    assert paths
+    assert paths <= {"http/wordpress/wp-detect.yaml", "http/cve/wp-cve.yaml"}
+    assert "ssl/mismatched-ssl-certificate.yaml" not in paths
+    assert "workflows/glpi-workflow.yaml" not in paths
+
+
+def test_scan_nonzero_exit_preserves_sigill_head_and_reports_execution_error(tmp_path, monkeypatch):
+    binary = tmp_path / "nuclei"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    tool = nt.NucleiTool(workspace=tmp_path / "workspace", root=tmp_path)
+    monkeypatch.setattr(nt.NucleiTool, "binary", lambda self: str(binary))
+    async def fake_run_argv(argv, timeout, limit=8 * 1024 * 1024):
+        if "-version" in argv:
+            return 0, "Nuclei Engine Version: v3.11.1", ""
+        return 2, "", "SIGILL: illegal instruction\ngoroutine 1 [running]:\n" + ("register dump\n" * 1200)
+    monkeypatch.setattr(nt, "run_argv", fake_run_argv)
+    result = asyncio.run(tool.execute(action="scan", target="http://127.0.0.1:8766", save_report=True))
+    data = json.loads(result.output)
+    assert data["exit_code"] == 2
+    assert data["ok"] is False
+    assert data["execution_error"] is True
+    assert data["status"] == "execution_error"
+    assert data["stderr"].startswith("SIGILL: illegal instruction")
+    report = (tmp_path / "workspace" / data["report_markdown"]).read_text(encoding="utf-8")
+    assert "BŁĄD WYKONANIA" in report
+    assert "SIGILL: illegal instruction" in report
+
+
+def test_stderr_excerpt_keeps_head_and_tail():
+    text = "SIGILL: illegal instruction\n" + ("middle\n" * 2000) + "final diagnostic"
+    excerpt = nt.stderr_excerpt(text, 300)
+    assert excerpt.startswith("SIGILL: illegal instruction")
+    assert "final diagnostic" in excerpt
+    assert len(excerpt) <= 340

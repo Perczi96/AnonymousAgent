@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.4.0**
+**Wersja: 1.4.1**
 
 Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
@@ -14,7 +14,7 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 
 ## Co wyróżnia Nemo?
 
-Wersja 1.4.0 rozwija fundament v1.3.0 o lokalne automatyzacje zarządzane przez REST, wielokrotnego użytku Browser Recipes dla CDP/BiDi, izolowany Virtual Desktop X11/Xvfb, opcjonalny skaner Nuclei, stabilniejszy Live Preview i mobilne Remote Takeover, mocniejsze zabezpieczenia przeglądarki oraz ochronę kontekstu i sesji. Rejestr runtime zawiera **36 narzędzi**.
+Wersja 1.4.1 rozwija fundament v1.3.0 o lokalne automatyzacje zarządzane przez REST, wielokrotnego użytku Browser Recipes dla CDP/BiDi, izolowany Virtual Desktop X11/Xvfb, opcjonalny skaner Nuclei, stabilniejszy Live Preview i mobilne Remote Takeover, mocniejsze zabezpieczenia przeglądarki oraz ochronę kontekstu i sesji. Rejestr runtime zawiera **36 narzędzi**.
 
 | Funkcja | Co robi |
 |---|---|
