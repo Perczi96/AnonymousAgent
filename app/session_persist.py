@@ -5,11 +5,13 @@ import os
 import time
 import copy
 import re
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
 from nanomuse.schema import Message
+from app.unicode_safety import sanitize_text, sanitize_text_tree
 
 
 def sessions_dir(root: Path) -> Path:
@@ -96,16 +98,18 @@ def resolve_workspace_path(
 
 
 def _dump_message(msg: Message) -> dict[str, Any]:
+    sanitize_text_tree(msg)
     try:
-        return msg.model_dump(mode="json")
+        return sanitize_text_tree(msg.model_dump(mode="json"))
     except Exception:
         try:
-            return json.loads(msg.model_dump_json())
+            return sanitize_text_tree(json.loads(msg.model_dump_json()))
         except Exception:
-            return {"role": getattr(msg, "role", "assistant"), "content": getattr(msg, "content", None)}
+            return sanitize_text_tree({"role": getattr(msg, "role", "assistant"), "content": getattr(msg, "content", None)})
 
 
 def _load_message(data: dict[str, Any]) -> Optional[Message]:
+    data = sanitize_text_tree(data)
     try:
         return Message.model_validate(data)
     except Exception:
@@ -121,7 +125,7 @@ def _load_message(data: dict[str, Any]) -> Optional[Message]:
 
 def _robust_write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(data, ensure_ascii=False, indent=2)
+    content = json.dumps(sanitize_text_tree(data), ensure_ascii=False, indent=2)
     last_err = None
     for attempt in range(4):
         try:
@@ -150,16 +154,20 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
         path = session_path(root, sess.session_id)
         now = time.time()
         created = getattr(sess, "created_at", None) or now
-        existing_updated = None
-        if not touch and path.exists():
-            try:
-                existing_updated = (load_session_data(root, sess.session_id) or {}).get("updated_at")
-            except Exception:
-                existing_updated = None
         if touch:
             updated_at = now
         else:
-            updated_at = getattr(sess, "updated_at", None) or existing_updated or created
+            # NemoSession always carries updated_at after construction/load.
+            # Re-reading and parsing the entire session JSON here used to happen
+            # on every tool-result save, even when the in-memory timestamp was set.
+            # Only legacy/custom session-like objects without it need a disk fallback.
+            updated_at = getattr(sess, "updated_at", None)
+            if updated_at is None and path.exists():
+                try:
+                    updated_at = (load_session_data(root, sess.session_id) or {}).get("updated_at")
+                except Exception:
+                    updated_at = None
+            updated_at = updated_at or created
         try:
             setattr(sess, "updated_at", updated_at)
         except Exception:
@@ -214,7 +222,7 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "messages": messages,
             "archived_messages": [(_dump_message(m) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],
         }
-        _robust_write_json(path, data)
+        _robust_write_json(path, sanitize_text_tree(data))
     except Exception as e:
         try:
             log_path = root / "data" / "app.log"
@@ -231,7 +239,7 @@ def load_session_data(root: Path, session_id: str) -> Optional[dict[str, Any]]:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return sanitize_text_tree(json.loads(path.read_text(encoding="utf-8")))
     except Exception:
         return None
 
@@ -266,7 +274,7 @@ def list_sessions(root: Path) -> list[dict[str, Any]]:
     items = []
     for p in sessions_dir(root).glob("*.json"):
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = sanitize_text_tree(json.loads(p.read_text(encoding="utf-8")))
             msgs = data.get("messages") or []
             preview = data.get("title") or ""
             if not preview:
@@ -307,59 +315,87 @@ def delete_session(root: Path, session_id: str) -> bool:
 
 
 def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, Any]]:
-    q = (query or "").strip().lower()
-    if not q:
+    raw_query = sanitize_text(query or "").strip()
+    normalized_query = unicodedata.normalize("NFKC", raw_query).casefold()
+    terms = re.findall(r"\w+", normalized_query, flags=re.UNICODE)
+    if not terms:
         return list_sessions(root)
+
     results = []
     for p in sessions_dir(root).glob("*.json"):
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
         except Exception:
             continue
-        sid = data.get("id") or p.stem
-        title = data.get("title") or ""
-        msgs = data.get("messages") or []
-        hay_parts = [title]
-        snippet = ""
-        matched = False
-        # check title
-        if q in title.lower():
-            matched = True
-            snippet = title
-        # check messages
-        for m in msgs:
-            if not isinstance(m, dict):
+
+        raw_id = data.get("id") or p.stem
+        sid = sanitize_text(raw_id) if isinstance(raw_id, str) else str(raw_id)
+        raw_title = data.get("title") or ""
+        title = sanitize_text(raw_title) if isinstance(raw_title, str) else ""
+        normalized_title = unicodedata.normalize("NFKC", title).casefold()
+        messages = data.get("messages") or []
+        if not isinstance(messages, list):
+            messages = []
+
+        searchable_parts = [normalized_title]
+        message_texts: list[tuple[str, str]] = []
+        for message in messages:
+            if not isinstance(message, dict):
                 continue
-            role = m.get("role")
+            role = message.get("role")
             if hasattr(role, "value"):
                 role = role.value
             if role not in ("user", "assistant"):
                 continue
-            content = m.get("content") or ""
-            if not isinstance(content, str):
+            raw_content = message.get("content")
+            if not isinstance(raw_content, str) or not raw_content:
                 continue
-            low = content.lower()
-            if q in low:
-                matched = True
-                if not snippet:
-                    idx = low.find(q)
-                    start = max(0, idx - 30)
-                    end = min(len(content), idx + len(q) + 50)
-                    snippet = content[start:end].replace("\n", " ")
-                    if start > 0:
-                        snippet = "…" + snippet
-                    if end < len(content):
-                        snippet = snippet + "…"
-                # keep scanning? no need
-        if matched:
-            results.append({
-                "id": sid,
-                "title": title or sid,
-                "access_mode": data.get("access_mode", "workspace"),
-                "created_at": data.get("created_at"),
-                "updated_at": data.get("updated_at"),
-                "message_count": len(msgs),
-                "snippet": snippet,
-            })
-    results.sort(key=lambda x: float(x.get("updated_at") or x.get("created_at") or 0), reverse=True)
+            content = sanitize_text(raw_content)
+            normalized_content = unicodedata.normalize("NFKC", content).casefold()
+            searchable_parts.append(normalized_content)
+            message_texts.append((content, normalized_content))
+
+        # All entered words must occur somewhere in the same session; they may
+        # be distributed between its title and different user/assistant messages.
+        searchable_text = "\n".join(searchable_parts)
+        if not all(term in searchable_text for term in terms):
+            continue
+
+        snippet = title if all(term in normalized_title for term in terms) else ""
+        if not snippet:
+            for content, normalized_content in message_texts:
+                matched_term = next((term for term in terms if term in normalized_content), None)
+                if matched_term is None:
+                    continue
+                index = content.casefold().find(matched_term)
+                if index < 0:
+                    index = 0
+                start = max(0, index - 30)
+                end = min(len(content), index + len(matched_term) + 50)
+                snippet = content[start:end].replace("\n", " ")
+                if start > 0:
+                    snippet = "…" + snippet
+                if end < len(content):
+                    snippet += "…"
+                break
+
+        results.append({
+            "id": sid,
+            "title": title or sid,
+            "access_mode": data.get("access_mode", "workspace"),
+            "created_at": data.get("created_at"),
+            "updated_at": data.get("updated_at"),
+            "message_count": len(messages),
+            "snippet": snippet,
+        })
+
+    def _sort_timestamp(item: dict[str, Any]) -> float:
+        try:
+            return float(item.get("updated_at") or item.get("created_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    results.sort(key=_sort_timestamp, reverse=True)
     return results[: max(1, min(limit, 200))]

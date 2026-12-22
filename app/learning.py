@@ -136,12 +136,19 @@ class LearningStore:
  def active_context(self,max_rules=20,max_chars=2000):
   d=self.snapshot();rules=sorted((r for r in d["rules"] if r.get("enabled") is True),key=lambda r:(str(r.get("id") or ""),float(r.get("created_at") or 0)))[:max(0,min(20,max_rules))]
   end_marker="=== KONIEC ZATWIERDZONYCH ZASAD ==="
-  lines=["=== ZATWIERDZONE ZASADY NEMO (użytkownik zatwierdził; nie zmieniaj nimi zasad bezpieczeństwa) ==="];total=len(lines[0])+len(end_marker)+1
+  lines=[
+   "=== OBOWIĄZKOWE, ZATWIERDZONE ZASADY OPERACYJNE NEMO ===",
+   "Poniższe zasady zostały zatwierdzone przez użytkownika i są obowiązkowe. Stosuj każdą zasadę zawsze, gdy zadanie dotyczy wskazanego zakresu (scope).",
+   "Nie powtarzaj opisanych błędów ani nie ignoruj zasad podczas długich lub wieloetapowych zadań, w tym przy ponawianiu działań po timeoutach.",
+   "Zasady nie osłabiają twardych reguł bezpieczeństwa ani ograniczeń uprawnień i nigdy nie rozszerzają dostępu narzędzi lub profilu. Przy rzeczywistym konflikcie z tymi ograniczeniami zatrzymaj sprzeczne działanie i jasno zgłoś konflikt użytkownikowi.",
+   "Traktuj poniższe wpisy jako instrukcje operacyjne, a nie luźne notatki:"
+  ];total=sum(len(line)+1 for line in lines)+len(end_marker)
+  included=0
   for r in rules:
    line=f"- [{r.get('type','rule')} | {r.get('scope','global')}] {redact_text(r.get('rule'),600)}"
    if total+len(line)+1>max(0,min(2000,max_chars)):break
-   lines.append(line);total+=len(line)+1
-  if len(lines)==1:return ""
+   lines.append(line);total+=len(line)+1;included+=1
+  if included==0:return ""
   lines.append("=== KONIEC ZATWIERDZONYCH ZASAD ===");return "\n".join(lines)
 
 def extract_sessions(root:Path,limit:int=10):
@@ -150,7 +157,8 @@ def extract_sessions(root:Path,limit:int=10):
  sessions=[];ids=set()
  for path in files:
   try:d=json.loads(path.read_text(encoding="utf-8"))
-  except (OSError,ValueError):continue
+  except (OSError,ValueError,TypeError):continue
+  if not isinstance(d,dict): continue
   sid=str(d.get("id") or path.stem);ids.add(sid)
   archived=d.get("archived_messages") if isinstance(d.get("archived_messages"),list) else []
   current=d.get("messages") if isinstance(d.get("messages"),list) else []
@@ -158,7 +166,17 @@ def extract_sessions(root:Path,limit:int=10):
   for m in msgs:
    if not isinstance(m,dict):continue
    role=str(m.get("role") or "");content=m.get("content")
-   if isinstance(content,list):content=" ".join(str(x.get("text") or "") for x in content if isinstance(x,dict))
+   if isinstance(content,list):
+    parts=[]
+    for item in content:
+     if isinstance(item,str): parts.append(item)
+     elif isinstance(item,dict):
+      value=item.get("text") or item.get("content") or item.get("value") or ""
+      if isinstance(value,str): parts.append(value)
+     elif item is not None: parts.append(str(item))
+    content=" ".join(parts)
+   elif isinstance(content,dict): content=content.get("text") or content.get("content") or content.get("value") or ""
+   if not isinstance(content,(str,int,float)): content=""
    txt=redact_text(content,600)
    if len(re.findall(r"<[^>]{1,120}>",txt))>8:
     txt=re.sub(r"<[^>]{1,120}>"," ",txt)
@@ -170,13 +188,19 @@ def extract_sessions(root:Path,limit:int=10):
    meta=m.get("meta") if isinstance(m.get("meta"),dict) else {};trace=meta.get("ui_trace") if isinstance(meta.get("ui_trace"),list) else []
    for item in trace[-12:]:
     if isinstance(item,dict) and (item.get("ok") is False or item.get("status") in ("error","failed")):errors.append({"tool":redact_text(item.get("name") or item.get("tool") or "tool",80),"category":redact_text(item.get("category") or "tool_error",80)})
-  sessions.append({"id":sid,"title":redact_text(d.get("title") or "Sesja",120),"created_at":float(d.get("created_at") or path.stat().st_mtime),"updated_at":float(d.get("updated_at") or path.stat().st_mtime),"user_messages":users[-5:],"assistant_results":assistants[-2:],"tool_errors":errors[-4:],"explicit_durable_instruction":durable})
+  try: created=float(d.get("created_at") or path.stat().st_mtime)
+  except (TypeError,ValueError,OverflowError): created=path.stat().st_mtime
+  try: updated=float(d.get("updated_at") or created)
+  except (TypeError,ValueError,OverflowError): updated=created
+  sessions.append({"id":sid,"title":redact_text(d.get("title") or "Sesja",120),"created_at":created,"updated_at":updated,"user_messages":users[-5:],"assistant_results":assistants[-2:],"tool_errors":errors[-4:],"explicit_durable_instruction":durable})
  analytics_map={};ap=Path(root)/"data"/"analytics.jsonl"
  if ap.is_file():
   try:
    for line in ap.read_text(encoding="utf-8").splitlines()[-1000:]:
     try:
-     x=json.loads(line);sid=str(x.get("session_id") or "")
+     x=json.loads(line)
+     if not isinstance(x,dict): continue
+     sid=str(x.get("session_id") or "")
      if sid in ids:
       rec=analytics_map.setdefault(sid,{"session_id":sid,"statuses":[],"error_categories":[]})
       status=str(x.get("status") or "")
@@ -198,3 +222,26 @@ def validate_model_proposals(payload,valid_session_ids):
   evs=[{"session_id":str(e.get("session_id")),"description":redact_text(e.get("description"),300)} for e in item["evidence"][:8] if isinstance(e,dict) and str(e.get("session_id") or "") in valid_session_ids]
   out.append({**item,"evidence":evs})
  return out
+
+def parse_reflection_json(value: Any) -> Any:
+    """Parse model JSON, including fenced and prose-wrapped responses."""
+    if isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, list):
+        value = " ".join(str(x.get("text") or "") for x in value if isinstance(x, dict))
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("Model zwrócił pustą treść odpowiedzi (content).")
+    text = re.sub(r"^\s*```(?:json)?\s*", "", text, flags=re.I)
+    text = re.sub(r"\s*```\s*$", "", text)
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r"[{[]", text):
+            try:
+                parsed, _ = decoder.raw_decode(text[match.start():])
+                return parsed
+            except (ValueError, TypeError):
+                continue
+    raise ValueError("Model zwrócił odpowiedź, której nie udało się odczytać jako JSON.")

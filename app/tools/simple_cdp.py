@@ -172,42 +172,114 @@ class SimpleWS:
 
 
 class CDPSession:
+    """Multiplexed CDP session with one reader for replies and protocol events."""
+
     def __init__(self, ws_url: str, timeout: float = 8.0):
         self.ws = SimpleWS(ws_url, timeout=timeout)
         self._id = 0
         self._connected = False
         self.events: list[dict[str, Any]] = []
+        self._pending: dict[int, asyncio.Future] = {}
+        self._reader_task: asyncio.Task | None = None
+        self._send_lock = asyncio.Lock()
+        self._event_subscribers: dict[str, set[asyncio.Queue]] = {}
 
     async def connect(self):
+        if self._connected and self._reader_task and not self._reader_task.done():
+            return
         if not self._connected:
             await self.ws.connect()
             self._connected = True
+        self.ws.timeout = 60.0
+        self._reader_task = asyncio.create_task(self._reader_loop(), name="nemo-cdp-reader")
 
     async def close(self):
         self._connected = False
+        task, self._reader_task = self._reader_task, None
+        if task and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        for future in list(self._pending.values()):
+            if not future.done():
+                future.set_exception(CDPError("CDP session closed"))
+        self._pending.clear()
+        self._event_subscribers.clear()
         await self.ws.close()
 
-    async def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
+    async def _reader_loop(self):
+        try:
+            while self._connected:
+                raw = await self.ws.recv_text()
+                try:
+                    data = json.loads(raw)
+                except Exception:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                req_id = data.get("id")
+                if isinstance(req_id, int):
+                    future = self._pending.pop(req_id, None)
+                    if future and not future.done():
+                        if "error" in data:
+                            future.set_exception(CDPError(str(data["error"])))
+                        else:
+                            future.set_result(data.get("result") or {})
+                    continue
+                method = str(data.get("method") or "")
+                if method:
+                    self.events.append(data)
+                    if len(self.events) > 200:
+                        del self.events[:-160]
+                    for queue in tuple(self._event_subscribers.get(method, ())):
+                        if queue.full():
+                            try:
+                                queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                pass
+                        try:
+                            queue.put_nowait(data)
+                        except asyncio.QueueFull:
+                            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._connected = False
+            error = CDPError(f"CDP WebSocket reader stopped: {type(exc).__name__}")
+            for future in list(self._pending.values()):
+                if not future.done():
+                    future.set_exception(error)
+            self._pending.clear()
+
+    def subscribe_events(self, method: str, maxsize: int = 2) -> asyncio.Queue:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=max(1, int(maxsize)))
+        self._event_subscribers.setdefault(str(method), set()).add(queue)
+        return queue
+
+    def unsubscribe_events(self, method: str, queue: asyncio.Queue) -> None:
+        subscribers = self._event_subscribers.get(str(method))
+        if subscribers:
+            subscribers.discard(queue)
+            if not subscribers:
+                self._event_subscribers.pop(str(method), None)
+
+    async def call(self, method: str, params: dict[str, Any] | None = None,
+                   timeout: float = 10.0) -> dict[str, Any]:
         await self.connect()
         self._id += 1
         req_id = self._id
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        self._pending[req_id] = future
         msg = {"id": req_id, "method": method, "params": params or {}}
-        await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
-        end = asyncio.get_event_loop().time() + timeout
-        while True:
-            remaining = end - asyncio.get_event_loop().time()
-            if remaining <= 0:
-                raise CDPError(f"Timeout waiting for {method}")
-            self.ws.timeout = max(0.5, remaining)
-            raw = await self.ws.recv_text()
-            try:
-                data = json.loads(raw)
-            except Exception:
-                continue
-            if data.get("id") == req_id:
-                if "error" in data:
-                    raise CDPError(str(data["error"]))
-                return data.get("result") or {}
-            if data.get("method"):
-                self.events.append(data)
-                if len(self.events)>200:self.events=self.events[-200:]
+        try:
+            async with self._send_lock:
+                await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
+            return await asyncio.wait_for(future, timeout=max(.1, float(timeout)))
+        except Exception:
+            self._pending.pop(req_id, None)
+            if not future.done():
+                future.cancel()
+            raise

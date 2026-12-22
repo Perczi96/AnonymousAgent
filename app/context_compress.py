@@ -1,11 +1,14 @@
 """Deterministic context accounting, safe history pruning and compression."""
 from __future__ import annotations
-import copy, json, re
+import asyncio, copy, json, re
 from typing import Any
+from app.unicode_safety import sanitize_text_tree
 
 DEFAULT_MAX_MESSAGES=120
 DEFAULT_KEEP_LAST=18
 DEFAULT_TOKEN_BUDGET=30000
+TASK_STATE_MAX_CHARS=5000
+SUMMARIZER_TIMEOUT_SECONDS=45
 
 
 def estimate_tokens(text: str) -> int:
@@ -20,13 +23,14 @@ def _tool_calls(m): return getattr(m,'tool_calls',None) or []
 
 def message_payload(m: Any) -> dict:
     """API-relevant message fields only; deliberately excludes reasoning and UI metadata."""
-    role=_role(m); out={'role':role}
+    sanitize_text_tree(m)
+    role=_role(m); out={'role':sanitize_text_tree(role)}
     content=getattr(m,'content',None)
-    if content is not None: out['content']=_strip_think(str(content))
+    if content is not None: out['content']=sanitize_text_tree(_strip_think(str(content)))
     name=getattr(m,'name',None)
-    if name: out['name']=name
+    if name: out['name']=sanitize_text_tree(name)
     tcid=getattr(m,'tool_call_id',None)
-    if tcid: out['tool_call_id']=tcid
+    if tcid: out['tool_call_id']=sanitize_text_tree(tcid)
     calls=[]
     for tc in _tool_calls(m):
         fn=getattr(tc,'function',None)
@@ -35,7 +39,7 @@ def message_payload(m: Any) -> dict:
         if args is None: args=getattr(fn,'arguments',None)
         if isinstance(args,dict): args=json.dumps(args,ensure_ascii=False,separators=(',',':'))
         if args is None: args=''
-        calls.append({'id':getattr(tc,'id',''),'type':'function','function':{'name':nm,'arguments':str(args)}})
+        calls.append(sanitize_text_tree({'id':getattr(tc,'id',''),'type':'function','function':{'name':nm,'arguments':str(args)}}))
     if calls: out['tool_calls']=calls
     return out
 
@@ -111,11 +115,216 @@ def _recent_cut(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> int:
 
 def messages_to_archive(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> list[Any]:
     cut=_recent_cut(messages,keep_last)
+    if cut <= 0 or cut >= len(messages or []):
+        return []
     return [m for m in messages[:cut] if _role(m)!='system']
+
+def _system_kind(text: str) -> str:
+    value = str(text or "")
+    low = value.lower()
+    if value.startswith(("Przypomnienie stałej instrukcji", "Reminder of Nemo\'s standing instructions")):
+        return "anti_drift"
+    if re.search(r"##\s*(?:Cel główny zadania|Main task goal)", value, re.I):
+        return "task_state"
+    if value.startswith("[Skill /"):
+        match = re.match(r"\[Skill /([^]\s]+)", value)
+        return "skill:" + (match.group(1).lower() if match else "unknown")
+    if "mcp manifest" in low:
+        return "mcp_manifest"
+    if "plan_execution" in low or "instrukcja wykonania planu" in low or "plan wykonania" in low:
+        return "plan_hint"
+    if "loop_guard" in low or "pętlę powtarzania" in low or "repeated-output loop" in low:
+        return "loop_guard"
+    if "[nemo internal output-truncation recovery]" in low:
+        return "output_truncation"
+    if "[nemo internal auto-continue]" in low:
+        return "auto_continue"
+    if "użytkownik przejął i oddał kontrolę" in low or "user took and returned control" in low:
+        return "browser_takeover"
+    if "kontekst pamięci" in low or "memory context" in low:
+        return "memory"
+    return "other:" + value
+
+
+def normalize_system_messages(messages: list[Any], max_task_state_chars: int = TASK_STATE_MAX_CHARS) -> list[Any]:
+    """Keep the first two system messages byte-stable and one current copy of each dynamic kind."""
+    result = []
+    seen = set()
+    system_index = 0
+    for message in messages or []:
+        if _role(message) != "system":
+            result.append(message)
+            continue
+        text = str(getattr(message, "content", "") or "")
+        if system_index < 2:
+            result.append(message)
+            system_index += 1
+            continue
+        system_index += 1
+        kind = _system_kind(text)
+        if kind in seen:
+            # Later task-state/Anti-Drift entries supersede older copies; the
+            # compactor emits the newest task state at the end of the system block.
+            if kind == "task_state":
+                result = [m for m in result if not (_role(m) == "system" and _system_kind(str(getattr(m, "content", "") or "")) == kind)]
+            else:
+                continue
+        seen.add(kind)
+        if kind == "anti_drift":
+            short = ("Przypomnienie stałej instrukcji: stosuj bez zmian aktualny prompt bazowy z początku kontekstu oraz zatwierdzone zasady użytkownika.")
+            try:
+                message.content = short
+            except Exception:
+                pass
+        if kind == "task_state" and len(text) > max_task_state_chars:
+            try:
+                message.content = text[:max_task_state_chars - 80].rstrip() + "\n[… stan zadania skrócony do limitu …]"
+            except Exception:
+                pass
+        result.append(message)
+    return result
+
+
+def prune_tool_outputs_by_turn(messages: list[Any], keep_turns: int = 3, max_chars: int = 1600) -> list[Any]:
+    """Shrink older tool payloads by user-turn age, keeping the newest complete turns intact."""
+    copied = sanitize_text_tree(copy.deepcopy(messages or []))
+    turn_by_index = {}
+    turn = 0
+    for i, message in enumerate(copied):
+        if _role(message) == "user":
+            turn += 1
+        turn_by_index[i] = turn
+    latest_turn = turn
+    for i, message in enumerate(copied):
+        if _role(message) != "tool" or turn_by_index.get(i, 0) >= latest_turn:
+            continue
+        text = str(getattr(message, "content", "") or "")
+        if len(text) <= max_chars:
+            continue
+        head = max(450, max_chars - 420)
+        tail = min(300, max(120, max_chars - head))
+        omitted = max(0, len(text) - head - tail)
+        try:
+            message.content = sanitize_text_tree(
+                "[STARSZY WYNIK NARZĘDZIA SKRÓCONY — pełna treść zachowana w archiwum sesji]\n"
+                + text[:head] + f"\n[… pominięto {omitted} znaków …]\n" + text[-tail:]
+            )
+        except Exception:
+            pass
+    return sanitize_text_tree(copied)
+
+
+def _looks_like_raw_http_html(text: str) -> bool:
+    prefix = str(text or "")[:6000].lower()
+    return any(marker in prefix for marker in (
+        "http/1.0", "http/1.1", "http/2", "content-type: text/html",
+        "<!doctype html", "<html", "<head>",
+    ))
+
+
+def prune_large_user_payloads(messages: list[Any], max_chars: int = 4200) -> tuple[list[Any], list[Any]]:
+    """Archive and excerpt already-processed raw HTTP/HTML user payloads, preserving the newest user turn intact."""
+    # Preserve identity of untouched messages (notably messages[0:2], the frozen KV-cache prefix).
+    copied = list(messages or [])
+    user_indexes = [i for i, message in enumerate(copied) if _role(message) == "user"]
+    if len(user_indexes) <= 1:
+        return copied, []
+    archived = []
+    max_chars = max(1800, int(max_chars))
+    for index in user_indexes[:-1]:
+        message = copied[index]
+        text = str(getattr(message, "content", "") or "")
+        if len(text) <= 12000:
+            continue
+        if not _looks_like_raw_http_html(text):
+            continue
+        title_match = re.search(r"<title\b[^>]*>(.*?)</title\s*>", text[:160000], re.I | re.S)
+        title = re.sub(r"\s+", " ", title_match.group(1)).strip()[:180] if title_match else ""
+        url_match = re.search(r"https?://[^\s\"'<>]+", text[:6000], re.I)
+        url = url_match.group(0)[:220] if url_match else ""
+        archived.append(copy.deepcopy(message))
+        # Only the one message being shortened needs a copy; all other objects remain untouched.
+        message = copy.deepcopy(message)
+        copied[index] = message
+        head = min(3000, max_chars - 900)
+        tail = min(500, max(180, max_chars - head - 420))
+        omitted = max(0, len(text) - head - tail)
+        note = (
+            "[NEMO: wcześniejszy payload HTTP/HTML skrócony po przetworzeniu; "
+            f"oryginał {len(text)} znaków zachowany w archiwum sesji. "
+            + (f"Tytuł: {title}. " if title else "")
+            + (f"URL: {url}. " if url else "")
+            + f"Pominięto {omitted} znaków.]"
+        )
+        excerpt = text[:head] + "\n\n" + note + "\n\n" + text[-tail:]
+        try:
+            message.content = sanitize_text_tree(excerpt[:max_chars])
+        except Exception:
+            pass
+    return copied, sanitize_text_tree(archived)
+
+
+def turn_count(messages: list[Any]) -> int:
+    return sum(1 for message in (messages or []) if _role(message) == "user")
+
+
+def should_recompress_after(total_tokens: int, post_compress_tokens: int, token_budget: int, hard_limit: int | None = None) -> bool:
+    """Require meaningful new growth after compaction unless the hard safety limit is near."""
+    post = max(0, int(post_compress_tokens or 0))
+    if post <= 0:
+        return True
+    growth = max(8000, int(max(1000, token_budget) * 0.25))
+    return int(total_tokens or 0) >= post + growth or (hard_limit is not None and int(total_tokens or 0) >= int(hard_limit))
+
+
+def should_semantic_compress(total_tokens: int, token_budget: int, at_task_boundary: bool) -> bool:
+    """Soft 65% trigger is legal only at a completed logical task boundary."""
+    return bool(at_task_boundary and int(total_tokens or 0) >= int(max(1000, token_budget) * 0.65))
+
+
+def compression_block_reason(messages: list[Any], history_tokens: int, fixed_tokens: int, keep_turns: int = 3, tool_limit: int = 1600) -> str:
+    """Explain accurately whether the remaining payload is fixed or protected recent work."""
+    turn = 0
+    rows = []
+    for message in (messages or []):
+        if _role(message) == "user":
+            turn += 1
+        if _role(message) == "tool" and len(str(getattr(message, "content", "") or "")) > tool_limit:
+            rows.append((turn, len(str(getattr(message, "content", "") or ""))))
+    protected_from = turn
+    protected = [size for turn_no, size in rows if turn_no >= protected_from]
+    if protected:
+        return (f"Brak dalszej redukcji tylko dla {len(protected)} dużych wyników w najnowszej turze chronionej przed cięciem. Historia: {history_tokens:,} tok.; "
+                f"stała baza system + narzędzia: {fixed_tokens:,} tok.")
+    return (f"Historia już minimalna: {history_tokens:,} tok., reszta to baza system + narzędzia: "
+            f"{fixed_tokens:,} tok. Nie ma starszych wyników ani zakończonych tur do bezpiecznego skrócenia.")
+
+
+def has_compressible_content(messages: list[Any], keep_turns: int = 3, tool_limit: int = 1600) -> bool:
+    """Cheap preflight: true only if an old turn or an old tool payload can shrink."""
+    user_messages = [message for message in (messages or []) if _role(message) == "user"]
+    user_turns = len(user_messages)
+    if user_turns > 6:
+        return True
+    if any(len(str(getattr(message, "content", "") or "")) > 12000
+           and _looks_like_raw_http_html(str(getattr(message, "content", "") or ""))
+           for message in user_messages[:-1]):
+        return True
+    turn = 0
+    turns = {}
+    for i, message in enumerate(messages or []):
+        if _role(message) == "user":
+            turn += 1
+        turns[i] = turn
+    protected_from = turn
+    return any(_role(m) == "tool" and turns.get(i, 0) < protected_from
+               and len(str(getattr(m, "content", "") or "")) > tool_limit
+               for i, m in enumerate(messages or []))
+
 
 def prune_tool_outputs(messages: list[Any], recent_results: int=6, max_chars: int=1400, recent_max_chars: int=6000, total_tokens: int|None=None) -> list[Any]:
     """Copy messages and mechanically shrink older tool outputs, preserving tool-call IDs."""
-    copied=copy.deepcopy(messages or [])
+    copied=sanitize_text_tree(copy.deepcopy(messages or []))
     if total_tokens is not None and total_tokens < 18000:
         recent_results=max(recent_results,6); max_chars=max(max_chars,10000); recent_max_chars=max(recent_max_chars,12000)
     tool_idxs=[i for i,m in enumerate(copied) if _role(m)=='tool']
@@ -127,7 +336,7 @@ def prune_tool_outputs(messages: list[Any], recent_results: int=6, max_chars: in
         head=max(400,limit-500);tail=min(350,max(100,limit-head))
         omitted=max(0,len(text)-head-tail)
         new=f"[WYNIK NARZĘDZIA SKRÓCONY — wcześniej odczytany; pełny wynik pozostaje w historii zapisanej lokalnie]\n{text[:head]}\n[… pominięto {omitted} znaków …]\n{text[-tail:]}"
-        try:m.content=new
+        try:m.content=sanitize_text_tree(new)
         except Exception:pass
     # Strip private reasoning from API copy only.
     for m in copied:
@@ -136,10 +345,10 @@ def prune_tool_outputs(messages: list[Any], recent_results: int=6, max_chars: in
             if hasattr(m,'reasoning_content'):m.reasoning_content=None
             if getattr(m,'content',None):m.content=_strip_think(str(m.content))
         except Exception:pass
-    return copied
+    return sanitize_text_tree(copied)
 
-COMPRESS_PROMPT_PL=("Skompresuj wcześniejszą historię do rzeczowego zapisu kontynuacyjnego. ZACHOWAJ DOKŁADNIE twarde fakty: nazwy plików, ścieżki, komendy, identyfikatory, parametry, decyzje użytkownika, ograniczenia, aktualny cel, wykonane działania, istotne wyniki, błędy/rozwiązania i następne kroki. Nie zgaduj ani nie uogólniaj tych konkretów. Nie powtarzaj wielkich wyników narzędzi; zaznacz, że zostały odczytane. Nie wymyślaj. Polski. Limit 2500 tokenów.\n\n")
-COMPRESS_PROMPT_EN=("Summarize earlier history into a factual continuation record: goals, requirements, decisions, constraints, completed actions, important findings, names/paths/IDs, errors and fixes, current state and next steps. Avoid reproducing large tool outputs; note they were inspected. Do not invent. Limit 2500 tokens.\n\n")
+COMPRESS_PROMPT_PL=("Zaktualizuj istniejący Stan zadania, scalając go z nowymi faktami — NIGDY nie zastępuj wcześniejszego celu ogólnikiem. Zwróć ZAWSZE dokładnie te cztery sekcje i w tej kolejności:\n## Cel główny zadania (1–2 zdania)\n## Ustalenia i ograniczenia użytkownika\n## Co już zrobiono i zweryfikowano\n## Gdzie jesteśmy teraz / następny krok\nZachowaj dosłownie istotne ścieżki plików, URL-e, nazwy, komendy, parametry, decyzje, zakazy, wyniki testów i błędy. Odróżniaj wykonane od planowanego. Nie zgaduj. Nie pomijaj celu pierwotnego. Nie kopiuj dużych wyników narzędzi. Polski, konkretnie, limit 2500 tokenów.\n\n")
+COMPRESS_PROMPT_EN=("Update and merge the existing Task State with new facts; NEVER replace the original goal with generic wording. Always return exactly these four sections in order:\n## Main task goal (1–2 sentences)\n## User decisions and constraints\n## Completed and verified\n## Current position / next step\nPreserve exact paths, URLs, names, commands, parameters, decisions, prohibitions, test results and errors. Separate completed from planned. Do not invent or omit the original goal. Avoid copying large tool outputs. Limit 2500 tokens.\n\n")
 
 def full_tool_outputs_pruned(original: list[Any], compacted: list[Any]) -> list[Any]:
     """Return original tool messages whose matching compacted result was shortened."""
@@ -153,63 +362,187 @@ def full_tool_outputs_pruned(original: list[Any], compacted: list[Any]) -> list[
     return out
 
 
-def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000) -> str:
-    rows=[]
-    for m in old:
-        role=_role(m); c=_strip_think(str(getattr(m,'content','') or ''))
-        if role=='tool' and len(c)>900:c=c[:650]+' … [wynik skrócony; pełny zachowany w archiwum] … '+c[-180:]
-        if c:rows.append(f"[{role}] {c}")
-        for tc in _tool_calls(m):
-            fn=getattr(tc,'function',None);name=getattr(tc,'name',None) or getattr(fn,'name',None) or 'tool';args=getattr(tc,'arguments',None) or getattr(fn,'arguments',None) or ''
-            rows.append(f"[wywołanie {name}] {str(args)[:500]}")
-    result='\n'.join(rows)
-    if len(result)>limit_chars:result=result[:limit_chars]+'\n[… starsze szczegóły mechanicznie pominięte …]'
-    title='## Mechaniczny skrót wcześniejszej historii (fallback)\n' if lang=='pl' else '## Mechanical history summary (fallback)\n'
-    return title+result
+def _history_transcript(messages: list[Any], content_limit: int = 1800) -> str:
+    """Compact transcript with both tool outputs and the matching requested actions."""
+    rows = []
+    for message in messages or []:
+        role = _role(message)
+        content = _strip_think(str(getattr(message, "content", "") or ""))
+        if content:
+            rows.append(f"[{role}] {content[:content_limit]}")
+        for call in _tool_calls(message):
+            fn = getattr(call, "function", None)
+            name = getattr(call, "name", None) or getattr(fn, "name", None) or "tool"
+            args = getattr(call, "arguments", None) or getattr(fn, "arguments", None) or ""
+            rows.append(f"[tool_call {name}] {str(args)[:500]}")
+    return "\n".join(rows)
+
+
+def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000, prior_state: str='') -> str:
+    """Deterministic fallback with a hard cap that never drops a required section heading."""
+    users, assistants, tools, calls = [], [], [], []
+    for message in old:
+        role = _role(message)
+        content = _strip_think(str(getattr(message, 'content', '') or '')).strip()
+        if content:
+            if role == 'user': users.append(content)
+            elif role == 'assistant': assistants.append(content)
+            elif role == 'tool': tools.append(content)
+        for call in _tool_calls(message):
+            fn = getattr(call, 'function', None)
+            name = getattr(call, 'name', None) or getattr(fn, 'name', None) or 'tool'
+            args = getattr(call, 'arguments', None) or getattr(fn, 'arguments', None) or ''
+            calls.append(f"{name}({str(args)[:220]})")
+
+    def rows(values, count=5, width=320):
+        selected = values[-count:]
+        return '\n'.join('- ' + value[:width].replace('\n', ' ') for value in selected) or '- Brak potwierdzonych danych.'
+
+    if lang == 'pl':
+        goal = users[0][:900] if users else 'Cel nie został jednoznacznie zapisany w dostępnej historii.'
+        if prior_state:
+            match = re.search(r'##\s*Cel główny zadania[^\n]*\n([\s\S]*?)(?=\n##|$)', prior_state, re.I)
+            if match and match.group(1).strip():
+                goal = match.group(1).strip()[:900]
+        constraints = rows(users[1:] if len(users) > 1 else users, 5, 300)
+        completed_values = (['Narzędzia: ' + '; '.join(calls[-8:])] if calls else []) + assistants[-3:] + tools[-3:]
+        completed = rows(completed_values, 6, 360)
+        current = ('Ostatnia instrukcja użytkownika: ' + users[-1][:520] if users else 'Brak nowej instrukcji użytkownika.')
+        if assistants:
+            current += '\nOstatni stan odpowiedzi agenta: ' + assistants[-1][:520]
+        sections = [
+            ('## Cel główny zadania', goal),
+            ('## Ustalenia i ograniczenia użytkownika', constraints),
+            ('## Co już zrobiono i zweryfikowano', completed),
+            ('## Gdzie jesteśmy teraz / następny krok', current),
+        ]
+    else:
+        goal = users[0][:900] if users else 'The original goal is not explicit in the available history.'
+        if prior_state:
+            match = re.search(r'##\s*Main task goal[^\n]*\n([\s\S]*?)(?=\n##|$)', prior_state, re.I)
+            if match and match.group(1).strip():
+                goal = match.group(1).strip()[:900]
+        constraints = rows(users[1:] if len(users) > 1 else users, 5, 300)
+        completed_values = assistants[-3:] + tools[-3:] + calls[-8:]
+        completed = rows(completed_values, 6, 360)
+        current = users[-1][:520] if users else 'No recent user instruction.'
+        sections = [
+            ('## Main task goal', goal),
+            ('## User decisions and constraints', constraints),
+            ('## Completed and verified', completed),
+            ('## Current position / next step', current),
+        ]
+
+    limit = max(1200, int(limit_chars))
+    headers_size = sum(len(header) + 1 for header, _ in sections) + 6
+    available = max(400, limit - headers_size)
+    weights = (0.24, 0.22, 0.34, 0.20)
+    rendered = []
+    for (header, body), weight in zip(sections, weights):
+        body_budget = max(80, int(available * weight))
+        rendered.append(header + '\n' + body[:body_budget].rstrip())
+    result = '\n\n'.join(rendered)
+    # The section headings are structural invariants; truncate bodies, never the headings.
+    if len(result) > limit:
+        overflow = len(result) - limit
+        for index in range(len(rendered) - 1, -1, -1):
+            header, body = sections[index]
+            current_body = rendered[index][len(header) + 1:]
+            if current_body:
+                trim = min(len(current_body), overflow)
+                rendered[index] = header + '\n' + current_body[:-trim].rstrip()
+                overflow -= trim
+            if overflow <= 0:
+                break
+        result = '\n\n'.join(rendered)
+    return result
 
 async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_last: int=DEFAULT_KEEP_LAST, manual: bool=False) -> list[Any]:
     from nanomuse.schema import Message
-    if not messages:return messages
+    messages = sanitize_text_tree(messages or [])
+    if not messages:
+        return messages
     if manual:
         compacted, _archived = await compress_history_manual(llm, messages, lang=lang, keep_turns=2)
         return compacted
-    cut=_recent_cut(messages,keep_last)
-    if cut<=0 or cut>=len(messages):
-        # If recent history itself is oversized, prune older tool results in a copy.
-        pruned=prune_tool_outputs(messages,recent_results=6,max_chars=10000,recent_max_chars=12000)
-        return pruned if estimate_messages_tokens(pruned)<estimate_messages_tokens(messages) else messages
-    first_system=next((m for m in messages if _role(m)=='system'),None)
-    other_systems=[m for m in messages if _role(m)=='system' and m is not first_system]
-    old=[m for m in messages[:cut] if _role(m)!='system']
-    recent=messages[cut:]
-    # Include any older memory/system notes in the summary, except the base prompt.
-    transcript='\n'.join(f"[{_role(m)}] {str(getattr(m,'content','') or '')[:5000]}" for m in messages[:cut] if _role(m)!='system')
-    summary=''
+    cut = _recent_cut(messages, keep_last)
+    first_system = next((m for m in messages if _role(m) == 'system'), None)
+    prior_state_msgs = [m for m in messages if _role(m) == 'system' and re.search(r'##\s*(?:Cel główny zadania|Main task goal)', str(getattr(m, 'content', '') or ''), re.I)]
+    prior_state = '\n\n'.join(str(getattr(m, 'content', '') or '') for m in prior_state_msgs)
+    other_systems = [m for m in messages if _role(m) == 'system' and m is not first_system and m not in prior_state_msgs]
+    if cut <= 0 or cut >= len(messages):
+        # Six recent turns may contain all history: summarize the older half and
+        # shrink only their tool payloads, leaving the newest three turns untouched.
+        pruned = prune_tool_outputs_by_turn(messages, keep_turns=3, max_chars=1600)
+        if estimate_messages_tokens(pruned) >= estimate_messages_tokens(messages):
+            return messages
+        turn = 0
+        old_turns = []
+        for message in messages:
+            if _role(message) == 'user':
+                turn += 1
+            if _role(message) != 'system' and turn < max(1, turn_count(messages) - 2):
+                old_turns.append(message)
+        summary = ''
+        if old_turns:
+            compacted_by_id = {str(getattr(m, "tool_call_id", "") or ""): m for m in pruned if _role(m) == "tool"}
+            old_turns = [compacted_by_id.get(str(getattr(m, "tool_call_id", "") or ""), m) if _role(m) == "tool" else m for m in old_turns]
+            transcript = ('[POPRZEDNI STAN ZADANIA — SCAL Z NOWYMI FAKTAMI]\n' + prior_state + '\n\n' if prior_state else '') + _history_transcript(old_turns)
+            if llm is not None:
+                try:
+                    ask = sanitize_text_tree([Message.user((COMPRESS_PROMPT_PL if lang == 'pl' else COMPRESS_PROMPT_EN) + transcript)])
+                    response = await asyncio.wait_for(llm.ask(ask, tools=None, tool_choice='none'), timeout=SUMMARIZER_TIMEOUT_SECONDS)
+                    result = response.to_message() if hasattr(response, 'to_message') else response
+                    candidate = _strip_think(str(getattr(result, 'content', '') or ''))
+                    required = ('## Cel główny zadania', '## Ustalenia i ograniczenia użytkownika', '## Co już zrobiono i zweryfikowano', '## Gdzie jesteśmy teraz / następny krok') if lang == 'pl' else ('## Main task goal', '## User decisions and constraints', '## Completed and verified', '## Current position / next step')
+                    if candidate and all(h in candidate for h in required):
+                        summary = candidate[:TASK_STATE_MAX_CHARS]
+                except Exception:
+                    summary = ''
+            if not summary:
+                summary = _mechanical_summary(old_turns, lang, limit_chars=3600, prior_state=prior_state)
+        non_state_systems = [m for m in messages if _role(m) == 'system' and m is not first_system and m not in prior_state_msgs]
+        if summary:
+            out = ([first_system] if first_system is not None else []) + non_state_systems + [Message.system(summary)]
+            out.extend(m for m in pruned if _role(m) != 'system')
+            if estimate_messages_tokens(out) < estimate_messages_tokens(messages):
+                return sanitize_text_tree(normalize_system_messages(out))
+        return sanitize_text_tree(normalize_system_messages(pruned))
+    old = [m for m in messages[:cut] if _role(m) != 'system']
+    recent = messages[cut:]
+    old_compact = _manual_shrink_tool_results(old, 1600)
+    transcript = _history_transcript(old_compact, content_limit=1800)
+    if prior_state:
+        transcript = '[POPRZEDNI STAN ZADANIA — OBOWIĄZKOWO SCAL, NIE NADPISUJ CELU]\n' + prior_state + '\n\n' + transcript
+    summary = ''
     if llm is not None and transcript.strip():
         try:
-            resp=await llm.ask([Message.user((COMPRESS_PROMPT_PL if lang=='pl' else COMPRESS_PROMPT_EN)+transcript)],tools=None,tool_choice='none')
-            msg=resp.to_message() if hasattr(resp,'to_message') else resp
-            summary=_strip_think(str(getattr(msg,'content','') or ''))
-            if not summary or len(summary)>12000:raise ValueError('summary empty/too long')
+            ask_messages = sanitize_text_tree([Message.user((COMPRESS_PROMPT_PL if lang == 'pl' else COMPRESS_PROMPT_EN) + transcript)])
+            resp = await asyncio.wait_for(llm.ask(ask_messages, tools=None, tool_choice='none'), timeout=SUMMARIZER_TIMEOUT_SECONDS)
+            msg = resp.to_message() if hasattr(resp, 'to_message') else resp
+            summary = _strip_think(str(getattr(msg, 'content', '') or ''))
+            required = ('## Cel główny zadania', '## Ustalenia i ograniczenia użytkownika', '## Co już zrobiono i zweryfikowano', '## Gdzie jesteśmy teraz / następny krok') if lang == 'pl' else ('## Main task goal', '## User decisions and constraints', '## Completed and verified', '## Current position / next step')
+            if not summary or any(h not in summary for h in required):
+                summary = ''
+            else:
+                summary = summary[:TASK_STATE_MAX_CHARS]
         except Exception:
-            summary=''
-    if not summary:summary=_mechanical_summary(old,lang)
-    # Bound summary and ensure it is not larger than the removed segment.
-    old_chars=sum(len(str(getattr(m,'content','') or ''))+sum(len(str(getattr(tc,'arguments','') or '')) for tc in _tool_calls(m)) for m in old)
-    if len(summary)>max(1500,old_chars*0.65):summary=_mechanical_summary(old,lang,limit_chars=max(900,min(5000,old_chars//3)))
-    out=[]
-    if first_system is not None:out.append(first_system)
+            summary = ''
+    if not summary:
+        summary = _mechanical_summary(old_compact, lang, prior_state=prior_state)
+    old_chars = sum(len(str(getattr(m, 'content', '') or '')) + sum(len(str(getattr(tc, 'arguments', '') or '')) for tc in _tool_calls(m)) for m in old_compact)
+    if len(summary) > max(1500, old_chars * 0.65):
+        summary = _mechanical_summary(old_compact, lang, limit_chars=max(1800, min(5000, old_chars // 3)), prior_state=prior_state)
+    out = []
+    if first_system is not None: out.append(first_system)
     out.extend(other_systems)
     out.append(Message.system(summary))
-    out.extend(prune_tool_outputs(recent,recent_results=6,max_chars=1400,recent_max_chars=12000))
-    # Guarantee measurable reduction with mechanical pruning if summary itself fails.
-    if estimate_messages_tokens(out)>=estimate_messages_tokens(messages):
-        summary=_mechanical_summary(old,lang,limit_chars=1200)
-        out=[]
-        if first_system is not None:out.append(first_system)
-        out.extend(other_systems)
-        out.append(Message.system(summary));out.extend(prune_tool_outputs(recent,recent_results=6,max_chars=1000,recent_max_chars=12000))
-    return out
+    out.extend(prune_tool_outputs_by_turn(recent, keep_turns=3, max_chars=1600))
+    if estimate_messages_tokens(out) >= estimate_messages_tokens(messages):
+        summary = _mechanical_summary(old_compact, lang, limit_chars=1500, prior_state=prior_state)
+        out = ([first_system] if first_system is not None else []) + other_systems + [Message.system(summary)]
+        out.extend(prune_tool_outputs_by_turn(recent, keep_turns=3, max_chars=900))
+    return sanitize_text_tree(normalize_system_messages(out))
 
 
 def _manual_recent_cut(messages: list[Any], keep_turns: int = 2) -> int:
@@ -229,12 +562,19 @@ def messages_to_archive_manual(messages: list[Any], keep_turns: int = 2) -> list
     return [copy.deepcopy(m) for m in (messages or [])[:cut] if _role(m) != "system"]
 
 
-def _manual_shrink_tool_results(messages: list[Any], limit: int = 700) -> list[Any]:
+def _manual_shrink_tool_results(messages: list[Any], limit: int = 700, preserve_latest_turn: bool = False) -> list[Any]:
     """Copy and cap every tool result without removing its tool_call_id/message."""
     copied = copy.deepcopy(messages or [])
     limit = max(240, int(limit))
-    for message in copied:
-        if _role(message) != "tool":
+    turn = 0
+    message_turns = {}
+    for index, message in enumerate(copied):
+        if _role(message) == "user":
+            turn += 1
+        message_turns[index] = turn
+    latest_turn = turn
+    for index, message in enumerate(copied):
+        if _role(message) != "tool" or (preserve_latest_turn and message_turns.get(index, 0) >= latest_turn):
             continue
         text = str(getattr(message, "content", "") or "")
         if len(text) <= limit:
@@ -254,17 +594,21 @@ async def compress_history_manual(llm: Any, messages: list[Any], lang: str = "pl
                                   keep_turns: int = 2) -> tuple[list[Any], list[Any]]:
     """Aggressive user-requested compaction; returns compact messages and full archived prefix."""
     from nanomuse.schema import Message
+    messages = sanitize_text_tree(messages or [])
     if not messages:
         return messages, []
     cut = _manual_recent_cut(messages, keep_turns)
     first_system = next((m for m in messages if _role(m) == "system"), None)
     other_systems = [m for m in messages if _role(m) == "system" and m is not first_system]
     old = [m for m in messages[:cut] if _role(m) != "system"]
+    prior_state_msgs = [m for m in messages if _role(m) == "system" and re.search(r"##\s*(?:Cel główny zadania|Main task goal)", str(getattr(m, "content", "") or ""), re.I)]
+    prior_state = "\n\n".join(str(getattr(m, "content", "") or "") for m in prior_state_msgs)
+    other_systems = [m for m in other_systems if m not in prior_state_msgs]
     recent = [m for m in messages[cut:] if _role(m) != "system"]
     archived = messages_to_archive_manual(messages, keep_turns)
 
     # Compress tool payloads in the archived portion before giving it to the model.
-    old_compact = _manual_shrink_tool_results(old, 520)
+    old_compact = _manual_shrink_tool_results(old, 520, preserve_latest_turn=False)
     summary = ""
     if old_compact:
         transcript = "\n".join(
@@ -273,24 +617,30 @@ async def compress_history_manual(llm: Any, messages: list[Any], lang: str = "pl
         )
         if llm is not None and transcript.strip():
             try:
-                response = await llm.ask([Message.user((COMPRESS_PROMPT_PL if lang == "pl" else COMPRESS_PROMPT_EN) + transcript)],
-                                         tools=None, tool_choice="none")
+                ask_messages = sanitize_text_tree([Message.user((COMPRESS_PROMPT_PL if lang == "pl" else COMPRESS_PROMPT_EN) + transcript)])
+                response = await asyncio.wait_for(llm.ask(ask_messages, tools=None, tool_choice="none"), timeout=SUMMARIZER_TIMEOUT_SECONDS)
                 result = response.to_message() if hasattr(response, "to_message") else response
                 summary = _strip_think(str(getattr(result, "content", "") or ""))
-                if not summary or len(summary) > 7000:
+                required = ("## Cel główny zadania", "## Ustalenia i ograniczenia użytkownika", "## Co już zrobiono i zweryfikowano", "## Gdzie jesteśmy teraz / następny krok") if lang == "pl" else ("## Main task goal", "## User decisions and constraints", "## Completed and verified", "## Current position / next step")
+                if not summary or any(h not in summary for h in required):
                     summary = ""
+                else:
+                    summary = summary[:TASK_STATE_MAX_CHARS]
             except Exception:
                 summary = ""
         if not summary:
-            summary = _mechanical_summary(old_compact, lang, limit_chars=1800)
+            summary = _mechanical_summary(old_compact, lang, limit_chars=3600, prior_state=prior_state)
         # Never let a model-generated summary grow beyond a compact continuation note.
         old_size = sum(len(str(getattr(m, "content", "") or "")) for m in old_compact)
-        if len(summary) > max(900, int(old_size * .45)):
-            summary = _mechanical_summary(old_compact, lang, limit_chars=max(700, min(1800, old_size // 5)))
+        if len(summary) > max(1400, int(old_size * .45)):
+            summary = _mechanical_summary(old_compact, lang, limit_chars=max(1800, min(3600, old_size // 5)), prior_state=prior_state)
 
     # Retain the newest two complete turns, but aggressively trim oversized tool
-    # results there too. Their full originals are archived below.
-    recent_compact = _manual_shrink_tool_results(recent, 760)
+    # results there too. Their full originals are archived below. If there is no
+    # archived prefix, derive a compact state from the retained turn before trimming.
+    recent_compact = _manual_shrink_tool_results(recent, 1200, preserve_latest_turn=True)
+    if not summary and any(_role(m) == "tool" and len(str(getattr(m, "content", "") or "")) > 760 for m in recent):
+        summary = _mechanical_summary(recent, lang, limit_chars=2600, prior_state=prior_state)
     out = []
     if first_system is not None:
         out.append(first_system)
@@ -302,9 +652,11 @@ async def compress_history_manual(llm: Any, messages: list[Any], lang: str = "pl
     # A second mechanical pass guarantees a meaningful reduction for very large
     # tool payloads even when the summarizer fails or returns a verbose answer.
     if estimate_messages_tokens(out) >= estimate_messages_tokens(messages):
-        recent_compact = _manual_shrink_tool_results(recent, 360)
+        recent_compact = _manual_shrink_tool_results(recent, 600, preserve_latest_turn=True)
         out = ([first_system] if first_system is not None else []) + other_systems
         if old:
-            out.append(Message.system(_mechanical_summary(old_compact, lang, limit_chars=1000)))
+            out.append(Message.system(_mechanical_summary(old_compact, lang, limit_chars=2200, prior_state=prior_state)))
         out.extend(recent_compact)
-    return out, archived
+    out, full_user_payloads_pruned = prune_large_user_payloads(out)
+    archived.extend(full_user_payloads_pruned)
+    return sanitize_text_tree(normalize_system_messages(out)), sanitize_text_tree(archived)

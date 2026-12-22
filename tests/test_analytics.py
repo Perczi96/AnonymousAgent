@@ -169,7 +169,7 @@ def test_ui_analytics_controls_cache_and_static_safety():
     assert 'id="chatViewBtn"' in html and 'id="analyticsViewBtn"' in html
     assert 'id="analytics-view"' in html and 'id="analyticsActivityChart"' in html
     assert 'wireAnalytics' in js and 'fetchJSON(\'/api/analytics?range=' in js
-    assert '20261208-v1.3.0' in html and 'nemo-shell-v1-20261208-v1.3.0' in sw
+    assert '20261222-v1.4.0-r33' in html and 'nemo-shell-v1.4.0-r33' in sw
     assert '20261207-v1.2.0-r9' in sw.splitlines()[0]
     css = (root / "app/static/nemo_addons.css").read_text(encoding="utf-8")
     assert '.main.analytics-open.preview-open' in css
@@ -231,7 +231,7 @@ def test_chat_stream_records_one_run_on_success_and_error(monkeypatch, tmp_path)
         assert rows[-1]["status"] == expected
 
 
-def test_real_35_tool_kv_prefix_is_byte_stable(tmp_path):
+def test_real_36_tool_kv_prefix_is_byte_stable(tmp_path):
     from app.nemo_session import NemoSession
     from app.tool_routing import select_tool_params_for_turn
 
@@ -239,7 +239,7 @@ def test_real_35_tool_kv_prefix_is_byte_stable(tmp_path):
     first = session._get_kv_tool_params()
     prefix = session._get_kv_prefix_bytes()
     names = [item.get("function", {}).get("name", "") for item in first]
-    assert len(names) == 35 and len(set(names)) == 35
+    assert len(names) == 36 and len(set(names)) == 36
     for intent, plan_active in (("cześć", False), ("wyszukaj ceny", False),
                                 ("najpierw plan", True), ("kliknij przycisk", False)):
         select_tool_params_for_turn(first, intent, plan_active=plan_active)

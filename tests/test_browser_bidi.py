@@ -85,8 +85,8 @@ class MockBiDi:
                     ]}
                 elif "document.body?.innerText" in declaration or "document.body.innerText" in declaration:
                     remote = {"type": "string", "value": "before"}
-                elif "const r=document.querySelector(sel)" in declaration:
-                    remote = {"type": "object", "value": [["text", {"type": "string", "value": "Scoped content"}], ["tag", {"type": "string", "value": "main"}]]}
+                elif "const rs=Array.from(document.querySelectorAll(sel))" in declaration:
+                    remote = {"type": "object", "value": [["text", {"type": "string", "value": "Scoped post one\n\nScoped post two"}], ["count", {"type": "number", "value": 2}]]}
                 elif "getBoundingClientRect" in declaration and "const root=document" not in declaration:
                     remote = {"type": "object", "value": [
                         ["x", {"type": "number", "value": 20}], ["y", {"type": "number", "value": 30}],
@@ -121,7 +121,7 @@ class MockBiDi:
                     remote = {"type": "object", "value": [
                         ["title", {"type": "string", "value": "Mock title"}],
                         ["url", {"type": "string", "value": "https://example.test/"}],
-                        ["text", {"type": "string", "value": "Example page"}],
+                        ["text", {"type": "string", "value": "Example page " * 200}],
                         ["elements", {"type": "array", "value": [el]}],
                         ["headings", {"type": "array", "value": []}],
                         ["landmarks", {"type": "array", "value": []}],
@@ -182,7 +182,7 @@ def test_manager_create_close_activate_and_snapshot_cleanup():
             assert closed["id"] == "ctx-2"
             assert "ctx-2" not in mgr.snapshots
             create_params = next(params for m, params in fake.methods if m == "browsingContext.create")
-            assert create_params.get("background") is False
+            assert create_params.get("background") is True
             assert any(m == "browsingContext.activate" for m, _ in fake.methods)
             assert any(m == "browsingContext.close" for m, _ in fake.methods)
             await mgr.close()
@@ -272,9 +272,58 @@ def test_tor_profile_clone_adds_only_required_prefs(tmp_path):
     user_js = (profile / "user.js").read_text()
     assert 'torbrowser.settings.quickstart.enabled", true' in user_js
     assert 'extensions.torlauncher.prompt_at_startup", false' in user_js
+    assert 'toolkit.legacyUserProfileCustomizations.stylesheets", true' in user_js
     assert "network.proxy.no_proxies_on" not in user_js
     assert (profile / "prefs.js").read_text().find("network.proxy.no_proxies_on") >= 0
+    css = (profile / "chrome" / "userChrome.css").read_text()
+    assert "#remote-control-box { display: none !important; }" in css
+    assert ":root[remotecontrol] #urlbar-background" in css
+    assert "background-image: none !important" in css
 
+
+
+def test_firefox_worker_profile_gets_local_chrome_css_and_preserves_existing_files(monkeypatch, tmp_path):
+    import shutil
+    fake_firefox = tmp_path / "bin" / "firefox"
+    fake_firefox.parent.mkdir()
+    fake_firefox.write_text("#!/bin/sh\n")
+    fake_firefox.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda name: str(fake_firefox) if name == "firefox" else None)
+    root = tmp_path / "project"
+    profile = root / "data" / "firefox-agent-profile"
+    profile.mkdir(parents=True)
+    (profile / "user.js").write_text('user_pref("browser.startup.homepage", "about:blank");\n')
+    chrome = profile / "chrome"
+    chrome.mkdir()
+    (chrome / "userChrome.css").write_text("/* keep this custom rule */\n#TabsToolbar { min-height: 20px; }\n")
+
+    args, returned_profile = browser_bidi._launch_args(
+        {"kind": "firefox", "port": 9239}, root
+    )
+    assert returned_profile == profile
+    assert str(fake_firefox) in args
+    user_js = (profile / "user.js").read_text()
+    assert 'browser.startup.homepage", "about:blank"' in user_js
+    assert 'toolkit.legacyUserProfileCustomizations.stylesheets", true' in user_js
+    css = (profile / "chrome" / "userChrome.css").read_text()
+    assert "/* keep this custom rule */" in css and "#TabsToolbar" in css
+    assert "#remote-control-box { display: none !important; }" in css
+    assert ":root[remotecontrol] #urlbar-background" in css
+    # The worker-profile appearance change must not attempt to conceal WebDriver from page JS.
+    assert "dom.webdriver.enabled" not in user_js
+
+
+def test_profile_chrome_setup_is_idempotent_and_tor_opsec_is_unchanged(tmp_path):
+    profile = tmp_path / "tor-worker"
+    browser_bidi._prepare_bidi_profile(profile)
+    first_user = (profile / "user.js").read_text()
+    first_css = (profile / "chrome" / "userChrome.css").read_text()
+    browser_bidi._prepare_bidi_profile(profile)
+    assert (profile / "user.js").read_text() == first_user
+    assert (profile / "chrome" / "userChrome.css").read_text() == first_css
+    source = Path(browser_bidi.__file__).read_text(encoding="utf-8")
+    assert ("browsingContext." + "setViewport") not in source
+    assert "network.proxy.no_proxies_on" not in source
 
 def test_browser_tool_schema_order_unchanged_and_cdp_default(monkeypatch):
     from app.tools.browser_cdp import make_browser_cdp_tools
@@ -443,7 +492,7 @@ def test_tor_internal_onboarding_pages_are_not_work_tabs():
     asyncio.run(run())
 
 
-def test_bidi_new_work_tab_is_foreground_and_viewport_is_verified():
+def test_bidi_new_work_tab_is_background_and_viewport_is_read_only():
     async def run():
         fake, server, port = await mock_server()
         try:
@@ -451,9 +500,9 @@ def test_bidi_new_work_tab_is_foreground_and_viewport_is_verified():
             target = await mgr.new_tab("about:blank")
             assert target["id"] == "ctx-2"
             create = next(params for method, params in fake.methods if method == "browsingContext.create")
-            assert create["background"] is False
-            assert fake.active == "ctx-2"
-            assert any(method == "browsingContext.activate" for method, _ in fake.methods)
+            assert create["background"] is True
+            assert fake.active is None
+            assert not any(method == "browsingContext.activate" for method, _ in fake.methods)
             await mgr.close()
         finally:
             server.close()
@@ -624,3 +673,26 @@ def test_bidi_dynamic_rerender_has_unique_fingerprint_recovery_and_no_setviewpor
     assert "InputEvent('input'" in source
     assert ("browsingContext." + "setViewport") not in source
     assert 'await self._key(c,cid,"Backspace")' not in source
+
+
+def test_bidi_scoped_read_uses_all_matches_and_text_first_budget(monkeypatch):
+    async def run():
+        fake, server, port = await mock_server()
+        try:
+            monkeypatch.setattr(browser_bidi, "_config", lambda: {"engine":"bidi","kind":"firefox","tor_path":"","port":port})
+            mgr=browser_bidi.get_manager(port)
+            dispatcher=browser_bidi.BiDiDispatcher(Path("/tmp"),Path("/tmp"))
+            scoped=await dispatcher.execute("browser_read_page",mode="default",scope=".postmsg",max_chars=500)
+            assert scoped.ok
+            assert "Scoped post one" in scoped.output and "Scoped post two" in scoped.output
+            assert "Array.from(document.querySelectorAll(sel))" in str(fake.methods) or scoped.output
+            long_read=await dispatcher.execute("browser_read_page",mode="default",max_chars=500)
+            assert long_read.ok
+            assert "⚠️ UWAGA: Wynik ucięty" in long_read.output
+            body=long_read.output.split("Tekst strony:\n",1)[1].split("\n\nElementy interaktywne:",1)[0]
+            assert len(body)==350  # 70% of max_chars=500 is reserved for page text
+            assert long_read.output.rstrip().endswith("browser_eval_js.")
+            await mgr.close()
+        finally:
+            server.close(); await server.wait_closed()
+    asyncio.run(run())

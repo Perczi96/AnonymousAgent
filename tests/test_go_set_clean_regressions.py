@@ -321,10 +321,12 @@ def test_disabled_custom_prompt_keeps_minimal_agent_instructions_for_new_session
     assert fresh.messages[0].content == stable == MINIMAL_AGENT_SYSTEM_PROMPT
     legacy = object.__new__(NemoSession)
     legacy.system_prompt_enabled = False
-    legacy.messages = [SimpleNamespace(role=Role.USER, content="existing history")]
-    before = list(legacy.messages)
+    existing = SimpleNamespace(role=Role.USER, content="existing history")
+    legacy.messages = [existing]
     legacy._ensure_system_prompt()
-    assert legacy.messages == before
+    assert legacy.messages[0].role == Role.SYSTEM
+    assert legacy.messages[0].content == MINIMAL_AGENT_SYSTEM_PROMPT
+    assert legacy.messages[1] is existing
 
 
 

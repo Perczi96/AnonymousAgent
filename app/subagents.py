@@ -59,6 +59,24 @@ def _safe_rel(raw: str) -> Path:
     return candidate
 
 
+def _resolve_staging_path(root: Path, relative: str, *, allow_missing: bool = True) -> Path:
+    base = Path(root).resolve()
+    rel = _safe_rel(relative)
+    current = base
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise StagingError("Dowiązania symboliczne są niedozwolone w kopii roboczej.")
+    resolved = current.resolve()
+    try:
+        resolved.relative_to(base)
+    except ValueError as exc:
+        raise StagingError("Ścieżka wychodzi poza katalog kopii roboczej.") from exc
+    if not allow_missing and not resolved.exists():
+        raise StagingError("Plik nie istnieje w kopii roboczej.")
+    return resolved
+
+
 def resolve_workspace_path(workspace: Path, relative: str, *, allow_missing: bool = True) -> Path:
     root = Path(workspace).resolve()
     rel = _safe_rel(relative)
@@ -167,10 +185,11 @@ class StagingManager:
         base_paths = set(record["base_paths"])
         current_paths: set[str] = set()
         for p in root.rglob("*"):
+            rel = p.relative_to(root).as_posix()
+            checked = _resolve_staging_path(root, rel)
             if p.is_symlink():
                 raise StagingError("Kopia robocza zawiera dowiązanie symboliczne.")
-            if p.is_file():
-                rel = p.relative_to(root).as_posix()
+            if checked.is_file():
                 _safe_rel(rel)
                 current_paths.add(rel)
         changed = sorted(base_paths ^ current_paths)
@@ -180,10 +199,10 @@ class StagingManager:
         diffs = []
         added_total = removed_total = emitted = 0
         for rel in changed:
-            before_path = Path(record["baseline_directory"]) / rel
-            after_path = root / rel
-            before = before_path.read_text(encoding="utf-8", errors="replace").splitlines() if rel in base_paths and before_path.exists() else []
-            after = after_path.read_text(encoding="utf-8", errors="replace").splitlines() if rel in current_paths and after_path.exists() else []
+            before_path = _resolve_staging_path(Path(record["baseline_directory"]), rel) if rel in base_paths else None
+            after_path = _resolve_staging_path(root, rel) if rel in current_paths else None
+            before = before_path.read_text(encoding="utf-8", errors="replace").splitlines() if before_path is not None and before_path.exists() else []
+            after = after_path.read_text(encoding="utf-8", errors="replace").splitlines() if after_path is not None and after_path.exists() else []
             delta = list(difflib.unified_diff(before, after, fromfile="a/" + rel, tofile="b/" + rel, lineterm=""))
             plus = sum(1 for line in delta if line.startswith("+") and not line.startswith("+++"))
             minus = sum(1 for line in delta if line.startswith("-") and not line.startswith("---"))
@@ -240,9 +259,9 @@ class StagingManager:
         for item in record["files"]:
             rel = _safe_rel(item["path"]).as_posix()
             dst = resolve_workspace_path(self.workspace, rel)
-            src = root / rel
+            src = _resolve_staging_path(root, rel, allow_missing=False) if item["status"] != "deleted" else None
             if item["status"] != "deleted":
-                if not src.is_file() or src.is_symlink():
+                if src is None or not src.is_file() or src.is_symlink():
                     raise StagingError(f"Brak bezpiecznego pliku staging: {rel}")
                 operations.append((src, dst))
             else:

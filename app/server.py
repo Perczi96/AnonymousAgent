@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any, Dict
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse
 
 from app.settings_store import AppSettings, new_session_id
@@ -27,7 +27,7 @@ from app.unrestricted import apply_unrestricted_mode
 from app import session_persist
 from app import provider_models
 from app.analytics import AnalyticsStore, classify_error
-from app.learning import LearningStore, extract_sessions, redact_text, validate_model_proposals
+from app.learning import LearningStore, extract_sessions, redact_text, validate_model_proposals, parse_reflection_json
 
 
 apply_unrestricted_mode()
@@ -182,7 +182,12 @@ async def _graceful_cleanup() -> None:
     """Przed zamknięciem: anuluj aktywne czaty (zamyka to też podprocesy MCP
     przez async-with w mcp_manager), zapisz sesje, zamknij WebSocket-y CDP
     (NIE zamykamy przeglądarki użytkownika)."""
+    skip_session_shutdown_save = os.environ.get("NEMO_SKIP_SESSION_SHUTDOWN_SAVE") == "1"
+    previous_read_only_guard = os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY")
     try:
+        if skip_session_shutdown_save:
+            # Set before cancelling chats: their finally blocks also call session.save().
+            os.environ["NEMO_SHUTTING_DOWN_READ_ONLY"] = "1"
         with SESSION_LOCK:
             chats = list(ACTIVE_CHATS.values())
             sessions = list(SESSIONS.values())
@@ -204,16 +209,19 @@ async def _graceful_cleanup() -> None:
                 except Exception:
                     pass
         skip_settings_shutdown_save = os.environ.get("NEMO_SKIP_SETTINGS_SHUTDOWN_SAVE") == "1"
+        # Maintenance restart may need to keep forensic/user sessions strictly read-only.
+        # The flag also blocks saves from active chat finally blocks during cancellation.
         for sess in sessions:
             try:
                 if hasattr(sess, "approvals"):
                     await sess.approvals.deny_all("shutdown")
             except Exception:
                 pass
-            try:
-                sess.save(touch=True)
-            except Exception:
-                pass
+            if not skip_session_shutdown_save:
+                try:
+                    sess.save(touch=True)
+                except Exception:
+                    pass
         try:
             from app.tools.browser_cdp import get_browser_cdp_manager
             await get_browser_cdp_manager().close()
@@ -222,6 +230,11 @@ async def _graceful_cleanup() -> None:
         try:
             from app.tools.browser_engine import shutdown_browser_bidi
             await shutdown_browser_bidi()
+        except Exception:
+            pass
+        try:
+            from app.tools.virtual_desktop import get_virtual_desktop
+            await asyncio.to_thread(get_virtual_desktop().stop)
         except Exception:
             pass
         try:
@@ -236,6 +249,12 @@ async def _graceful_cleanup() -> None:
                 pass
     except Exception:
         pass
+    finally:
+        if skip_session_shutdown_save:
+            if previous_read_only_guard is None:
+                os.environ.pop("NEMO_SHUTTING_DOWN_READ_ONLY", None)
+            else:
+                os.environ["NEMO_SHUTTING_DOWN_READ_ONLY"] = previous_read_only_guard
 HEARTBEAT_FILE = ROOT / "data" / "heartbeat.txt"
 HB_LOCK = threading.Lock()
 HB_STATE = {"last": 0.0, "ever": False, "closing": 0.0}
@@ -258,6 +277,10 @@ def _request_shutdown(reason: str = "shutdown") -> None:
     _clear_runtime_file()
 
     def _exit():
+        try:
+            from app.tools.virtual_desktop import get_virtual_desktop
+            get_virtual_desktop().stop()
+        except Exception: pass
         time.sleep(0.25)
         os._exit(0)
 
@@ -528,6 +551,26 @@ def _qr_svg(url: str) -> str:
     except Exception as e:
         return "<svg xmlns='http://www.w3.org/2000/svg' width='220' height='40'><text x='4' y='24'>QR unavailable: "+str(e).replace("&","&amp;").replace("<","&lt;")+"</text></svg>"
 
+_NUCLEI_CONFIG_PATH = ROOT / "data" / "nuclei_config.json"
+
+def _nuclei_config_read() -> dict[str, Any]:
+    try:
+        value=json.loads(_NUCLEI_CONFIG_PATH.read_text(encoding="utf-8"))
+        return value if isinstance(value,dict) else {"enabled":False,"binary_path":""}
+    except Exception:
+        return {"enabled":False,"binary_path":""}
+
+_DESKTOP_CONFIG_PATH = ROOT / "data" / "virtual_desktop.json"
+def _desktop_config_read() -> dict[str, Any]:
+    try:
+        value=json.loads(_DESKTOP_CONFIG_PATH.read_text(encoding="utf-8"))
+        return value if isinstance(value,dict) else {"enabled":False,"width":1280,"height":720,"idle_minutes":15}
+    except Exception: return {"enabled":False,"width":1280,"height":720,"idle_minutes":15}
+def _desktop_config_write(value: dict[str, Any]) -> None:
+    _DESKTOP_CONFIG_PATH.parent.mkdir(parents=True,exist_ok=True)
+    tmp=_DESKTOP_CONFIG_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding="utf-8"); os.replace(tmp,_DESKTOP_CONFIG_PATH)
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Anonymous Agent")
 
@@ -536,6 +579,11 @@ def create_app() -> FastAPI:
         client=request.client.host if request.client else ""
         network=settings_store.data.get("app_network") or {}
         pin_hash=str(network.get("pin_hash") or "")
+        if (request.url.path.startswith("/api/browser/remote/") or request.url.path.startswith("/api/desktop/")) and not _is_local_host(client) and not pin_hash:
+            return JSONResponse({
+                "ok": False,
+                "error": "Zdalne sterowanie przeglądarką lub pulpitem z sieci LAN wymaga ustawienia kodu PIN w Ustawieniach → Sieć LAN."
+            }, status_code=403)
         if not _is_local_host(client) and pin_hash:
             if request.url.path not in ("/api/lan-auth", "/api/lan-logout", "/manifest.webmanifest",
                                         "/static/nemo-icon.svg", "/static/nemo-icon-180.png",
@@ -965,13 +1013,23 @@ def create_app() -> FastAPI:
             from nanomuse.config import LLMSettings
             from nanomuse.llm.factory import create_llm
             from nanomuse.schema import Message
+            from app.reasoning_config import resolve_thinking, normalize_level
             cfg = dict(settings_store.data.get("llm") or {})
+            provider = str(cfg.get("provider") or "openai")
+            model = str(cfg.get("model") or "gpt-4o-mini")
+            try: configured_tokens = int(cfg.get("max_tokens") or 4096)
+            except (TypeError, ValueError): configured_tokens = 4096
+            max_tokens = min(32768, max(8192, configured_tokens))
+            try: timeout = min(3600.0, max(10.0, float(cfg.get("timeout") or 180)))
+            except (TypeError, ValueError): timeout = 180.0
+            level = settings_store.data.get("default_thinking_level") or "off"
+            extra = resolve_thinking(level, model, provider, max_tokens=max_tokens)
+            pass_reasoning = bool(extra) and normalize_level(level) not in ("auto", "off")
             model_cfg = LLMSettings(
-                provider=str(cfg.get("provider") or "openai"), model=str(cfg.get("model") or "gpt-4o-mini"),
+                provider=provider, model=model,
                 base_url=(str(cfg.get("base_url") or "").strip() or None), api_key=str(cfg.get("api_key") or ""),
-                temperature=0.2, max_tokens=min(4096, max(1200, int(cfg.get("max_tokens") or 4096))),
-                timeout=min(600.0, max(30.0, float(cfg.get("timeout") or 180))), stream=False, max_retries=0,
-                tool_mode="auto", vision="off")
+                temperature=0.2, max_tokens=max_tokens, timeout=timeout, stream=False, max_retries=0,
+                tool_mode="auto", vision="off", pass_reasoning=pass_reasoning, extra_body=extra)
             llm = create_llm(model_cfg, data_dir=ROOT / "data")
             safe_context = redact_text(json.dumps(extracted, ensure_ascii=False), 60000)
             system_prompt = (
@@ -992,10 +1050,18 @@ def create_app() -> FastAPI:
             )
             try:
                 response = await llm.ask([Message.system(system_prompt), Message.user("Przeanalizuj dane sesji i zaproponuj wyłącznie zasady poparte dowodami.\n" + safe_context)], tools=None, tool_choice="none")
-                content = str(getattr(response, "content", "") or getattr(response.to_message(), "content", "") or "")
-                content = redact_text(content, 24000)
-                match = re.search(r"\{[\s\S]*\}", content)
-                parsed = json.loads(match.group(0) if match else content)
+                raw_content = getattr(response, "content", None)
+                if not raw_content:
+                    try: raw_content = getattr(response.to_message(), "content", None)
+                    except Exception: raw_content = None
+                if isinstance(raw_content, list):
+                    raw_content = " ".join(str(x.get("text") or "") for x in raw_content if isinstance(x, dict))
+                if not raw_content:
+                    reasoning = getattr(response, "reasoning_content", None) or getattr(response, "reasoning", None)
+                    detail = "Model reasoning zwrócił pusty content; odpowiedź mogła zostać zużyta przez budżet myślenia."
+                    if reasoning: detail += " Model zwrócił wyłącznie reasoning."
+                    raise ValueError(detail)
+                parsed = parse_reflection_json(redact_text(raw_content, 24000))
                 proposals = validate_model_proposals(parsed, set(ids))
                 durable_ids = set(extracted.get("explicit_durable_session_ids") or [])
                 proposals = [p for p in proposals if len({e.get("session_id") for e in p.get("evidence", [])}) >= 2 or bool({e.get("session_id") for e in p.get("evidence", [])} & durable_ids)]
@@ -1004,7 +1070,20 @@ def create_app() -> FastAPI:
                 message = (f"Dodano {len(added)} propozycji do poczekalni. Żadna nie jest aktywna bez Twojej akceptacji." if added else "Analiza zakończona. Nie znaleziono wystarczająco powtarzalnych, nowych wzorców do zaproponowania.")
                 return {"ok": True, "proposals": added, "message": message, "stats": learning_store.stats(sessions)}
             except Exception as exc:
-                return JSONResponse({"ok": False, "error": "learning_analysis_failed", "message": "Analiza nie powiodła się. Sprawdź konfigurację modelu i spróbuj ponownie.", "kind": type(exc).__name__}, status_code=502)
+                import httpx
+                raw = str(exc) or type(exc).__name__
+                safe = redact_text(raw, 500)
+                if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
+                    reason = "Przekroczono limit czasu odpowiedzi modelu."
+                elif getattr(exc, "status_code", None) == 429 or "429" in raw:
+                    reason = "Dostawca modelu odrzucił żądanie: HTTP 429 (limit zapytań lub kredytów)."
+                elif isinstance(exc, ValueError):
+                    reason = safe
+                else:
+                    status = getattr(exc, "status_code", None)
+                    reason = f"API modelu zwróciło HTTP {status}: {safe}" if status else f"{type(exc).__name__}: {safe}"
+                reason = redact_text(reason, 500)
+                return JSONResponse({"ok": False, "error": "learning_analysis_failed", "message": "Analiza nie powiodła się: " + reason, "kind": type(exc).__name__}, status_code=502)
 
     @app.post("/api/learning/proposals/{proposal_id}/approve")
     async def approve_learning_proposal(proposal_id: str, req: Request):
@@ -1053,6 +1132,66 @@ def create_app() -> FastAPI:
         if q and q.strip():
             return {"sessions": session_persist.search_sessions(ROOT, q)}
         return {"sessions": session_persist.list_sessions(ROOT)}
+
+    @app.get("/api/recipes")
+    async def list_browser_recipes():
+        from app.browser_recipes import RecipeStore
+        try:
+            return {"ok": True, "recipes": RecipeStore(ROOT).list()}
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": type(exc).__name__}, status_code=500)
+
+    @app.get("/api/recipes/{recipe_id}")
+    async def get_browser_recipe(recipe_id: str):
+        from app.browser_recipes import RecipeStore
+        try:
+            return {"ok": True, "recipe": RecipeStore(ROOT).get(recipe_id)}
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=400)
+
+    @app.post("/api/recipes")
+    async def save_browser_recipe(req: Request):
+        from app.browser_recipes import RecipeStore
+        try:
+            body = await req.json()
+            recipe = (body or {}).get("recipe") if isinstance(body, dict) and "recipe" in body else body
+            saved = RecipeStore(ROOT).save(recipe)
+            return {"ok": True, "recipe": saved}
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+
+    @app.post("/api/recipes/{recipe_id}/run")
+    async def run_browser_recipe(recipe_id: str, req: Request):
+        from app.browser_recipes import BrowserRecipeRunner, RecipeStore
+        try:
+            body = await req.json() if (await req.body()) else {}
+        except Exception:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        body = body if isinstance(body, dict) else {}
+        sid = str(body.get("session_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
+            return JSONResponse({"ok": False, "error": "session_id_required"}, status_code=400)
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        try:
+            _sid, sess = get_or_create_session(sid)
+            runner = BrowserRecipeRunner(RecipeStore(ROOT), Path(sess.workspace))
+            result = await runner.run(recipe_id, params=params, tab_index=body.get("tab_index"))
+            return JSONResponse(result, status_code=200 if result.get("ok") else 422)
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:260]}"}, status_code=400)
+
+    @app.delete("/api/recipes/{recipe_id}")
+    async def delete_browser_recipe(recipe_id: str):
+        from app.browser_recipes import RecipeStore
+        try:
+            deleted = RecipeStore(ROOT).delete(recipe_id)
+            return {"ok": True, "deleted": deleted, "recipe_id": recipe_id}
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=400)
 
     @app.get("/api/session/{session_id}")
     async def get_session(session_id: str):
@@ -1899,8 +2038,8 @@ def create_app() -> FastAPI:
 
     @app.post("/api/browser/reconnect")
     async def browser_reconnect_endpoint():
-        """Sprawdź CDP 9222; jeśli nie działa — uruchom wybraną przeglądarkę
-        z zapisanym trybem app/tab i profilem aplikacji. Bez restartu serwera."""
+        """Sprawdź CDP 9222; jeśli nie działa — uruchom normalne okno
+        przeglądarki roboczej (about:blank), niezależnie od trybu okna UI Nemo."""
         from app.tools.browser_engine import browser_status_engine, browser_reconnect_engine
         app_port = _runtime_local_app_port()
         st = await browser_status_engine(app_port=app_port)
@@ -1952,6 +2091,242 @@ def create_app() -> FastAPI:
             return await browser_screenshot_engine(app_port=app_port, tab_index=tab_index, quality=quality, full_page=full_page)
         except Exception as e:
             return {"ok": False, "error": str(e)}
+
+    @app.websocket("/api/browser/live-stream")
+    async def browser_live_stream_endpoint(websocket: WebSocket):
+        """LAN-PIN protected live preview. No request bodies or browser text are logged."""
+        client = websocket.client.host if websocket.client else ""
+        network = settings_store.data.get("app_network") or {}
+        pin_hash = str(network.get("pin_hash") or "")
+        if not _is_local_host(client):
+            if not pin_hash:
+                await websocket.accept()
+                await websocket.send_json({
+                    "type": "error", "code": 4403,
+                    "message": "Zdalny podgląd LIVE wymaga ustawienia kodu PIN w Ustawieniach → Sieć LAN.",
+                })
+                await websocket.close(code=4403, reason="LAN PIN required")
+                return
+            expected = _pin_cookie_value()
+            supplied = websocket.cookies.get("nemo_lan_auth", "")
+            if not expected or not hmac.compare_digest(supplied, expected):
+                await websocket.accept()
+                await websocket.send_json({
+                    "type": "error", "code": 4401,
+                    "message": "Wymagane uwierzytelnienie LAN PIN.",
+                })
+                await websocket.close(code=4401, reason="LAN PIN authentication required")
+                return
+        await websocket.accept()
+        try:
+            from app.tools.browser_engine import browser_live_stream
+            await browser_live_stream(websocket, app_port=_runtime_local_app_port())
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            try:
+                await websocket.send_json({"type": "error", "message": f"Nie udało się uruchomić podglądu LIVE ({type(exc).__name__})."})
+            except Exception:
+                pass
+            try:
+                await websocket.close(code=1011)
+            except Exception:
+                pass
+
+
+    @app.get("/api/browser/remote/state")
+    async def browser_remote_state_endpoint(req: Request, session_id: str | None = None):
+        try:
+            from app.tools.browser_engine import browser_remote_state_engine
+            state = await browser_remote_state_engine(app_port=_runtime_local_app_port())
+            with SESSION_LOCK:
+                cur = ACTIVE_CHATS.get(session_id) if session_id else None
+            task = cur.get("task") if isinstance(cur, dict) else None
+            active = bool(task and not task.done())
+            paused = bool(cur.get("paused")) if isinstance(cur, dict) else False
+            pin_hash = str(((settings_store.data.get("app_network") or {}).get("pin_hash")) or "")
+            state.update({
+                "agent_active": active, "agent_paused": paused,
+                "interactive_allowed": (not active) or paused,
+                "requires_lan_pin": bool(req.client and not _is_local_host(req.client.host) and not pin_hash),
+            })
+            return state
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"Nie udało się odczytać stanu przeglądarki: {type(exc).__name__}."}, status_code=503)
+
+    @app.post("/api/browser/remote/restore-background")
+    async def browser_restore_background_endpoint():
+        """LAN-PIN protected request to restore the worker window behind Nemo."""
+        try:
+            from app.tools.browser_engine import restore_browser_window_background
+            result = await restore_browser_window_background(app_port=_runtime_local_app_port())
+            return JSONResponse(result, status_code=200 if result.get("ok") else 409)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "message": f"Nie udało się przywrócić okna ({type(exc).__name__})."}, status_code=503)
+
+    @app.post("/api/browser/remote/action")
+    async def browser_remote_action_endpoint(req: Request):
+        try:
+            body = await req.json() if (await req.body()) else {}
+        except Exception:
+            return JSONResponse({"ok": False, "error": "Nieprawidłowy format żądania."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Nieprawidłowy format żądania."}, status_code=400)
+        session_id = str(body.get("session_id") or "")
+        with SESSION_LOCK:
+            cur = ACTIVE_CHATS.get(session_id) if session_id else None
+        task = cur.get("task") if isinstance(cur, dict) else None
+        active = bool(task and not task.done())
+        paused = bool(cur.get("paused")) if isinstance(cur, dict) else False
+        if active and not paused:
+            return JSONResponse({
+                "ok": False,
+                "error": "Agent wykonuje teraz zadanie. Kliknij „Przejmij kontrolę”, aby sterować przeglądarką.",
+                "interactive_allowed": False,
+            }, status_code=409)
+        action = str(body.get("action") or "")
+        payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+        try:
+            from app.tools.browser_engine import browser_remote_action_engine
+            result = await browser_remote_action_engine(action, payload, app_port=_runtime_local_app_port())
+            if not result.get("ok"):
+                return JSONResponse(result, status_code=400)
+            return result
+        except Exception as exc:
+            # Intentionally do not log or echo the request body (it may contain a password/2FA code).
+            return JSONResponse({"ok": False, "error": f"Akcja zdalna nie powiodła się ({type(exc).__name__})."}, status_code=500)
+
+    @app.get("/api/nuclei/settings")
+    async def get_nuclei_settings():
+        cfg=_nuclei_config_read()
+        from app.tools.nuclei_tool import find_binary
+        binary=find_binary(ROOT,str(cfg.get("binary_path") or ""))
+        return {"ok":True,"enabled":cfg.get("enabled") is True,"binary_path":cfg.get("binary_path") or "","detected_binary":binary}
+
+    @app.post("/api/nuclei/settings")
+    async def save_nuclei_settings(req: Request):
+        try: body=await req.json()
+        except Exception: return JSONResponse({"ok":False,"error":"Nieprawidłowe ustawienia Nuclei."},status_code=400)
+        if not isinstance(body,dict): return JSONResponse({"ok":False,"error":"Nieprawidłowe ustawienia Nuclei."},status_code=400)
+        path=str(body.get("binary_path") or "").strip()
+        if path:
+            candidate=Path(path).expanduser()
+            if not candidate.is_file() or not os.access(candidate,os.X_OK):
+                return JSONResponse({"ok":False,"error":"Ścieżka nie wskazuje na wykonywalną binarkę."},status_code=400)
+            path=str(candidate.resolve())
+        cfg={"enabled":body.get("enabled") is True,"binary_path":path}
+        _NUCLEI_CONFIG_PATH.parent.mkdir(parents=True,exist_ok=True)
+        tmp=_NUCLEI_CONFIG_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg,ensure_ascii=False,indent=2),encoding="utf-8")
+        os.replace(tmp,_NUCLEI_CONFIG_PATH)
+        return {"ok":True,"enabled":cfg["enabled"],"binary_path":path}
+
+    # Virtual X11 desktop: isolated display, LAN-PIN protected by middleware above.
+    @app.get("/api/desktop/state")
+    async def desktop_state_endpoint():
+        from app.tools.virtual_desktop import get_virtual_desktop
+        state=get_virtual_desktop().status()
+        cfg=_desktop_config_read()
+        state.update({"enabled":cfg.get("enabled",False),"width":cfg.get("width",state.get("width",1280)),"height":cfg.get("height",state.get("height",720)),"idle_minutes":cfg.get("idle_minutes",15),"requires_lan_pin":True})
+        return state
+
+    @app.post("/api/desktop/settings")
+    async def desktop_settings_endpoint(req: Request):
+        try: body=await req.json()
+        except Exception: return JSONResponse({"ok":False,"error":"Nieprawidłowe ustawienia."},status_code=400)
+        if not isinstance(body,dict): return JSONResponse({"ok":False,"error":"Nieprawidłowe ustawienia."},status_code=400)
+        cfg=_desktop_config_read(); cfg.update({"enabled":bool(body.get("enabled",False)),"width":int(body.get("width",1280)),"height":int(body.get("height",720)),"idle_minutes":max(1,min(120,int(body.get("idle_minutes",15))) )})
+        cfg["width"]=max(640,min(1920,cfg["width"]));cfg["height"]=max(480,min(1200,cfg["height"]))
+        _desktop_config_write(cfg)
+        from app.tools.virtual_desktop import get_virtual_desktop
+        manager=get_virtual_desktop(); manager.idle_minutes=cfg["idle_minutes"]
+        if not cfg["enabled"]: await asyncio.to_thread(manager.stop)
+        return {"ok":True,"settings":cfg}
+
+    @app.post("/api/desktop/start")
+    async def desktop_start_endpoint(req: Request):
+        from app.tools.virtual_desktop import get_virtual_desktop
+        cfg=_desktop_config_read(); manager=get_virtual_desktop()
+        if not cfg.get("enabled"): return JSONResponse({"ok":False,"error":"Włącz Wirtualny pulpit w Ustawieniach → Aplikacja."},status_code=409)
+        try: manager.idle_minutes=cfg.get("idle_minutes",15); return manager.start(cfg.get("width",1280),cfg.get("height",720))
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
+
+    @app.post("/api/desktop/stop")
+    async def desktop_stop_endpoint():
+        from app.tools.virtual_desktop import get_virtual_desktop
+        return get_virtual_desktop().stop()
+
+    @app.post("/api/desktop/launch")
+    async def desktop_launch_endpoint(req: Request):
+        from app.tools.virtual_desktop import get_virtual_desktop
+        try:
+            b=await req.json(); result=get_virtual_desktop().launch_app(b.get("command"),b.get("args",[]))
+            return result
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+
+    @app.post("/api/desktop/window/focus")
+    async def desktop_focus_endpoint(req: Request):
+        from app.tools.virtual_desktop import get_virtual_desktop
+        try: return get_virtual_desktop().focus_window((await req.json()).get("window_id"))
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+
+    @app.post("/api/desktop/window/close")
+    async def desktop_close_endpoint(req: Request):
+        from app.tools.virtual_desktop import get_virtual_desktop
+        try: return get_virtual_desktop().close_window((await req.json()).get("window_id"))
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+
+    @app.get("/api/desktop/screenshot")
+    async def desktop_screenshot_endpoint():
+        from app.tools.virtual_desktop import get_virtual_desktop
+        try:
+            f=get_virtual_desktop().capture_frame(); return Response(f["bytes"],media_type="image/jpeg",headers={"X-Frame-Width":str(f["width"]),"X-Frame-Height":str(f["height"]),"X-Frame-SHA256":f["sha256"],"Cache-Control":"no-store"})
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
+
+    @app.post("/api/desktop/action")
+    async def desktop_action_endpoint(req: Request):
+        from app.tools.virtual_desktop import get_virtual_desktop
+        try: b=await req.json(); action=str(b.get("action") or ""); payload=b.get("payload") if isinstance(b.get("payload"),dict) else {}; m=get_virtual_desktop()
+        except Exception: return JSONResponse({"ok":False,"error":"Nieprawidłowe żądanie."},status_code=400)
+        if m.human_control and b.get("source")=="agent": return JSONResponse({"ok":False,"error":"Akcja agenta odrzucona."},status_code=409)
+        try:
+            if action=="takeover": m._touch(); m.human_control=True; return {"ok":True,"human_control":True}
+            if action=="release": m._touch(); m.human_control=False; return {"ok":True,"human_control":False}
+            if action=="click": return m.click(payload.get("x"),payload.get("y"),payload.get("button","left"),payload.get("clicks",1))
+            if action=="move": return m.move(payload.get("x"),payload.get("y"))
+            if action=="drag": return m.drag(payload.get("x1"),payload.get("y1"),payload.get("x2"),payload.get("y2"))
+            if action=="scroll": return m.scroll(payload.get("x"),payload.get("y"),payload.get("delta_y",1))
+            if action=="type_text": return m.type_text(payload.get("text",""))
+            if action=="press_key": return m.press_key(payload.get("key",""))
+            if action=="inspect": return m.inspect_screen()
+            return JSONResponse({"ok":False,"error":"Nieznana akcja pulpitu."},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+
+    @app.websocket("/api/desktop/live-stream")
+    async def desktop_live_stream_endpoint(websocket: WebSocket):
+        client=websocket.client.host if websocket.client else ""; pin_hash=str(((settings_store.data.get("app_network") or {}).get("pin_hash")) or "")
+        if not _is_local_host(client):
+            if not pin_hash:
+                await websocket.accept(); await websocket.send_json({"type":"error","code":4403,"message":"Zdalny podgląd pulpitu wymaga PIN-u LAN w Ustawieniach → Sieć LAN."}); await websocket.close(code=4403); return
+            expected=_pin_cookie_value(); supplied=websocket.cookies.get("nemo_lan_auth","")
+            if not expected or not hmac.compare_digest(supplied,expected):
+                await websocket.accept(); await websocket.send_json({"type":"error","code":4401,"message":"Wymagane uwierzytelnienie LAN PIN."}); await websocket.close(code=4401); return
+        await websocket.accept()
+        from app.tools.virtual_desktop import get_virtual_desktop
+        m=get_virtual_desktop(); last=None
+        try:
+            while m._proc is not None and m._proc.poll() is None:
+                frame=await asyncio.to_thread(m.capture_frame,60)
+                changed=frame["sha256"]!=last
+                if changed: await websocket.send_bytes(frame["bytes"]); last=frame["sha256"]
+                await asyncio.sleep(.14 if changed else .45)
+        except WebSocketDisconnect: pass
+        except Exception as exc:
+            try: await websocket.send_json({"type":"error","message":f"Strumień pulpitu zakończony ({type(exc).__name__})."})
+            except Exception: pass
+        finally:
+            # no persistent capture worker exists; the loop ends with this client.
+            pass
 
     @app.post("/api/mcp/test")
     async def mcp_test(req: Request):
@@ -2294,7 +2669,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": "Nie znaleziono zapisanej sesji."}, status_code=404)
         _, sess = get_or_create_session(session_id)
         from app.context_compress import (compress_history, messages_to_archive_manual, compact_tool_params,
-                                          estimate_payload, full_tool_outputs_pruned)
+                                          estimate_payload, full_tool_outputs_pruned, prune_large_user_payloads)
         try:
             cfg = getattr(sess, "llm_config", None) or settings_store.data.get("llm") or {}
             tools = compact_tool_params(sess.tools.to_params() if getattr(sess, "tools", None) else [])
@@ -2314,9 +2689,13 @@ def create_app() -> FastAPI:
                         "fixed_tokens": fixed_tokens, "saved_tokens": 0}
 
             # manual=True bypasses auto threshold/cooldown and retains only two complete turns.
+            compression_started = time.perf_counter()
             archived = messages_to_archive_manual(original, keep_turns=2)
             compacted = await compress_history(getattr(sess, "llm", None), original,
                                                lang=getattr(sess, "lang", "pl"), manual=True)
+            compacted, full_user_payloads_pruned = prune_large_user_payloads(compacted)
+            from app.context_compress import normalize_system_messages
+            compacted = normalize_system_messages(compacted)
             after_parts = estimate_payload(compacted, tools)
             after_total = int(after_parts["total"]["tokens"])
             after_history = int(after_parts["history"]["tokens"])
@@ -2331,6 +2710,7 @@ def create_app() -> FastAPI:
             # Archive the exact removed history and any original tool bodies shortened
             # in retained turns; the active prompt receives only compacted messages.
             sess.archived_messages.extend(archived)
+            sess.archived_messages.extend(full_user_payloads_pruned)
             for full_result in full_tool_outputs_pruned(original, compacted):
                 tid = str(getattr(full_result, "tool_call_id", "") or "")
                 if tid and any(str(getattr(x, "tool_call_id", "") or "") == tid for x in sess.archived_messages):
@@ -2340,16 +2720,26 @@ def create_app() -> FastAPI:
             summary_text = next((str(getattr(m, "content", "") or "") for m in compacted
                                  if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"
                                  and str(getattr(m, "content", "") or "") not in original_system), "")
-            sess.last_compression_summary = {"text":summary_text[:12000],"before_tokens":before_total,"after_tokens":after_total,"compressed_at":time.time()} if summary_text else getattr(sess,"last_compression_summary",{})
+            threshold = min(120000, max(12000, int(cfg.get("compress_token_budget", 30000) or 30000)))
+            growth_gate = after_total + max(8000, int(threshold * 0.25))
+            sess.last_compression_summary = {"text":summary_text[:5000],"before_tokens":before_total,"after_tokens":after_total,
+                "post_compress_tokens":after_total,"recompress_after_tokens":growth_gate,
+                "history_before_tokens":before_history,"history_after_tokens":after_history,
+                "duration_seconds":round(time.perf_counter()-compression_started,3),
+                "boundary_reason":"kompresja ręczna","compressed_at":time.time()} if summary_text else getattr(sess,"last_compression_summary",{})
             sess.messages = compacted
-            if not sess.save(touch=True):
+            # The last provider usage describes the old prompt; invalidate calibration.
+            sess.last_usage = {}
+            sess.last_prompt_estimate = 0
+            if not await asyncio.to_thread(sess.save, touch=True):
                 return JSONResponse({"ok": False, "error": "Kompresja wykonana, ale zapis sesji nie powiódł się."}, status_code=500)
             return {"ok": True, "compressed": True, "messages": len(sess.messages),
                     "before_tokens": before_total, "after_tokens": after_total,
                     "history_before_tokens": before_history, "history_after_tokens": after_history,
                     "fixed_tokens": fixed_tokens, "saved_tokens": before_total-after_total,
                     "history_saved_tokens": max(0, before_history-after_history),
-                    "estimated_tokens": after_total, "reason": "Historia została skrócona; pełne usunięte wyniki zachowano w archiwum sesji."}
+                    "estimated_tokens": after_total, "boundary_reason":"kompresja ręczna",
+                    "reason": "Historia została skrócona; pełne usunięte wyniki zachowano w archiwum sesji."}
         except Exception as e:
             return JSONResponse({"ok": False, "error": f"Nie udało się skompresować historii: {type(e).__name__}"}, status_code=500)
 
@@ -2415,5 +2805,110 @@ def create_app() -> FastAPI:
                 return
         if os.environ.get("NEMO_SKIP_PROVIDER_WARMUP") != "1":
             asyncio.create_task(_refresh())
+
+    # Local automations: REST-only control plane; deliberately not registered as LLM tools.
+    from app.automations import AutomationStore, AutomationRunner, AutomationScheduler
+    automation_store = AutomationStore(ROOT / "data" / "automations.json")
+    automation_runner = AutomationRunner(automation_store, ROOT, server_module=__import__(__name__, fromlist=["*"]))
+    automation_scheduler = AutomationScheduler(automation_store, automation_runner)
+    app.state.automation_store = automation_store
+    app.state.automation_runner = automation_runner
+    app.state.automation_scheduler = automation_scheduler
+
+    @app.get("/api/automations")
+    async def automations_list():
+        rows = automation_store.list()
+        light = [{k: v for k, v in item.items() if k not in {"config", "monitor_state"}} for item in rows]
+        return {"ok": True, "automations": light, "summary": automation_store.summary()}
+
+    @app.get("/api/automations/{automation_id}")
+    async def automations_get(automation_id: str):
+        item = automation_store.get(automation_id)
+        if not item: return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
+        if isinstance(item.get("monitor_state"), dict):
+            item["monitor_state"] = {k: v for k, v in item["monitor_state"].items() if k != "last_snapshot"}
+        return {"ok": True, "automation": item, "history": automation_store.history(automation_id, 30)}
+
+    @app.post("/api/automations")
+    async def automations_create(req: Request):
+        try:
+            body = await req.json()
+            from app.browser_recipes import RecipeStore
+            item = automation_store.save(body, RecipeStore(ROOT))
+            return JSONResponse({"ok": True, "automation": item}, status_code=201)
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+
+    @app.put("/api/automations/{automation_id}")
+    async def automations_update(automation_id: str, req: Request):
+        old = automation_store.get(automation_id)
+        if not old: return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
+        if automation_id in automation_runner.active: return JSONResponse({"ok": False, "error": "automation_running"}, status_code=409)
+        try:
+            body = await req.json()
+            from app.browser_recipes import RecipeStore
+            item = automation_store.save({**old, **(body if isinstance(body, dict) else {}), "id": automation_id}, RecipeStore(ROOT))
+            return {"ok": True, "automation": item}
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+
+    @app.post("/api/automations/{automation_id}/toggle")
+    async def automations_toggle(automation_id: str, req: Request):
+        old = automation_store.get(automation_id)
+        if not old: return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
+        try: body = await req.json() if (await req.body()) else {}
+        except Exception: body = {}
+        enabled = bool(body.get("enabled", not old.get("enabled"))) if isinstance(body, dict) else not old.get("enabled")
+        item = automation_store.update(automation_id, enabled=enabled)
+        return {"ok": True, "automation": item}
+
+    @app.post("/api/automations/{automation_id}/run")
+    async def automations_run(automation_id: str):
+        if not automation_store.get(automation_id): return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
+        if automation_id in automation_runner.active or automation_runner.locks.get(automation_id, asyncio.Lock()).locked():
+            return JSONResponse({"ok": False, "error": "automation_already_running"}, status_code=409)
+        task = asyncio.create_task(automation_runner.run(automation_id, "manual"), name="nemo-automation-" + automation_id)
+        await asyncio.sleep(0)
+        if task.done():
+            try: return {"ok": True, "result": task.result()}
+            except Exception as exc: return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=409)
+        return JSONResponse({"ok": True, "started": True}, status_code=202)
+
+    @app.post("/api/automations/{automation_id}/stop")
+    async def automations_stop(automation_id: str):
+        if not automation_store.get(automation_id): return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
+        stopped = await automation_runner.stop(automation_id)
+        return {"ok": True, "stopped": stopped}
+
+    @app.post("/api/automations/{automation_id}/ack")
+    async def automations_ack(automation_id: str):
+        if not automation_store.get(automation_id): return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
+        automation_store.update(automation_id, unread_alert=False)
+        return {"ok": True}
+
+    @app.post("/api/automations/ack-all")
+    async def automations_ack_all():
+        for item in automation_store.list():
+            if item.get("unread_alert"): automation_store.update(item["id"], unread_alert=False)
+        return {"ok": True}
+
+    @app.delete("/api/automations/{automation_id}")
+    async def automations_delete(automation_id: str):
+        if not automation_store.get(automation_id): return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
+        if automation_id in automation_runner.active: return JSONResponse({"ok": False, "error": "automation_running"}, status_code=409)
+        return {"ok": True, "deleted": automation_store.delete(automation_id)}
+
+    @app.on_event("startup")
+    async def _start_local_automation_scheduler():
+        if os.environ.get("NEMO_DISABLE_AUTOMATION_SCHEDULER") != "1":
+            await automation_scheduler.start()
+
+    @app.on_event("shutdown")
+    async def _stop_local_automation_scheduler():
+        await automation_scheduler.stop()
 
     return app

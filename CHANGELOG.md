@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.0] - 2026-12-22
+
+- **Local automations:** added a local automation store, REST-only scheduler/runner endpoints, and a dedicated UI panel. Automations are managed through the application API rather than exposed as direct LLM tools.
+- **Browser Recipes:** added declarative, reusable browser procedures for the CDP and native WebDriver BiDi engines, using the active browser context rather than a separate HTTP page fetch.
+- **Virtual Desktop (X11/Xvfb):** added an isolated virtual display with screen capture, OCR inspection, pointer/keyboard control, idle timeout cleanup, and LAN PIN protection for remote access.
+- **Nuclei security scanner:** added opt-in integration with argument-based process execution (no shell), binary discovery, template/path validation, report handling, and persisted settings.
+- **Live Preview and Remote Takeover:** added CDP/BiDi WebSocket preview streaming, preview-tab isolation, X11 window placement beneath Nemo without stealing focus, and mobile remote browser control protected by the LAN PIN.
+- **Browser CDP/BiDi security and reliability:** hardened accessibility-node IDs (including `eN` identifiers), safe element re-identification after SPA re-renders, stale-ID rejection, and `browser_eval_js` restrictions for cookies, `localStorage`, and `sessionStorage`; added secret redaction for JavaScript results, persistent error categories, navigation-loop protection in Self-Healing, and bounded page-reading budgets.
+- **Reasoning and context:** added the Reasoning Loop Guard for repeated generated blocks, semantic context compaction, preservation of tool-call/result pairs, and lower-overhead session persistence.
+- **Execution security and Unicode:** improved process-group termination, closed child-process stdin, bounded process output, symlink-escape protection for Subagent staging, removed `shell=True` from the Windows command execution path, and repaired malformed UTF-16 surrogate sequences.
+- **UI/UX and Linux launch:** added the command palette, spatial layout support, the Thoughts panel, the Nemo mask logo, composer and preview refinements, and the `start_nemo_desktop.sh` Linux desktop launcher.
+- **Learning, session search, and NVIDIA NIM:** hardened learning analysis and enforcement, improved session-search regressions, and strengthened NVIDIA NIM request/error handling.
+
 ## v1.3.0 (2026-12-08)
 
 - **Redesigned local UI:** unified graphite/navy dark palette using local CSS/SVG only; grouped `Środowisko` topbar popover; collapsible, grouped thinking/tool timeline; simplified Composer Dock with dynamic `Wyślij ↔ Zatrzymaj` action; and full-size browser Split-Screen preview, including mobile layouts.

@@ -8,7 +8,7 @@ from app.version import APP_VERSION, GITHUB_REPO, ROOT
 CACHE_TTL = 6 * 60 * 60
 HTTP_TIMEOUT = 4
 MAX_ZIP_BYTES = 80 * 1024 * 1024
-_ALLOWED_TOP = {"requirements.txt", "VERSION", "Start_Nemo_Windows.bat", "start_nemo_linux.sh", "README.md", "README_PL.md", "LICENSE", "NOTICE"}
+_ALLOWED_TOP = {"requirements.txt", "VERSION", "Start_Nemo_Windows.bat", "start_nemo_linux.sh", "start_nemo_desktop.sh", "CHANGELOG.md", "README.md", "README_PL.md", "LICENSE", "NOTICE"}
 _CACHE: dict[str, Any] = {"checked_at_epoch": 0.0, "result": None}
 _LOCK = threading.RLock()
 _APPLY_LOCK = threading.Lock()

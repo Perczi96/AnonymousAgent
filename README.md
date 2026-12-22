@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Version: 1.3.0**
+**Version: 1.4.0**
 
 Nemo is a local-first, tool-using AI agent with a lightweight web UI and browser automation through Chromium CDP or native W3C WebDriver BiDi for Firefox/Tor Browser. You choose the model, provider, tools, and level of autonomy. The application runs on your machine; the selected model may be remote or local, depending on your configuration.
 
@@ -14,7 +14,7 @@ Nemo is an independent project, not a cloud service and not a bundled LLM. Its l
 
 ## What makes Nemo different?
 
-Version 1.3.0 adds a redesigned mobile-ready interface, isolated Subagents with an approval-gated file staging workflow, bounded Network Tap inspection in `browser_read_page`, local metadata-only analytics, and user-approved, evidence-backed learning rules. The runtime tool registry remains at **35 tools**.
+Version 1.4.0 builds on the v1.3.0 foundation with local REST-managed automations, reusable CDP/BiDi Browser Recipes, an isolated X11/Xvfb Virtual Desktop, opt-in Nuclei scanning, more reliable Live Preview and mobile Remote Takeover, hardened browser execution, and stronger context/session safeguards. The runtime tool registry contains **36 tools**.
 
 | Feature | What it does |
 |---|---|
@@ -40,6 +40,15 @@ Version 1.3.0 adds a redesigned mobile-ready interface, isolated Subagents with 
 | **Reliable long-running tasks** | SSE-aware streaming, automatic continuation safeguards, context-aware tool recovery, and chunked file writes for large scripts. |
 | **Readable session folders** | New session folders use `YYYY-MM-DD_HH-MM-SS`; older sessions and Branch histories remain compatible. |
 | **Provider fallback & updater** | Configure backup provider profiles and an opt-in GitHub Releases updater with a file whitelist. |
+| **Local automations** | Manage local schedules and runs through a REST-only store/scheduler/runner and the dedicated Automations panel; they are not registered as direct LLM tools. |
+| **Browser Recipes (CDP/BiDi)** | Save and run declarative browser procedures in the active Chromium CDP or Firefox/Tor WebDriver BiDi context. |
+| **Virtual Desktop (X11/Xvfb)** | Use an isolated virtual display with screen capture, OCR inspection, pointer/keyboard control, idle cleanup, and LAN PIN-protected remote access. |
+| **Nuclei security scanner** | Opt-in scanner integration with safe argument-based execution, binary/template validation, reports, and persisted settings. |
+| **Live Preview & Remote Takeover** | Stream CDP/BiDi previews over WebSocket, isolate preview tabs, avoid stealing focus on X11, and control the browser remotely from mobile with LAN PIN protection. |
+| **Browser safety hardening** | Protect AX IDs and SPA re-render recovery, reject stale element IDs, restrict JavaScript access to browser storage, redact secrets, and prevent repeated navigation loops. |
+| **Reasoning and execution safeguards** | Detect repeated reasoning output, compact context semantically, preserve tool-call/result pairs, bound child-process output, and protect Subagent staging from symlink escapes. |
+| **Command palette & spatial UI** | Use the command palette, spatial layout, Thoughts panel, refreshed composer, and Nemo mask branding. |
+| **Linux desktop launcher** | Start the local service and its dedicated Chromium app window with `start_nemo_desktop.sh`. |
 
 ## Architecture and attribution boundary
 
@@ -67,7 +76,7 @@ Nemo uses **nanoMuse** (`nanomuse==1.0.9`) as an upstream runtime dependency for
 ### Linux (including Linux Mint)
 1. Extract the repository.
 2. Install Python 3.11+ and venv support. On Debian/Ubuntu/Mint, start with `sudo apt install python3 python3-venv`; some older releases need a newer Python package.
-3. Run `./start_nemo_linux.sh`.
+3. Run `./start_nemo_linux.sh` (or `./start_nemo_desktop.sh` to launch the dedicated Linux desktop window).
 
 The launchers create a local `.venv`, install requirements, and start the app. The UI opens in a dedicated `--app=` window by default; choose a normal browser tab in Settings or pass `--tab-mode` (use `--app-mode` to force the app window). The first run requires you to configure a provider/model in Settings.
 

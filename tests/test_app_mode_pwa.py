@@ -174,7 +174,7 @@ def test_ui_and_service_worker_keep_app_mode_and_api_network_only():
     assert "beforeinstallprompt" in html
     assert "focus-active-tab" in html
     assert "nemo_app=1" in (root / "app" / "main.py").read_text(encoding="utf-8")
-    assert "nemo-shell-v1-20261208-v1.3.0" in sw
+    assert "nemo-shell-v1.4.0-r33" in sw
     assert "if(u.pathname.startsWith('/api/')){e.respondWith(fetch(e.request));return;}" in sw
     assert "nemo-icon-192.png" in sw and "nemo-icon-maskable-512.png" in sw
 
@@ -220,7 +220,7 @@ def test_cdp_manager_updates_protected_local_ui_port(monkeypatch):
     assert manager.app_port == 8766
 
 
-def test_cdp_reconnect_respects_persisted_app_window_mode(monkeypatch, tmp_path):
+def test_cdp_reconnect_always_launches_normal_work_window(monkeypatch, tmp_path):
     import subprocess
     import urllib.error
     from app.main import _find_browser_executable
@@ -228,10 +228,9 @@ def test_cdp_reconnect_respects_persisted_app_window_mode(monkeypatch, tmp_path)
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (data_dir / "app_settings.json").write_text(json.dumps({"ui_window_mode": "app"}), encoding="utf-8")
-    (data_dir / "runtime.json").write_text(json.dumps({"url": "http://127.0.0.1:8766/"}), encoding="utf-8")
     monkeypatch.setattr(main_module, "_find_browser_executable", lambda: "/usr/bin/chromium")
     monkeypatch.delenv("NEMO_WINDOW_MODE", raising=False)
-    calls = {"urlopen": 0, "popen": None}
+    calls = {"urlopen": 0, "popen": None, "kwargs": None}
 
     class FakeResponse:
         status = 200
@@ -248,14 +247,20 @@ def test_cdp_reconnect_respects_persisted_app_window_mode(monkeypatch, tmp_path)
 
     def fake_popen(args, **kwargs):
         calls["popen"] = list(args)
+        calls["kwargs"] = dict(kwargs)
         return object()
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     result = browser_cdp.ensure_browser_cdp(tmp_path, wait_s=2.0)
     assert result["ok"] is True
-    assert result["window_mode"] == "app"
-    assert "--app=http://127.0.0.1:8766/?nemo_app=1" in calls["popen"]
+    assert result["window_mode"] == "work"
+    assert "--remote-debugging-port=9222" in calls["popen"]
+    assert f"--user-data-dir={data_dir / 'chrome-agent-profile'}" in calls["popen"]
+    assert calls["popen"][-1] == "about:blank"
+    assert not any(arg.startswith("--app=") for arg in calls["popen"])
+    assert not any("127.0.0.1:8766" in arg or "nemo_app=1" in arg for arg in calls["popen"])
+    assert calls["kwargs"]["shell"] is False
 
 
 def test_cdp_health_probe_uses_loopback_http_without_unbound_url(monkeypatch):

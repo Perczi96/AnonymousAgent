@@ -93,7 +93,7 @@ def test_api_routes_match_ui() -> None:
             continue
         ui_calls.add(path)
     server = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
-    defs = set(re.findall(r'@app\.(?:get|post|put|delete|patch)\(["\'](/api/[^"\']+)["\']', server))
+    defs = set(re.findall(r'@app\.(?:get|post|put|delete|patch|websocket)\(["\'](/api/[^"\']+)["\']', server))
     # normalizuj parametry ścieżki {session_id} -> {x}
     norm = lambda s: re.sub(r"\{[^}]+\}", "{}", s)
     norm_defs = {norm(d) for d in defs}

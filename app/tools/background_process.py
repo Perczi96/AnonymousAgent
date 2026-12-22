@@ -25,20 +25,20 @@ def stop_all(timeout=3):
     with _LOCK:rows=list(_PROCS.values())
     for r in rows:
         p=r['process']
-        if p.poll() is None:
-            try:
-                if os.name!='nt':os.killpg(p.pid,signal.SIGTERM)
-                else:p.terminate()
-            except Exception:pass
+        try:
+            if os.name!='nt':os.killpg(p.pid,signal.SIGTERM)
+            elif p.poll() is None:p.terminate()
+        except Exception:pass
     deadline=time.time()+timeout
+    if os.name!='nt' and rows:time.sleep(min(0.75, max(0.0, timeout)))
     for r in rows:
         p=r['process']
         try:p.wait(timeout=max(0,deadline-time.time()))
-        except Exception:
-            try:
-                if os.name!='nt':os.killpg(p.pid,signal.SIGKILL)
-                else:p.kill()
-            except Exception:pass
+        except Exception:pass
+        try:
+            if os.name!='nt':os.killpg(p.pid,signal.SIGKILL)
+            elif p.poll() is None:p.kill()
+        except Exception:pass
     with _LOCK:_PROCS.clear()
 
 class BackgroundProcessTool(BaseTool):
@@ -60,7 +60,7 @@ class BackgroundProcessTool(BaseTool):
                 f=logfile.open('ab')
                 argv=[os.environ.get('SHELL') or '/bin/sh','-lc',command] if os.name!='nt' else ['cmd.exe','/c',command]
                 if self.sandbox is not None and getattr(self.sandbox,'active',False):argv=self.sandbox.wrap(argv,network=False,cwd=self.workspace)
-                kwargs={'cwd':str(self.workspace),'env':env,'stdout':f,'stderr':subprocess.STDOUT,'shell':False,'close_fds':True}
+                kwargs={'cwd':str(self.workspace),'env':env,'stdout':f,'stderr':subprocess.STDOUT,'stdin':subprocess.DEVNULL,'shell':False,'close_fds':True}
                 if os.name!='nt':kwargs['start_new_session']=True
                 p=subprocess.Popen(argv,**kwargs);f.close()
                 rec={'id':pid,'name':name or command[:80],'command':command,'process':p,'state':'running','started_at':time.time(),'log':logfile}
@@ -76,16 +76,21 @@ class BackgroundProcessTool(BaseTool):
                     return ToolResult(output='\n'.join(data))
                 if action=='stop':
                     p=rec['process']
-                    if p.poll() is not None:return ToolResult(output='Proces już zakończony.')
+                    leader_already_exited = p.poll() is not None
                     try:
                         if os.name!='nt':os.killpg(p.pid,signal.SIGTERM)
-                        else:p.terminate()
-                        p.wait(timeout=4)
-                    except Exception:
-                        try:
-                            if os.name!='nt':os.killpg(p.pid,signal.SIGKILL)
-                            else:p.kill()
-                        except Exception:pass
-                    rec['state']='stopped';return ToolResult(output=f'Zatrzymano {id}.')
+                        elif not leader_already_exited:p.terminate()
+                    except Exception:pass
+                    try:p.wait(timeout=4)
+                    except Exception:pass
+                    if os.name!='nt':time.sleep(0.75)
+                    # Kill any child that ignored SIGTERM even if the group leader exited.
+                    try:
+                        if os.name!='nt':os.killpg(p.pid,signal.SIGKILL)
+                        elif p.poll() is None:p.kill()
+                    except Exception:pass
+                    rec['state']='stopped'
+                    note=' (proces główny już zakończony; sprawdzono grupę potomną)' if leader_already_exited else ''
+                    return ToolResult(output=f'Zatrzymano {id}.{note}')
             return ToolResult.fail('Nieznana akcja.')
         except Exception as e:return ToolResult.fail(f'background_process: {type(e).__name__}: {e}')

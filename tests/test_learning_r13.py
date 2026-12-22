@@ -131,7 +131,7 @@ def test_all_learning_routes_require_lan_pin(tmp_path,monkeypatch):
         response=c.request(method,url,json=body) if body is not None else c.request(method,url)
         assert response.status_code==401,(method,url,response.status_code)
 
-def test_approved_context_is_bounded_and_does_not_change_frozen_35_tool_prefix(tmp_path):
+def test_approved_context_is_bounded_and_does_not_change_frozen_36_tool_prefix(tmp_path):
     from app.nemo_session import NemoSession
     store=LearningStore(tmp_path/"data"/"learned_rules.json")
     data={"version":1,"proposals":[],"rejected_fingerprints":[],"meta":{"last_analyzed_at":None,"last_analyzed_session_ids":[],"total_cycles":0},"rules":[]}
@@ -143,7 +143,7 @@ def test_approved_context_is_bounded_and_does_not_change_frozen_35_tool_prefix(t
     assert "Zasada 24" not in context
     session=NemoSession(tmp_path,{},"learning-kv-test","workspace",load_existing=False)
     params=session._get_kv_tool_params();prefix=session._get_kv_prefix_bytes()
-    assert len(params)==35 and sum(x["function"]["name"]=="subagent_run" for x in params)==1
+    assert len(params)==36 and sum(x["function"]["name"]=="subagent_run" for x in params)==1
     from nanomuse.schema import Message
     session.messages.append(Message.system(context))
     assert session._get_kv_prefix_bytes()==prefix
@@ -168,8 +168,8 @@ def test_learning_ui_static_contract():
     combined="\n".join((html,css,js))
     assert "backdrop-filter" not in combined.lower()
     assert not re.search(r"(?i)(?:https?:)?//(?:cdn\\.|fonts\\.googleapis|fonts\\.gstatic|unpkg\\.com|cdnjs\\.com)",combined)
-    assert "20261208-v1.3.0" in html and "20261208-v1.3.0" in sw
-    assert "/static/nemo_learning.js?v=20261208-v1.3.0" in sw
+    assert "20261222-v1.4.0-r33" in html and "20261222-v1.4.0-r33" in sw
+    assert "/static/nemo_learning.js?v=20261222-v1.4.0-r33" in sw
     assert "Wnioski i zasady" in html and "learningAnalyzeBtn" in html
     assert "learning" in js and "/api/learning/analyze" in js
 

@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.3.0**
+**Wersja: 1.4.0**
 
 Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
@@ -14,7 +14,7 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 
 ## Co wyróżnia Nemo?
 
-Wersja 1.3.0 wprowadza przeprojektowany, responsywny interfejs, izolowanych Subagentów z zatwierdzaniem zmian plików przez Diff Gate, ograniczony Network Tap w `browser_read_page`, lokalną analitykę metadanych oraz audytowalne uczenie z propozycjami zatwierdzanymi przez użytkownika. Rejestr runtime zachowuje **35 narzędzi**.
+Wersja 1.4.0 rozwija fundament v1.3.0 o lokalne automatyzacje zarządzane przez REST, wielokrotnego użytku Browser Recipes dla CDP/BiDi, izolowany Virtual Desktop X11/Xvfb, opcjonalny skaner Nuclei, stabilniejszy Live Preview i mobilne Remote Takeover, mocniejsze zabezpieczenia przeglądarki oraz ochronę kontekstu i sesji. Rejestr runtime zawiera **36 narzędzi**.
 
 | Funkcja | Co robi |
 |---|---|
@@ -40,6 +40,15 @@ Wersja 1.3.0 wprowadza przeprojektowany, responsywny interfejs, izolowanych Suba
 | **Długie zadania i pliki** | Streaming z obserwatorem SSE, zabezpieczenie automatycznej kontynuacji, kontekstowe naprawianie błędów i dzielenie dużych plików na części. |
 | **Czytelne foldery sesji** | Nowe foldery sesji używają formatu `YYYY-MM-DD_HH-MM-SS`; starsze sesje i historia Branch pozostają kompatybilne. |
 | **Fallback providerów i updater** | Profile zapasowych dostawców oraz opcjonalny updater GitHub Releases z whitelistą plików. |
+| **Lokalne automatyzacje** | Zarządzanie lokalnymi harmonogramami i uruchomieniami przez REST-only store/scheduler/runner oraz osobny panel Automatyzacje; nie są rejestrowane jako bezpośrednie narzędzia LLM. |
+| **Browser Recipes (CDP/BiDi)** | Zapisywanie i uruchamianie deklaratywnych procedur w aktywnym kontekście Chromium CDP lub Firefox/Tor WebDriver BiDi. |
+| **Virtual Desktop (X11/Xvfb)** | Izolowany pulpit wirtualny z przechwytywaniem ekranu, OCR, sterowaniem myszą/klawiaturą, timeoutem bezczynności i ochroną zdalnego dostępu PIN-em LAN. |
+| **Skaner bezpieczeństwa Nuclei** | Opcjonalna integracja z bezpiecznym uruchamianiem argumentowym, walidacją binarki i szablonów, raportami oraz trwałymi ustawieniami. |
+| **Live Preview i Remote Takeover** | Streaming podglądu CDP/BiDi przez WebSocket, izolacja kart, brak kradzieży fokusu na X11 i zdalne sterowanie przeglądarką z telefonu chronione PIN-em LAN. |
+| **Wzmocnione bezpieczeństwo przeglądarki** | Ochrona identyfikatorów AX i odzyskiwania elementów po re-renderze SPA, odrzucanie nieaktualnych ID, ograniczenie dostępu JS do magazynów przeglądarki, redakcja sekretów i ochrona przed pętlami nawigacji. |
+| **Zabezpieczenia rozumowania i wykonania** | Wykrywanie powtarzanego tekstu rozumowania, semantyczna kompresja kontekstu, zachowanie par tool call/result, limity wyjścia procesów potomnych i ochrona stagingu Subagentów przed symlink escape. |
+| **Paleta poleceń i układ przestrzenny** | Paleta poleceń, układ przestrzenny, panel Myśli, dopracowany kompozytor i logo maski Nemo. |
+| **Launcher Linux Desktop** | Uruchamianie lokalnego serwera i dedykowanego okna Chromium przez `start_nemo_desktop.sh`. |
 
 ## Architektura i granica atrybucji
 
@@ -67,7 +76,7 @@ Nemo wykorzystuje **nanoMuse** (`nanomuse==1.0.9`) jako zależność runtime —
 ### Linux (w tym Linux Mint)
 1. Rozpakuj repozytorium.
 2. Zainstaluj Python 3.11+ i venv. Na Debian/Ubuntu/Mint: `sudo apt install python3 python3-venv`; starsze wydania mogą potrzebować nowszego Pythona.
-3. Uruchom `./start_nemo_linux.sh`.
+3. Uruchom `./start_nemo_linux.sh` (lub `./start_nemo_desktop.sh`, aby otworzyć dedykowane okno Nemo na Linuksie).
 
 Launchery utworzą `.venv`, zainstalują wymagania i uruchomią aplikację. Domyślnie UI otwiera się w osobnym oknie `--app=`; zwykłą kartę wybierzesz w Ustawieniach lub flagą `--tab-mode` (`--app-mode` wymusza okno aplikacji). Przy pierwszym uruchomieniu skonfiguruj dostawcę/model w Ustawieniach.
 

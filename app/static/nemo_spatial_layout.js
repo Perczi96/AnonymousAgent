@@ -1,0 +1,97 @@
+/* Nemo spatial shell — reference-aligned layout. Existing IDs and handlers are preserved. */
+(function(){
+ 'use strict';
+ const el=id=>document.getElementById(id), move=(n,p)=>{if(n&&p)p.appendChild(n);};
+ const iconPaths={
+  expand_more:'M5 8l7 7 7-7',
+  hub:'M12 12L5 5M12 12l7-7M12 12v8M5 5h0M19 5h0M12 20h0',
+  account_tree:'M6 4v5m0 0h6m-6 0v6m6-6v6m0-6h6m-6 6h-6m6 0h6',
+  terminal:'M4 6l6 6-6 6M13 18h7',
+  monitoring:'M3 3v18h18M7 14l4-4 3 3 6-7',
+  dataset:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  language:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20',
+  lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3',
+  open_in_full:'M8 3H3v5M3 3l7 7M16 21h5v-5m0 5-7-7M21 8V3h-5m5 0-7 7M3 16v5h5m-5 0 7-7',
+  memory:'M5 5h14v14H5zM8 2v3m4-3v3m4-3v3m4 1h3m-3 4h3m-3 4h3m-3 4h3M8 19v3m4-3v3m4-3v3m-11-3H2m3-4H2m3-4H2m3-4H2',
+  psychology:'M12 3a7 7 0 0 0-7 7v3a7 7 0 0 0 14 0v-3a7 7 0 0 0-7-7zM9 10h.01M15 10h.01M9 15c2 2 4 2 6 0',
+  shield_lock:'M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11zM9 11V9a3 3 0 0 1 6 0v2m-7 0h8v6H8z',
+  schema:'M4 4h6v6H4zM14 14h6v6h-6zM14 4h6v6h-6zM10 7h4m-2 0v10h2',
+  tune:'M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-5 2v4',
+  schedule:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2'
+ };
+ function hydrateIcons(root=document){root.querySelectorAll('.material-symbols-outlined').forEach(n=>{const name=n.textContent.trim(),d=iconPaths[name];if(!d||n.querySelector('svg'))return;n.dataset.icon=name;n.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+d+'"/></svg>';});}
+
+ function init(){
+  const main=document.querySelector('.main'),top=document.querySelector('.topbar'),sidebar=document.querySelector('.sidebar');
+  if(!main||!top||!sidebar||el('nemoSpatialShell'))return;
+  const r={brand:sidebar.querySelector('.brand'),sidebarToggleTop:el('sidebarToggleTop'),mobileOptions:el('mobileOptionsBtn'),newSession:el('newSessionBtn'),views:el('viewSwitch'),search:el('historySearch')?.closest('.search-row'),sessions:el('sessionsList'),settings:el('settingsBtn'),shutdown:el('shutdownBtn'),access:el('accessMode')?.closest('.topbar-select-label'),model:el('quickModelSelect')?.closest('.topbar-model-group'),status:el('statusText'),session:el('sessionInfo'),environment:document.querySelector('.environment-wrap'),timer:el('taskTimer'),takeover:el('takeoverInlineBtn'),preview:el('browserPreviewBtn'),activity:el('liveActivityDetails')};
+  const shell=document.createElement('header');shell.id='nemoSpatialShell';shell.className='nemo-spatial-shell';
+  shell.innerHTML=[
+   '<div class="nemo-top-pill nemo-brand-pill"><div class="nemo-brand-mark"><img src="/static/nemo-mask-logo.jpg" alt="Anonymous mask"></div><div class="nemo-brand-copy"><strong>ANONYMOUS</strong><span>AGENT · NEMO</span></div><span class="nemo-pill-separator"></span><button id="nemoSessionTrigger" class="nemo-session-trigger" type="button" aria-expanded="false"><i class="nemo-live-dot"></i><span id="nemoSessionLabel">Sesja</span><span class="material-symbols-outlined">expand_more</span></button><div id="nemoSessionDropdown" class="nemo-session-dropdown" hidden></div><div id="nemoBrandActions"></div></div>',
+   '<nav class="nemo-top-pill nemo-mode-pill" aria-label="Główna nawigacja"><div id="nemoModeMount"></div><button id="nemoSubagentsNavBtn" type="button" class="nemo-nav-extra"><span class="material-symbols-outlined">hub</span><span>Subagenci</span><span id="nemoSubagentCount">0</span></button><button id="nemoAutomationsNavBtn" type="button" class="nemo-nav-extra"><span class="material-symbols-outlined">account_tree</span><span>Automatyzacje</span></button></nav>',
+   '<div class="nemo-top-pill nemo-system-pill"><span class="nemo-telemetry-readout"><i class="nemo-live-dot"></i><span id="nemoTelemetryText">SYSTEM READY</span></span><span class="nemo-pill-separator"></span><div id="nemoModelMount"></div><div id="nemoStatusMount"></div><div id="nemoEnvironmentMount"></div><div id="nemoTimerMount"></div><div id="nemoTakeoverMount"></div><div id="nemoPreviewMount"></div><div id="nemoSettingsMount"></div></div>'
+  ].join('');
+  top.replaceWith(shell);move(r.sidebarToggleTop,sidebar);move(r.mobileOptions,sidebar);
+  move(r.access,document.querySelector('.composer-tools-row'));move(r.session,shell.querySelector('#nemoSessionTrigger'));move(r.views,shell.querySelector('#nemoModeMount'));
+  if(el('chatViewBtn'))el('chatViewBtn').textContent='Operacje';
+  if(el('analyticsViewBtn'))el('analyticsViewBtn').textContent='Analityka';move(r.model,shell.querySelector('#nemoModelMount'));move(r.status,shell.querySelector('#nemoStatusMount'));move(r.environment,shell.querySelector('#nemoEnvironmentMount'));move(r.timer,shell.querySelector('#nemoTimerMount'));move(r.takeover,shell.querySelector('#nemoTakeoverMount'));move(r.preview,shell.querySelector('#nemoPreviewMount'));move(r.settings,shell.querySelector('#nemoSettingsMount'));
+  if(r.search||r.sessions){const dd=el('nemoSessionDropdown'),h=document.createElement('div');h.className='nemo-session-dropdown-head';h.textContent='HISTORIA SESJI';dd.appendChild(h);move(r.newSession,dd);move(r.search,dd);move(r.sessions,dd);shell.querySelector('.nemo-brand-pill').appendChild(dd);}
+  if(r.shutdown){const b=document.createElement('button');b.id='nemoShutdownQuick';b.type='button';b.className='nemo-icon-action';b.title='Zamknij aplikację';b.setAttribute('aria-label','Zamknij aplikację');b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M6.2 5.8a8 8 0 1 0 11.6 0"/></svg>';shell.querySelector('#nemoSettingsMount').appendChild(b);b.addEventListener('click',()=>r.shutdown.click());}
+  const mission=document.createElement('section');mission.id='nemoMissionStage';mission.className='nemo-mission-stage';
+  mission.innerHTML=[
+   '<div class="nemo-mission-card"><div class="nemo-orbital-core"><svg viewBox="0 0 112 112" aria-hidden="true"><circle cx="56" cy="56" r="53"/><circle cx="56" cy="56" r="45"/><circle cx="56" cy="56" r="38"/></svg><img src="/static/nemo-mask-logo.jpg" alt="Maska Anonymous"></div>',
+   '<div class="nemo-mission-copy"><div class="nemo-mission-meta"><span class="nemo-mission-tag">RDZEŃ OPERACYJNY</span><span id="nemoMissionSession">SESJA LOKALNA</span><span id="nemoMissionStatus"><i class="nemo-live-dot"></i> ONLINE</span></div><h1 id="nemoMissionTitle">Nemo gotowy do działania</h1><p id="nemoMissionText">Wydaj polecenie. Nemo wykona zadanie w ramach wybranego poziomu dostępu.</p><svg class="nemo-waveform" viewBox="0 0 400 14" preserveAspectRatio="none" aria-hidden="true"><path d="M0 7 C40 1 70 13 110 7 S180 13 220 7 S290 13 330 7 S380 11 400 7"/><path d="M0 7 C50 12 90 2 140 7 S230 2 280 7 S365 2 400 7"/></svg></div></div>',
+   '<aside class="nemo-telemetry-card"><div class="nemo-telemetry-head"><strong><span class="material-symbols-outlined">terminal</span> Ślad wykonania</strong><span id="nemoTraceStatus">OCZEKIWANIE</span></div><div id="nemoTelemetryMount"></div></aside>'
+  ].join('');
+  const panel=el('browserPreviewPanel'),chat=el('chat'),composer=document.querySelector('.composer');
+  const analyticsView=el('analytics-view');
+  const subView=document.createElement('section');subView.id='nemoSubagentsView';subView.hidden=true;
+  subView.innerHTML=[
+   '<header class="nemo-page-banner"><div class="nemo-page-avatar"><img src="/static/nemo-mask-logo.jpg" alt="Anonymous mask"></div><div><span class="nemo-page-kicker">ORKIESTRACJA · KONTEKSTY IZOLOWANE</span><h1>Subagenci</h1><p>Rzeczywisty stan delegowanych zadań i ich wyników.</p></div><div class="nemo-page-banner-stat"><strong id="nemoSubagentLiveCount">0</strong><span>aktywnych / dostępnych</span></div></header>',
+   '<div class="nemo-subagents-layout"><section class="nemo-subagents-list-card"><div class="nemo-page-section-head"><h2><span class="material-symbols-outlined">hub</span> Agenci delegowani</h2><span class="nemo-live-label"><i class="nemo-live-dot"></i> LIVE</span></div><div id="nemoSubagentsContent"></div></section><aside class="nemo-orchestration-card"><h2>Drzewo orkiestracji</h2><div class="nemo-orchestrator-root"><span class="material-symbols-outlined">psychology</span><div><strong>Nemo</strong><small>Orkiestrator główny</small></div><span class="nemo-state-pill">AKTYWNY</span></div><div class="nemo-orchestration-branches" id="nemoOrchestrationBranches"><p>Brak aktywnych subagentów.</p></div><div class="nemo-isolation-note"><span class="material-symbols-outlined">shield_lock</span><span>Subagenci korzystają z izolowanych kontekstów. Zmiany w plikach pozostają w kopii roboczej do zatwierdzenia.</span></div></aside></div>'
+  ].join('');
+  const automationsView=document.createElement('section');automationsView.id='nemoAutomationsView';automationsView.hidden=true;
+  automationsView.innerHTML=[
+   '<header class="nemo-page-banner"><div class="nemo-page-avatar"><img src="/static/nemo-mask-logo.jpg" alt="Anonymous mask"></div><div><span class="nemo-page-kicker">AUTOMATYZACJE · CENTRUM PRZEPŁYWÓW</span><h1>Automatyzacje</h1><p>Panel harmonogramów i sekwencji zadań.</p></div><div class="nemo-page-banner-stat"><strong>—</strong><span>zapisane przepływy</span></div></header>',
+   '<div class="nemo-automation-layout"><section class="nemo-automation-pipeline"><div class="nemo-page-section-head"><h2><span class="material-symbols-outlined">account_tree</span> Sekwencja przepływu</h2><span class="nemo-state-pill">BRAK KONFIGURACJI</span></div><div class="nemo-empty-workflow"><span class="material-symbols-outlined">schema</span><strong>Brak skonfigurowanych automatyzacji</strong><p>W tej wersji Nemo nie ma jeszcze lokalnego API harmonogramów. Nie pokazuję przykładowych przepływów jako działających zadań.</p></div></section><aside class="nemo-automation-inspector"><h2>Inspektor przepływu</h2><div class="nemo-empty-inspector"><span class="material-symbols-outlined">tune</span><p>Wybierz istniejący przepływ, aby zobaczyć jego wyzwalacze, kroki i ustawienia.</p></div><div class="nemo-isolation-note"><span class="material-symbols-outlined">schedule</span><span>Harmonogramy zostaną pokazane tutaj po udostępnieniu obsługi w silniku Nemo.</span></div></aside></div>'
+  ].join('');
+  if(analyticsView)main.insertBefore(subView,analyticsView.nextSibling);
+  if(analyticsView)main.insertBefore(automationsView,subView.nextSibling);
+  const existingSubagents=el('nemo-preview-subagents-pane');
+  const previewSubagents=()=>{
+   if(existingSubagents&&panel&&existingSubagents.parentElement!==panel){
+    const anchor=el('nemo-preview-thoughts-pane')||el('nemo-preview-desktop-pane');
+    if(anchor&&anchor.parentElement===panel)panel.insertBefore(existingSubagents,anchor);else panel.appendChild(existingSubagents);
+   }
+  };
+  const pageSubagents=()=>{
+   const destination=el('nemoSubagentsContent');
+   if(existingSubagents&&destination&&existingSubagents.parentElement!==destination){move(existingSubagents,destination);existingSubagents.hidden=false;}
+  };
+  const refreshSubagentOverview=()=>{const list=el('nemo-preview-subagent-list'),count=el('nemo-preview-active-count'),dest=el('nemoOrchestrationBranches');if(dest){dest.replaceChildren();const entries=list?[...list.children].filter(n=>n.textContent.trim()):[];if(!entries.length){const p=document.createElement('p');p.textContent='Brak aktywnych subagentów.';dest.appendChild(p);}else entries.forEach((entry,i)=>{const row=document.createElement('div');row.className='nemo-orchestration-node';row.textContent='├─ '+(entry.textContent.trim().slice(0,110)||('Subagent '+(i+1)));dest.appendChild(row);});}if(el('nemoSubagentLiveCount'))el('nemoSubagentLiveCount').textContent=count?.textContent||String(list?.children.length||0);};
+  const closeSpecial=()=>{previewSubagents();main.classList.remove('spatial-special-open');subView.hidden=true;automationsView.hidden=true;[mission,el('nemo-output-heading'),chat,el('nemoBrowserStrip'),composer].filter(Boolean).forEach(n=>n.hidden=false);if(analyticsView)analyticsView.hidden=true;};
+  const openSpecial=view=>{main.classList.remove('analytics-open');main.classList.add('spatial-special-open');[mission,el('nemo-output-heading'),chat,el('nemoBrowserStrip'),composer].filter(Boolean).forEach(n=>n.hidden=true);if(analyticsView)analyticsView.hidden=true;subView.hidden=view!=='subagents';automationsView.hidden=view!=='automations';if(view==='subagents'){pageSubagents();refreshSubagentOverview();}else previewSubagents();if(view==='automations')window.NemoAutomations?.open();};
+  document.querySelectorAll('[data-preview-tab]').forEach(button=>button.addEventListener('click',previewSubagents,{capture:true}));
+  el('nemoSubagentsNavBtn')?.addEventListener('click',()=>openSpecial('subagents'));
+  el('nemoAutomationsNavBtn')?.addEventListener('click',()=>openSpecial('automations'));
+  [el('chatViewBtn'),el('analyticsViewBtn'),el('newSessionBtn')].filter(Boolean).forEach(b=>b.addEventListener('click',closeSpecial));
+  el('sessionsList')?.addEventListener('click',closeSpecial);
+  const subObserver=new MutationObserver(refreshSubagentOverview);if(el('nemo-preview-subagent-list'))subObserver.observe(el('nemo-preview-subagent-list'),{childList:true,subtree:true,characterData:true});
+
+  const welcome=el('welcomeScreen');if(welcome&&!chat.querySelector('.msg'))welcome.style.display='flex';
+  main.insertBefore(mission,panel||chat);move(r.activity,mission.querySelector('#nemoTelemetryMount'));
+  if(chat){const h=document.createElement('div');h.id='nemo-output-heading';h.className='nemo-output-heading';h.innerHTML='<span class="material-symbols-outlined">dataset</span><div><strong>Wyniki i komunikacja</strong><small>RAPORTY · ODPOWIEDZI · NARZĘDZIA</small></div><span class="nemo-output-live"><i class="nemo-live-dot"></i> LIVE</span>';main.insertBefore(h,chat);}
+  if(composer){const strip=document.createElement('section');strip.id='nemoBrowserStrip';strip.className='nemo-browser-strip';strip.innerHTML='<div class="nemo-browser-left"><span class="material-symbols-outlined">language</span><div><strong id="nemoBrowserEngine">Przeglądarka robocza</strong><small id="nemoBrowserState">Stan połączenia: sprawdzanie</small></div><span class="nemo-pill-separator"></span><span class="material-symbols-outlined">lock</span><span id="nemoBrowserAddress">Brak aktywnej strony</span></div><button type="button" id="nemoBrowserOpenBtn"><span class="material-symbols-outlined">open_in_full</span> Podgląd przeglądarki</button>';main.insertBefore(strip,composer);
+   const tools=document.querySelector('.composer-tools-row');if(tools){const access=tools.querySelector('.topbar-select-label');if(access)access.classList.add('nemo-dock-access');const extra=document.createElement('span');extra.className='nemo-dock-token-readout';extra.innerHTML='<span class="material-symbols-outlined">memory</span><span id="nemoDockTokenText">KONTEKST LOKALNY</span>';tools.appendChild(extra);}}
+  const nav=el('nemoModeMount')?.parentElement,subBtn=el('nemoSubagentsNavBtn'),autoBtn=el('nemoAutomationsNavBtn'),analyticsBtn=el('analyticsViewBtn');if(nav&&subBtn&&analyticsBtn)nav.insertBefore(analyticsBtn,autoBtn);if(subBtn)subBtn.innerHTML='<span>Subagenci</span><span id="nemoSubagentCount">0</span>';if(autoBtn)autoBtn.textContent='Automatyzacje';
+  const trigger=el('nemoSessionTrigger'),dd=el('nemoSessionDropdown');trigger?.addEventListener('click',()=>{const open=dd.hidden;dd.hidden=!open;trigger.setAttribute('aria-expanded',String(open));});
+  document.addEventListener('click',e=>{if(!e.target.closest('.nemo-brand-pill')){if(dd)dd.hidden=true;if(trigger)trigger.setAttribute('aria-expanded','false');}});
+  el('nemoBrowserOpenBtn')?.addEventListener('click',()=>el('browserPreviewBtn')?.click());
+  const mirror=()=>{const s=el('browserStatus'),e=el('environmentEngineName'),a=el('browserAddressText'),st=el('statusText'),ti=el('taskTimer'),ss=el('sessionInfo');
+   if(el('nemoBrowserState')&&s)el('nemoBrowserState').textContent=s.textContent||'Stan nieznany';if(el('nemoBrowserEngine')&&e)el('nemoBrowserEngine').textContent=e.textContent||'Przeglądarka robocza';if(el('nemoBrowserAddress')&&a)el('nemoBrowserAddress').textContent=a.textContent||'Brak aktywnej strony';if(el('nemoTelemetryText')&&st)el('nemoTelemetryText').textContent=(st.textContent||'').trim().toUpperCase();if(el('nemoTraceStatus'))el('nemoTraceStatus').textContent=window.__nemoBusy?'W TOKU':'GOTOWY';if(el('nemoMissionSession')&&ss&&ss.textContent.trim())el('nemoMissionSession').textContent=ss.textContent.trim().toUpperCase();if(el('nemoMissionStatus'))el('nemoMissionStatus').innerHTML=window.__nemoBusy?'<i class="nemo-live-dot"></i> WYKONYWANIE':'<i class="nemo-live-dot"></i> ONLINE';if(el('nemoDockTokenText')&&ti&&ti.textContent.trim())el('nemoDockTokenText').textContent='CZAS ZADANIA · '+ti.textContent.trim();};
+  const obs=new MutationObserver(mirror);[el('browserStatus'),el('environmentEngineName'),el('browserAddressText'),el('statusText'),el('taskTimer'),el('sessionInfo')].filter(Boolean).forEach(n=>obs.observe(n,{subtree:true,childList:true,characterData:true,attributes:true}));
+  el('input')?.addEventListener('input',()=>{const v=el('input').value.trim();if(el('nemoMissionTitle'))el('nemoMissionTitle').textContent=v?'Nowa dyrektywa przygotowana':'Nemo gotowy do działania';if(el('nemoMissionText'))el('nemoMissionText').textContent=v?v.slice(0,220):'Wydaj polecenie. Nemo wykona zadanie w ramach wybranego poziomu dostępu.';});
+  el('sendBtn')?.addEventListener('click',()=>{window.__nemoBusy=true;mirror();});el('stopBtn')?.addEventListener('click',()=>{window.__nemoBusy=false;mirror();});hydrateIcons(document);mirror();
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();

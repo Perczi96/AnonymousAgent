@@ -266,8 +266,7 @@ def test_research_profile_has_web_tools_but_no_browser_tools(tmp_path, monkeypat
     session._llm_settings=lambda:SimpleNamespace(model="mock-model");session.save=lambda **_kwargs:True
     result=asyncio.run(session._run_subagent("Research","Znajdź źródła.","research"))
     assert result=="Research complete."
-    assert {"files","document_read","web_search","web_fetch"}.issubset(set(seen["names"]))
-    assert not ({"browser_click","browser_navigate","browser_eval_js","browser_screenshot","subagent_run","shell","python_execute"} & set(seen["names"]))
+    assert set(seen["names"]) == {"files", "document_read", "web_search", "web_fetch"}
 
 
 
@@ -369,7 +368,7 @@ def test_disabling_subagents_does_not_change_tool_prefix(tmp_path):
     params = session._get_kv_tool_params()
     prefix = session._get_kv_prefix_bytes()
     names = [x["function"]["name"] for x in params]
-    assert len(names) == 35 and names.count("subagent_run") == 1
+    assert len(names) == 36 and names.count("subagent_run") == 1
     tool = session.tools.get("subagent_run")
     tool.enabled = False
     assert "subagent_run" in [x["function"]["name"] for x in session._get_kv_tool_params()]

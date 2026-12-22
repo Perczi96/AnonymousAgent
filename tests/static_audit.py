@@ -9,6 +9,8 @@ import sys
 def audit_html():
     with open('app/ui.html', 'r', encoding='utf-8') as f:
         html = f.read()
+    with open('app/static/nemo_addons.js', 'r', encoding='utf-8') as f:
+        addon_js = f.read()
     
     print("=== HTML Static Audit ===")
     
@@ -50,6 +52,8 @@ def audit_html():
                 'fb3Model': 'id="fb${i}Model"' in html,
                 'nemoUpdateApplyBtnModal': 'btn.id=buttonId' in html and "'nemoUpdateApplyBtnModal'" in html,
                 'nemoUpdateApplyBtnInline': 'btn.id=buttonId' in html and "'nemoUpdateApplyBtnInline'" in html,
+                'nemo-ctx-details': 'id="nemo-ctx-details"' in addon_js and 'buildContextBar' in addon_js,
+                'nemo-ctx-summary': 'id="nemo-ctx-summary"' in addon_js and 'buildContextBar' in addon_js,
             }
             if dynamic_ids.get(el_id):
                 print(f'  DYNAMIC OK: getElementById("{el_id}") — ID tworzony przez JS')
@@ -95,7 +99,7 @@ def audit_api_contracts():
         server_code = f.read()
     
     # Extract @app.get, @app.post, etc.
-    route_pattern = r'@app\.(get|post|put|delete|patch)\s*\(\s*["\']([^"\']+)["\']'
+    route_pattern = r'@app\.(get|post|put|delete|patch|websocket)\s*\(\s*["\']([^"\']+)["\']'
     routes = re.findall(route_pattern, server_code)
     print(f'Registered routes ({len(routes)}):')
     route_set = set()

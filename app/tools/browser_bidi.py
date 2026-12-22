@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -16,6 +17,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import websockets
+from app.tools.browser_window_guard import active_x11_window, guard_profile_windows, raise_profile_windows
 from nanomuse.schema import RiskLevel
 from nanomuse.tools.base import BaseTool, ToolResult
 from pydantic import PrivateAttr
@@ -36,6 +38,15 @@ def _settings() -> dict[str, Any]:
             return json.loads((ROOT / "data" / "app_settings.json").read_text(encoding="utf-8"))
         except Exception:
             return {}
+
+
+def _parse_browser_element_id(value: Any) -> int:
+    import re
+    raw = str(value).strip() if value is not None else ""
+    match = re.fullmatch(r"(?:e)?([1-9][0-9]{0,5})", raw, re.IGNORECASE)
+    if not match:
+        raise RuntimeError("invalid_element_id: użyj identyfikatora z browser_read_page, np. 4 lub e4.")
+    return int(match.group(1))
 
 
 def _config() -> dict[str, Any]:
@@ -113,6 +124,52 @@ def _find_tor_path(configured: str = "") -> Path | None:
         return None
 
 
+_USER_CHROME_RULES = """/* Nemo worker profile: hide the local WebDriver RemoteAgent indicator.
+   This changes browser chrome only; page JavaScript automation signals remain intact. */
+#remote-control-box { display: none !important; }
+:root[remotecontrol] #urlbar-background,
+#urlbar[remotecontrol] #urlbar-background { background-image: none !important; }
+"""
+
+
+def _prepare_bidi_profile(profile: Path) -> Path:
+    """Apply local browser-chrome styling to a dedicated Nemo BiDi profile.
+
+    Existing user.js preferences and userChrome.css customizations are preserved.
+    This deliberately does not spoof navigator.webdriver or alter Tor proxy prefs.
+    """
+    profile.mkdir(parents=True, exist_ok=True)
+    user_js = profile / "user.js"
+    old = user_js.read_text(encoding="utf-8", errors="replace") if user_js.exists() else ""
+    pref = 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);'
+    lines = old.splitlines()
+    import re
+    pattern = re.compile(r'^\s*user_pref\(\s*["\']toolkit\.legacyUserProfileCustomizations\.stylesheets["\']\s*,')
+    matches = [i for i, line in enumerate(lines) if pattern.match(line)]
+    if matches:
+        first = matches[0]
+        lines[first] = pref
+        lines = [line for i, line in enumerate(lines) if i == first or not pattern.match(line)]
+    else:
+        lines.append(pref)
+    content = "\n".join(lines).rstrip() + "\n"
+    if content != old:
+        user_js.write_text(content, encoding="utf-8")
+
+    chrome_dir = profile / "chrome"
+    chrome_dir.mkdir(parents=True, exist_ok=True)
+    css_file = chrome_dir / "userChrome.css"
+    css_old = css_file.read_text(encoding="utf-8", errors="replace") if css_file.exists() else ""
+    marker = "/* Nemo worker profile: hide the local WebDriver RemoteAgent indicator. */"
+    block = _USER_CHROME_RULES.replace(
+        "/* Nemo worker profile: hide the local WebDriver RemoteAgent indicator.\n   This changes browser chrome only; page JavaScript automation signals remain intact. */",
+        marker,
+    )
+    if marker not in css_old:
+        css_file.write_text(css_old.rstrip() + ("\n\n" if css_old.strip() else "") + block, encoding="utf-8")
+    return profile
+
+
 def _clone_tor_profile(wrapper: Path, root: Path = ROOT) -> Path:
     browser_dir = wrapper.parent
     template = browser_dir / "TorBrowser" / "Data" / "Browser" / "profile.default"
@@ -122,6 +179,7 @@ def _clone_tor_profile(wrapper: Path, root: Path = ROOT) -> Path:
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(template, target, symlinks=True)
+    _prepare_bidi_profile(target)
     user_js = target / "user.js"
     prefs = (
         'user_pref("torbrowser.settings.quickstart.enabled", true);',
@@ -163,7 +221,7 @@ def _launch_args(config: dict[str, Any], root: Path = ROOT) -> tuple[list[str], 
     if not exe:
         raise RuntimeError("Nie znaleziono pliku wykonywalnego Firefoksa.")
     profile = root / "data" / "firefox-agent-profile"
-    profile.mkdir(parents=True, exist_ok=True)
+    _prepare_bidi_profile(profile)
     return [str(exe), "--no-remote", "--new-instance", "--remote-debugging-port", str(port), "--profile", str(profile), "about:blank"], profile
 
 
@@ -254,7 +312,7 @@ class BrowserBiDiClient:
                                 "params": {"context": context, "promptType": prompt_type, "accepted": True}})
         except Exception as exc:
             self.events.append({"type": "event", "method": "nemo.userPromptError",
-                                "params": {"context": context, "promptType": prompt_type, "error": str(exc)[:160]}})
+                                "params": {"context": context, "promptType": prompt_type, "error": _exception_message(exc)[:160]}})
 
     async def command(self, method: str, params: dict[str, Any] | None = None, timeout: float = 10) -> dict[str, Any]:
         if self.ws is None or getattr(getattr(self.ws, 'state', None), 'name', '') != 'OPEN':
@@ -469,43 +527,41 @@ class BrowserBiDiManager:
         return tabs[idx]
 
     async def new_tab(self, url: str = "about:blank") -> dict[str, Any]:
+        """Create and navigate a background tab without activating the OS window."""
         c = await self.connect()
-        result = await c.command("browsingContext.create", {"type": "tab", "background": False}, timeout=10)
+        previous_active = active_x11_window() if _PROCESS_PROFILE else None
+        result = await c.command("browsingContext.create", {"type": "tab", "background": True}, timeout=10)
         cid = str(result.get("context") or "")
         if not cid:
             raise RuntimeError("browsingContext.create nie zwróciło context.")
-        await self.ensure_active_context(cid, c)
         if url and url != "about:blank":
-            await c.command("browsingContext.navigate", {"context": cid, "url": url, "wait": "none"}, timeout=60 if url.endswith(".onion") else 35)
+            await c.command("browsingContext.navigate", {"context": cid, "url": url, "wait": "complete"}, timeout=60 if url.endswith(".onion") else 35)
+            # Waiting for a readable viewport is safe: ensure_active_context no longer activates or resizes the tab.
             await self.ensure_active_context(cid, c, wait_s=5.0)
         self.context_id = cid
         await self.refresh_contexts()
+        if _PROCESS_PROFILE:
+            guard_profile_windows(str(_PROCESS_PROFILE), previous_active=previous_active, settle_s=0.25)
         return next((t for t in self.contexts if t["id"] == cid), {"id": cid, "url": url, "title": "(nowa karta)"})
 
     async def ensure_active_context(self, cid: str, client: BrowserBiDiClient | None = None,
                                     wait_s: float = 3.0) -> dict[str, Any]:
-        """Activate a work tab and verify Gecko has painted a non-zero viewport."""
+        """Read a context viewport without activating its tab or raising its window."""
         c = client or self.client or await self.connect()
-        await c.command("browsingContext.activate", {"context": cid}, timeout=8)
         self.context_id = cid
         deadline = time.monotonic() + max(0.2, wait_s)
         dims = {}
         while time.monotonic() < deadline:
             dims = await c.call_function(
                 cid,
-                "function(){return {width:window.innerWidth||0,height:window.innerHeight||0,visibility:document.visibilityState||''}}",
+                "function(){return {width:window.innerWidth||document.documentElement.clientWidth||0,height:window.innerHeight||document.documentElement.clientHeight||0,visibility:document.visibilityState||''}}",
                 timeout=4,
             )
-            if (isinstance(dims, dict) and int(dims.get("width") or 0) > 0
-                    and int(dims.get("height") or 0) > 0
-                    and str(dims.get("visibility") or "visible") == "visible"):
+            if isinstance(dims, dict) and int(dims.get("width") or 0) > 0 and int(dims.get("height") or 0) > 0:
                 return dims
             await asyncio.sleep(.12)
-        raise RuntimeError(
-            "Okno Tor Browsera/Firefoksa ma viewport 0×0. Jest prawdopodobnie zminimalizowane, "
-            "ukryte albo karta nie została wyrenderowana. Przywróć okno przeglądarki na pulpit "
-            "i ponów operację. Nie zmieniono rozmiaru viewportu."
-        )
+        raise RuntimeError("Nie udało się odczytać niezerowego viewportu karty BiDi (viewport 0×0). Sprawdź, czy karta została wyrenderowana; w razie potrzeby: Przywróć okno przeglądarki na pulpit. Nie aktywowano okna i nie zmieniono viewportu.")
+
 
     async def reload(self, tab_index: int | None = None, ignore_cache: bool = False) -> dict[str, Any]:
         target = await self.target(tab_index)
@@ -517,7 +573,7 @@ class BrowserBiDiManager:
                 "browsingContext.reload", params, timeout=65,
             )
         except BiDiProtocolError as exc:
-            if "ignoreCache" not in str(exc):
+            if "ignoreCache" not in _exception_message(exc):
                 raise
             params.pop("ignoreCache", None)
             await (self.client or await self.connect()).command(
@@ -546,8 +602,13 @@ class BrowserBiDiManager:
         return target
 
     async def activate(self, tab_index: int | None = None) -> dict[str, Any]:
+        """Explicit user-requested activation; never called by autonomous tools."""
         target = await self.target(tab_index)
-        await self.ensure_active_context(target["id"])
+        client = await self.connect()
+        if _PROCESS_PROFILE:
+            raise_profile_windows(str(_PROCESS_PROFILE))
+        await client.command("browsingContext.activate", {"context": target["id"]}, timeout=8)
+        await self.ensure_active_context(target["id"], client)
         return target
 
     async def with_retry(self, fn):
@@ -574,6 +635,12 @@ class BrowserBiDiManager:
 _MANAGER: BrowserBiDiManager | None = None
 _PROCESS: subprocess.Popen | None = None
 _PROCESS_KIND = ""
+_PROCESS_PROFILE: Path | None = None
+
+
+def _exception_message(exc: BaseException) -> str:
+    message = str(exc).strip()
+    return message if message else type(exc).__name__
 
 
 def get_manager(port: int = PORT, app_port: int | None = None) -> BrowserBiDiManager:
@@ -586,9 +653,12 @@ def get_manager(port: int = PORT, app_port: int | None = None) -> BrowserBiDiMan
 
 
 async def ensure_browser_bidi(root: Path = ROOT, wait_s: float = 45.0) -> dict[str, Any]:
-    global _PROCESS, _PROCESS_KIND
+    global _PROCESS, _PROCESS_KIND, _PROCESS_PROFILE
     cfg = _config()
     port = int(cfg.get("port") or PORT)
+    profile_name = "tor-agent-profile" if cfg["kind"] == "tor" else "firefox-agent-profile"
+    _PROCESS_PROFILE = Path(root) / "data" / profile_name
+    previous_active = active_x11_window()
     if _PROCESS_KIND and _PROCESS_KIND != cfg["kind"]:
         await shutdown_browser_bidi()
     manager = get_manager(port)
@@ -597,6 +667,7 @@ async def ensure_browser_bidi(root: Path = ROOT, wait_s: float = 45.0) -> dict[s
             return {"ok": False, "error": f"BiDi port {port} nie jest zbindowany wyłącznie do loopback 127.0.0.1."}
         try:
             await manager.connect()
+            guard_profile_windows(str(_PROCESS_PROFILE), previous_active=previous_active, settle_s=0.4)
             try:
                 downloads = Path(root) / "workspace" / "downloads"
                 downloads.mkdir(parents=True, exist_ok=True)
@@ -617,7 +688,7 @@ async def ensure_browser_bidi(root: Path = ROOT, wait_s: float = 45.0) -> dict[s
         _PROCESS = subprocess.Popen(args, **kwargs)
         _PROCESS_KIND = cfg["kind"]
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "engine": f"{cfg['kind'].title()} BiDi"}
+        return {"ok": False, "error": _exception_message(exc), "engine": f"{cfg['kind'].title()} BiDi"}
     deadline = time.monotonic() + max(5.0, min(75.0, float(wait_s)))
     while time.monotonic() < deadline:
         if cfg["kind"] == "tor" and not _socks5_ready():
@@ -629,6 +700,8 @@ async def ensure_browser_bidi(root: Path = ROOT, wait_s: float = 45.0) -> dict[s
                 return {"ok": False, "error": f"Uruchomiona przeglądarka wystawiła port BiDi {port} poza loopback; proces został zatrzymany."}
             try:
                 await manager.connect()
+                guard_profile_windows(str(_PROCESS_PROFILE), previous_active=previous_active,
+                                      process_pid=getattr(_PROCESS, "pid", None), settle_s=1.0)
                 try:
                     downloads = Path(root) / "workspace" / "downloads"
                     downloads.mkdir(parents=True, exist_ok=True)
@@ -709,7 +782,7 @@ async def browser_status_bidi(app_port: int | None = None) -> dict[str, Any]:
         return {"ok": False, "connected": False, "engine": f"{cfg['kind'].title()} BiDi",
                 "protocol": "WebDriver BiDi", "port": manager.port, "tabs": [], "count": 0,
                 "work_tabs": 0, "bootstrapping": bool(_PROCESS and _PROCESS.poll() is None),
-                "error": str(exc)[:220]}
+                "error": _exception_message(exc)[:220]}
 
 
 def _role_for(el: dict[str, Any]) -> str:
@@ -738,12 +811,12 @@ function(){
  for(const host of nodes){if(host.shadowRoot)try{els.push(...host.shadowRoot.querySelectorAll(selector))}catch(e){}}
  els=[...new Set(els)].filter(visible).slice(0,160);
  els.forEach((e,i)=>e.setAttribute('data-nemo-id',String(i+1)));
- const elements=els.map((e,i)=>{let tag=e.tagName.toLowerCase(),label=norm(e.innerText||e.value||e.getAttribute('aria-label')||e.getAttribute('title')||e.getAttribute('placeholder')||e.getAttribute('name')||e.getAttribute('alt')||tag);let r=e.getBoundingClientRect();return {id:i+1,tag,type:(e.getAttribute('type')||'').toLowerCase(),role:e.getAttribute('role')||'',label:label.slice(0,120),uuid:e.id||e.getAttribute('data-uuid')||'',value:('value'in e)?String(e.value||'').slice(0,100):'',checked:!!e.checked,disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),w:Math.round(r.width),h:Math.round(r.height)}});
- const body=document.body, text=norm(body?(body.innerText||body.textContent):'');
+ const elements=els.map((e,i)=>{let tag=e.tagName.toLowerCase(),label=norm(e.innerText||e.value||e.getAttribute('aria-label')||e.getAttribute('title')||e.getAttribute('placeholder')||e.getAttribute('name')||e.getAttribute('alt')||tag);let r=e.getBoundingClientRect();return {id:i+1,tag,type:(e.getAttribute('type')||'').toLowerCase(),role:e.getAttribute('role')||'',label:label.slice(0,120),uuid:e.id||e.getAttribute('data-uuid')||'',href:tag==='a'?(e.href||''):'',aria_label:e.getAttribute('aria-label')||'',placeholder:e.getAttribute('placeholder')||'',name:e.getAttribute('name')||'',value:('value'in e)?String(e.value||'').slice(0,100):'',checked:!!e.checked,disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),w:Math.round(r.width),h:Math.round(r.height)}});
+ const body=document.body, fullText=norm(body?(body.innerText||body.textContent):''), text=fullText.slice(0,20000);
  const headings=[...document.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(visible).slice(0,24).map(e=>({level:e.tagName.toLowerCase(),text:norm(e.innerText).slice(0,140)}));
  const landmarks=[...document.querySelectorAll('header,nav,main,footer,form,dialog,[role=main],[role=navigation],[role=dialog],[role=region],[role=banner]')].filter(visible).slice(0,40).map(e=>({tag:e.tagName.toLowerCase(),role:e.getAttribute('role')||'',label:e.getAttribute('aria-label')||e.id||''}));
  const scroll={y:Math.round(window.scrollY),height:Math.max(document.body?.scrollHeight||0,document.documentElement.scrollHeight),viewport:window.innerHeight};
- return {title:document.title,url:location.href,text:text.slice(0,20000),elements,headings,landmarks,scroll,counts:{forms:document.querySelectorAll('form').length,buttons:els.filter(e=>_role(e)==='button').length,links:els.filter(e=>_role(e)==='link').length,inputs:els.filter(e=>['textbox','combobox'].includes(_role(e))).length}};
+ return {title:document.title,url:location.href,text,text_length:fullText.length,elements,headings,landmarks,scroll,counts:{forms:document.querySelectorAll('form').length,buttons:els.filter(e=>_role(e)==='button').length,links:els.filter(e=>_role(e)==='link').length,inputs:els.filter(e=>['textbox','combobox'].includes(_role(e))).length}};
  function _role(e){return e.getAttribute('role')||({'A':'link','BUTTON':'button','TEXTAREA':'textbox','SELECT':'combobox'}[e.tagName]|| (e.tagName==='INPUT'?({checkbox:'checkbox',radio:'radio',range:'slider'}[e.type]||'textbox'):'generic'))}
 }
 """
@@ -829,7 +902,7 @@ class BiDiDispatcher:
             return (_UNTRUSTED_OPEN + "\nDOM snapshot niedostępny: script.callFunction jest zablokowane (możliwy NoScript/Safest). "
                     + f"browsingContext.locateNodes znalazło {count} węzłów. "
                     + "Ograniczony odczyt nie udostępnia pełnych nazw/stanów ARIA. Szczegóły: "
-                    + str(exc)[:180] + "\n" + _UNTRUSTED_CLOSE)
+                    + _exception_message(exc)[:180] + "\n" + _UNTRUSTED_CLOSE)
         if not isinstance(data, dict):
             raise RuntimeError("BiDi nie zwróciło danych DOM.")
         url = str(data.get("url") or target.get("url") or "")
@@ -841,14 +914,14 @@ class BiDiDispatcher:
         mgr._last_url[cid] = url
         if scope:
             # Scope is applied by the page context, not interpolated into executable code.
-            scoped = await self._eval(c, cid, "function(sel){const r=document.querySelector(sel);if(!r)return null;return {text:(r.innerText||r.textContent||'').slice(0,16000),tag:r.tagName.toLowerCase()}}", [scope])
+            scoped = await self._eval(c, cid, "function(sel){const rs=Array.from(document.querySelectorAll(sel));if(!rs.length)return null;return {text:rs.map(r=>(r.innerText||r.textContent||'').trim()).filter(Boolean).join('\n\n'),count:rs.length}}", [scope])
             if not scoped:
                 raise RuntimeError(f"Scope not found: {scope}")
             data["text"] = scoped.get("text", "")
         elements = data.get("elements") or []
         fps = {int(e["id"]): {"tag": str(e.get("tag") or ""), "id": str(e.get("uuid") or ""),
                               "name": str(e.get("name") or ""), "type": str(e.get("type") or ""),
-                              "aria_label": str(e.get("aria_label") or ""),
+                              "href": str(e.get("href") or ""), "aria_label": str(e.get("aria_label") or ""),
                               "placeholder": str(e.get("placeholder") or ""),
                               "role": str(e.get("role") or ""), "label": str(e.get("label") or "")[:120]}
                 for e in elements if e.get("id")}
@@ -882,10 +955,14 @@ class BiDiDispatcher:
                 if e.get("value"): state += f" value={str(e['value'])[:60]}"
                 lines.append(f"- {role} \"{label}\"{state} [id=e{e['id']}]")
         else:
-            lines += ["", "Tekst strony:", str(data.get("text") or "")[:max_chars], "", "Elementy interaktywne:"]
-            for e in elements:
-                lines.append(f"[element_id={e['id']}] {_role_for(e)} {e.get('label','')} value={e.get('value','')} checked={e.get('checked')} disabled={e.get('disabled')} x={e.get('x')} y={e.get('y')}")
+            from app.tools.browser_read_light import budget_read_sections
+            max_chars = max(500, min(20000, int(max_chars or 8000)))
+            ui_lines = [f"[element_id={e['id']}] {_role_for(e)} {e.get('label','')} value={e.get('value','')} checked={e.get('checked')} disabled={e.get('disabled')} x={e.get('x')} y={e.get('y')}" for e in elements]
+            text_part, ui_part, notice = budget_read_sections(str(data.get("text") or ""), "\n".join(ui_lines), max_chars, data.get("text_length"))
+            lines += ["", "Tekst strony:", text_part, "", "Elementy interaktywne:", ui_part]
         wrapped = _UNTRUSTED_OPEN + "\n" + "\n".join(lines) + "\n" + _UNTRUSTED_CLOSE
+        if mode == "default" and notice:
+            wrapped += "\n" + notice
         if diff:
             previous = mgr.snapshots.get(cid)
             mgr.snapshots[cid] = (url, mode, wrapped)
@@ -901,12 +978,13 @@ class BiDiDispatcher:
 
     async def _find(self, c, cid, element_id=None, target=None, role=None, name=None, label=None, exact=False):
         mgr = get_manager(_config()["port"], self.app_port)
-        known = (mgr.fingerprints.get(cid) or {}).get(int(element_id)) if element_id is not None else None
+        eid = _parse_browser_element_id(element_id) if element_id is not None else None
+        known = (mgr.fingerprints.get(cid) or {}).get(eid) if eid is not None else None
         known_fingerprints = []
         if known:
             known_fingerprints.append(known)
         if element_id is not None:
-            for old_fp in (mgr.fingerprint_history.get(cid) or {}).get(int(element_id), []):
+            for old_fp in (mgr.fingerprint_history.get(cid) or {}).get(eid, []):
                 if old_fp not in known_fingerprints:
                     known_fingerprints.append(old_fp)
             if not known_fingerprints:
@@ -917,19 +995,19 @@ class BiDiDispatcher:
                 mgr.snapshots.pop(cid, None); mgr.fingerprints.pop(cid, None); mgr.fingerprint_history.pop(cid, None); mgr.revisions.pop(cid, None)
                 mgr._last_url[cid] = current_url
                 raise RuntimeError("stale_element_id: strona została przeładowana lub zmieniła URL. Pobierz świeży browser_read_page(mode=\"ax\").")
-        spec = ({"id": str(int(element_id)), "fingerprints": known_fingerprints} if element_id is not None else
+        spec = ({"id": str(eid), "fingerprints": known_fingerprints} if eid is not None else
                 {"target": str(target or ""), "role": str(role or ""), "name": str(name or ""),
                  "label": str(label or ""), "exact": bool(exact)})
         js = r"""
 function(s){
- s=JSON.parse(s);const norm=x=>(x||'').replace(/\s+/g,' ').trim();
+ s=JSON.parse(s);const norm=x=>(x||'').replace(/\s+/g,' ').trim().replace(/[\s:*＊]+$/u,'').toLowerCase();
  const roots=[document];for(let i=0;i<roots.length;i++){try{for(const h of roots[i].querySelectorAll('*'))if(h.shadowRoot)roots.push(h.shadowRoot)}catch(e){}}
- let all=[];for(const r of roots)try{all.push(...r.querySelectorAll('*'))}catch(e){}
- const fp=e=>({tag:e.tagName.toLowerCase(),id:e.id||e.getAttribute('data-uuid')||'',name:e.getAttribute('name')||'',type:(e.getAttribute('type')||'').toLowerCase(),aria_label:e.getAttribute('aria-label')||'',placeholder:e.getAttribute('placeholder')||'',role:e.getAttribute('role')||'',label:norm(e.getAttribute('aria-label')||e.labels?.[0]?.innerText||e.getAttribute('title')||e.getAttribute('placeholder')||e.getAttribute('name')||e.innerText||e.value||'').slice(0,120)});
+ let all=[...document.querySelectorAll('*')];for(const r of roots.slice(1))try{all.push(...r.querySelectorAll('*'))}catch(e){}
+ const fp=e=>({tag:e.tagName.toLowerCase(),id:e.id||e.getAttribute('data-uuid')||'',name:e.getAttribute('name')||'',type:(e.getAttribute('type')||'').toLowerCase(),href:e.tagName==='A'?(e.href||''):'',aria_label:e.getAttribute('aria-label')||'',placeholder:e.getAttribute('placeholder')||'',role:e.getAttribute('role')||'',label:norm([e.getAttribute('aria-label'),e.labels&&Array.from(e.labels).map(l=>l.innerText||l.textContent).join(' '),e.closest('label')&&(e.closest('label').innerText||e.closest('label').textContent),e.getAttribute('title'),e.getAttribute('placeholder'),e.getAttribute('name'),e.innerText,e.value].filter(Boolean).join(' ')).slice(0,120)});
  let e=null;
  if(s.id){
    const fps=s.fingerprints||[];
-   const same=(a,b)=>a&&b&&['tag','id','name','type','aria_label','placeholder','role'].every(k=>!b[k]||a[k]===b[k]);
+   const same=(a,b)=>a&&b&&['tag','id','name','type','href','aria_label','placeholder','role'].every(k=>!b[k]||a[k]===b[k]);
    const matchesAny=x=>fps.some(f=>same(fp(x),f));
    e=all.find(x=>x.getAttribute('data-nemo-id')===s.id&&matchesAny(x))||null;
    if(!e){
@@ -938,8 +1016,8 @@ function(s){
      if(candidates.length!==1)return {stale:true,matches:candidates.length};
      e=candidates[0];e.setAttribute('data-nemo-id',s.id);
    }
- } else if(s.target){try{for(const r of roots){e=r.querySelector(s.target);if(e)break}}catch(err){} if(!e)e=all.find(x=>norm(x.innerText||x.value||x.getAttribute('aria-label'))===s.target)}
- else {const wanted=s.name||s.label;const candidates=all.filter(x=>{const t=(x.type||'').toLowerCase();let role=x.getAttribute('role')||({'A':'link','BUTTON':'button','TEXTAREA':'textbox','SELECT':'combobox'}[x.tagName]||(x.tagName==='INPUT'?({checkbox:'checkbox',radio:'radio',range:'slider',button:'button',submit:'button',reset:'button'}[t]||'textbox'):''));let l=norm(x.getAttribute('aria-label')||x.labels?.[0]?.innerText||x.innerText||x.value||x.getAttribute('placeholder')||x.getAttribute('name'));return (!s.role||role===s.role)&&(!wanted||(s.exact?l===wanted:l.toLowerCase().includes(wanted.toLowerCase()))) });if(candidates.length===1)e=candidates[0];else if(candidates.length>1)return {ambiguous:true,matches:candidates.length}}
+ } else if(s.target){try{for(const r of roots){e=r.querySelector(s.target);if(e)break}}catch(err){} if(!e){const wanted=norm(s.target);const hits=all.filter(x=>norm([x.getAttribute('aria-label'),x.getAttribute('placeholder'),x.getAttribute('name'),x.getAttribute('title'),x.labels&&Array.from(x.labels).map(l=>l.innerText||l.textContent).join(' '),x.closest('label')&&(x.closest('label').innerText||x.closest('label').textContent),x.innerText,x.value].filter(Boolean).join(' ')).includes(wanted));if(hits.length===1)e=hits[0];else if(hits.length>1)return {ambiguous:true,matches:hits.length}}}
+ else {const wanted=norm(s.name||s.label);const candidates=all.filter(x=>{const t=(x.type||'').toLowerCase();let role=x.getAttribute('role')||({'A':'link','BUTTON':'button','TEXTAREA':'textbox','SELECT':'combobox'}[x.tagName]||(x.tagName==='INPUT'?({checkbox:'checkbox',radio:'radio',range:'slider',button:'button',submit:'button',reset:'button'}[t]||'textbox'):''));const nameAttr=norm(x.getAttribute('name'));const label=norm([x.getAttribute('aria-label'),x.labels&&Array.from(x.labels).map(l=>l.innerText||l.textContent).join(' '),x.closest('label')&&(x.closest('label').innerText||x.closest('label').textContent),x.getAttribute('title'),x.getAttribute('placeholder'),nameAttr,x.innerText,x.value].filter(Boolean).join(' '));const matched=!wanted||((s.name&&nameAttr===wanted)|| (s.exact?label===wanted:label.includes(wanted)));return (!s.role||role===s.role)&&matched });candidates.sort((a,b)=>(['INPUT','TEXTAREA','SELECT'].includes(a.tagName)?0:1)-(['INPUT','TEXTAREA','SELECT'].includes(b.tagName)?0:1));if(candidates.length===1)e=candidates[0];else if(candidates.length>1){const firstScore=['INPUT','TEXTAREA','SELECT'].includes(candidates[0].tagName)?0:1;const best=candidates.filter(x=>(['INPUT','TEXTAREA','SELECT'].includes(x.tagName)?0:1)===firstScore);if(best.length===1)e=best[0];else return {ambiguous:true,matches:best.length}}}
  if(!e)return null;
  try{e.scrollIntoView({block:'center',inline:'center',behavior:'auto'})}catch(_){}
  const r=e.getBoundingClientRect(),st=getComputedStyle(e),vw=window.innerWidth||0,vh=window.innerHeight||0;
@@ -964,53 +1042,69 @@ function(s){
             raise RuntimeError("Element nie jest aktywny (disabled/niewidoczny).")
         return info
 
-    async def _type_into_element(self, c, cid, element_id, text, clear_first=True, press_enter=False):
+    async def _type_into_element(self, c, cid, element_id, text, clear_first=True, press_enter=False, locator=None):
         mgr = get_manager(_config()["port"], self.app_port)
-        known = (mgr.fingerprints.get(cid) or {}).get(int(element_id))
         known_fingerprints = []
-        if known:
-            known_fingerprints.append(known)
-        for old_fp in (mgr.fingerprint_history.get(cid) or {}).get(int(element_id), []):
-            if old_fp not in known_fingerprints:
-                known_fingerprints.append(old_fp)
-        if not known_fingerprints:
-            raise RuntimeError(f"stale_element_id: element_id={element_id} nie istnieje w aktualnym ani zachowanym snapshotcie. Pobierz browser_read_page(mode=\"ax\").")
-        current_url = str(await self._eval(c, cid, "function(){return location.href}"))
-        if mgr._last_url.get(cid) and current_url != mgr._last_url[cid]:
-            mgr.fingerprints.pop(cid, None); mgr.fingerprint_history.pop(cid, None); mgr.snapshots.pop(cid, None)
-            mgr._last_url[cid] = current_url
-            raise RuntimeError("stale_element_id: strona zmieniła URL przed wpisywaniem. Pobierz świeży snapshot.")
+        eid = _parse_browser_element_id(element_id) if element_id is not None else None
+        if eid is not None:
+            known = (mgr.fingerprints.get(cid) or {}).get(eid)
+            if known:
+                known_fingerprints.append(known)
+            for old_fp in (mgr.fingerprint_history.get(cid) or {}).get(eid, []):
+                if old_fp not in known_fingerprints:
+                    known_fingerprints.append(old_fp)
+            if not known_fingerprints:
+                raise RuntimeError(f"stale_element_id: element_id={element_id} nie istnieje w aktualnym ani zachowanym snapshotcie. Pobierz browser_read_page(mode=\"ax\").")
+            current_url = str(await self._eval(c, cid, "function(){return location.href}"))
+            if mgr._last_url.get(cid) and current_url != mgr._last_url[cid]:
+                mgr.fingerprints.pop(cid, None); mgr.fingerprint_history.pop(cid, None); mgr.snapshots.pop(cid, None)
+                mgr._last_url[cid] = current_url
+                raise RuntimeError("stale_element_id: strona zmieniła URL przed wpisywaniem. Pobierz świeży snapshot.")
+        elif not any(str((locator or {}).get(k) or "").strip() for k in ("target", "name", "label")):
+            raise RuntimeError("browser_type wymaga element_id albo lokalizatora target/name/label.")
+
         js = r"""
 function(s){
- s=JSON.parse(s);const norm=x=>(x||'').replace(/\s+/g,' ').trim();
- let all=[...document.querySelectorAll('*')];const fp=e=>({tag:e.tagName.toLowerCase(),id:e.id||e.getAttribute('data-uuid')||'',name:e.getAttribute('name')||'',type:(e.getAttribute('type')||'').toLowerCase(),aria_label:e.getAttribute('aria-label')||'',placeholder:e.getAttribute('placeholder')||'',role:e.getAttribute('role')||'',label:norm(e.getAttribute('aria-label')||e.labels?.[0]?.innerText||e.getAttribute('placeholder')||e.getAttribute('name')||'').slice(0,120)});
- const same=(a,b)=>a&&b&&['tag','id','name','type','aria_label','placeholder','role'].every(k=>!b[k]||a[k]===b[k]);
- const fingerprints=s.fingerprints||[];const matchesAny=x=>fingerprints.some(f=>same(fp(x),f));
- const resolve=()=>{let candidate=all.find(x=>x.getAttribute('data-nemo-id')===s.id&&matchesAny(x));if(candidate)return candidate;let matches=all.filter(matchesAny);if(matches.length!==1){const labels=new Set(fingerprints.map(f=>f.label).filter(Boolean));if(labels.size===1){const wanted=[...labels][0];matches=all.filter(x=>matchesAny(x)&&fp(x).label===wanted)}}return matches.length===1?matches[0]:null};
- let e=resolve();if(!e)return {ok:false,stale:true};
- if(!e.isConnected||e.disabled||e.getAttribute('aria-disabled')==='true')return {ok:false,stale:true};
+ s=JSON.parse(s);const norm=x=>(x||'').replace(/\s+/g,' ').trim().replace(/[\s:*＊]+$/u,'').toLowerCase();
+ const roots=[document];for(let i=0;i<roots.length;i++){try{for(const h of roots[i].querySelectorAll('*'))if(h.shadowRoot)roots.push(h.shadowRoot)}catch(e){}}
+ let all=[];for(const r of roots)try{all.push(...r.querySelectorAll('*'))}catch(e){}
+ const fp=e=>({tag:e.tagName.toLowerCase(),id:e.id||e.getAttribute('data-uuid')||'',name:e.getAttribute('name')||'',type:(e.getAttribute('type')||'').toLowerCase(),href:e.tagName==='A'?(e.href||''):'',aria_label:e.getAttribute('aria-label')||'',placeholder:e.getAttribute('placeholder')||'',role:e.getAttribute('role')||'',label:norm([e.getAttribute('aria-label'),e.labels&&Array.from(e.labels).map(l=>l.innerText||l.textContent).join(' '),e.closest('label')&&(e.closest('label').innerText||e.closest('label').textContent),e.getAttribute('title'),e.getAttribute('placeholder'),e.getAttribute('name'),e.innerText,e.value].filter(Boolean).join(' ')).slice(0,120)});
+ let e=null;
+ if(s.id){
+   const fps=s.fingerprints||[];const same=(a,b)=>a&&b&&['tag','id','name','type','href','aria_label','placeholder','role'].every(k=>!b[k]||a[k]===b[k]);const matchesAny=x=>fps.some(f=>same(fp(x),f));
+   e=all.find(x=>x.getAttribute('data-nemo-id')===s.id&&matchesAny(x))||null;
+   if(!e){let matches=all.filter(matchesAny);if(matches.length!==1){const labels=new Set(fps.map(f=>norm(f.label)).filter(Boolean));if(labels.size===1){const wanted=[...labels][0];matches=all.filter(x=>matchesAny(x)&&norm(fp(x).label)===wanted)}}if(matches.length!==1)return {ok:false,stale:true};e=matches[0];e.setAttribute('data-nemo-id',s.id)}
+ } else {
+   const q=s.locator||{};let wanted=norm(q.label||q.name||q.target);let candidates=[];
+   if(q.target){try{for(const root of roots){e=root.querySelector(q.target);if(e)break}}catch(_){} }
+   if(!e){candidates=all.filter(x=>{const nameAttr=norm(x.getAttribute('name'));const label=norm(fp(x).label);const aria=norm(x.getAttribute('aria-label'));const ph=norm(x.getAttribute('placeholder'));const title=norm(x.getAttribute('title'));const role=x.getAttribute('role')||({'INPUT':'textbox','TEXTAREA':'textbox','SELECT':'combobox'}[x.tagName]||'');const roleOk=!q.role||role===q.role;let match=!wanted||((q.name&&nameAttr===wanted)||(q.exact?label===wanted:label.includes(wanted)||aria.includes(wanted)||ph.includes(wanted)||title.includes(wanted)));return roleOk&&match});candidates.sort((a,b)=>(['INPUT','TEXTAREA','SELECT'].includes(a.tagName)?0:1)-(['INPUT','TEXTAREA','SELECT'].includes(b.tagName)?0:1));if(candidates.length===1)e=candidates[0];else if(candidates.length>1){const score=x=>['INPUT','TEXTAREA','SELECT'].includes(x.tagName)?0:1;const best=candidates.filter(x=>score(x)===score(candidates[0]));if(best.length===1)e=best[0];else return {ok:false,ambiguous:true,matches:best.length}}}
+ }
+ if(!e)return {ok:false,stale:!!s.id};
+ if(!e.isConnected||e.disabled||e.getAttribute('aria-disabled')==='true')return {ok:false,stale:!!s.id};
+ try{e.scrollIntoView({block:'center',inline:'center',behavior:'auto'})}catch(_){}
  e.focus({preventScroll:true});
- // Focus handlers in React/SPA can synchronously replace the input. Re-resolve once by its unique fingerprint.
- if(!e.isConnected||document.activeElement!==e){all=[...document.querySelectorAll('*')];e=resolve();if(!e)return {ok:false,stale:true};e.focus({preventScroll:true});}
+ if(!e.isConnected||document.activeElement!==e){all=[...document.querySelectorAll('*')];if(s.id){const fps=s.fingerprints||[];const same=(a,b)=>{if(!a||!b||!['tag','id','name','type','href','aria_label','placeholder','role'].every(k=>!b[k]||a[k]===b[k]))return false;const stable=!!(b.id||b.href||b.aria_label||b.name||b.placeholder);return stable&&!!b.href||!b.label||norm(a.label)===norm(b.label)};e=all.find(x=>x.getAttribute('data-nemo-id')===s.id&&fps.some(f=>same(fp(x),f)))||null}else{const q=s.locator||{},wanted=norm(q.label||q.name||q.target);const hits=all.filter(x=>norm(fp(x).label).includes(wanted));e=hits.length===1?hits[0]:null}if(!e)return {ok:false,stale:!!s.id};e.focus({preventScroll:true})}
  if(document.activeElement!==e)return {ok:false,focus:false};
  const old=('value'in e)?String(e.value||''):String(e.textContent||'');const next=s.clear?s.text:old+s.text;
- if(e.isContentEditable){e.textContent=next}else if('value'in e){const proto=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(e,next);else e.value=next;try{e.setSelectionRange(next.length,next.length)}catch(_){}}
- else return {ok:false,unsupported:true};
+ if(e.isContentEditable){e.textContent=next}else if('value'in e){const proto=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;if(setter)setter.call(e,next);else e.value=next;try{e.setSelectionRange(next.length,next.length)}catch(_){}}else return {ok:false,unsupported:true};
  try{if(e._valueTracker)e._valueTracker.setValue(old)}catch(_){}
  let ev;try{ev=new InputEvent('input',{bubbles:true,cancelable:false,inputType:s.clear?'insertReplacementText':'insertText',data:s.text})}catch(_){ev=new Event('input',{bubbles:true})}e.dispatchEvent(ev);e.dispatchEvent(new Event('change',{bubbles:true}));
  const actual=('value'in e)?String(e.value||''):String(e.textContent||'');
  return {ok:actual===next,value:actual,expected:next,focused:document.activeElement===e,url:location.href,tag:e.tagName.toLowerCase()};
 }
 """
-        result = await self._eval(c, cid, js, [json.dumps({"id":str(int(element_id)),"fingerprints":known_fingerprints,"text":str(text)[:5000],"clear":bool(clear_first)},ensure_ascii=False)], timeout=15)
+        payload = {"id": str(eid) if eid is not None else "",
+                   "fingerprints": known_fingerprints, "locator": locator or {},
+                   "text": str(text)[:5000], "clear": bool(clear_first)}
+        result = await self._eval(c, cid, js, [json.dumps(payload, ensure_ascii=False)], timeout=15)
         if not isinstance(result, dict) or not result.get("ok"):
-            if isinstance(result,dict) and result.get("stale"):
+            if isinstance(result, dict) and result.get("stale"):
                 raise RuntimeError("stale_element_id: element zmienił się po renderze i nie ma jednoznacznego odpowiednika. Pobierz browser_read_page(mode=\"ax\").")
+            if isinstance(result, dict) and result.get("ambiguous"):
+                raise RuntimeError(f"browser_type: lokalizator jest niejednoznaczny ({result.get('matches')} pól). Doprecyzuj label/name/target.")
             raise RuntimeError("browser_type: pole nie przyjęło tekstu lub nie uzyskało fokusu; nie wysłano żadnego globalnego klawisza.")
         if press_enter:
-            # Enter is opt-in and only dispatched while the exact resolved input still owns focus.
-            focused = await self._eval(c, cid, "function(id){const e=document.querySelector('[data-nemo-id=\"'+id+'\"]');return !!e&&document.activeElement===e}", [str(int(element_id))])
-            if not focused:
+            if not result.get("focused"):
                 raise RuntimeError("browser_type: pominięto Enter, ponieważ pole utraciło fokus po wpisaniu.")
             await self._key(c, cid, "Enter")
         return result
@@ -1055,13 +1149,12 @@ function(s){
                 return ToolResult(output="\n".join([f"Liczba kart roboczych: {len(tabs)}"]+[f"[{i}] {t.get('title')}\n    {t.get('url')}" for i,t in enumerate(tabs)]) or "Brak kart roboczych.")
             if tool_name == "browser_open_tab":
                 target = await mgr.new_tab(str(kw.get("url") or "about:blank"))
-                return ToolResult(output=f"Otwarto i aktywowano kartę roboczą.\nURL: {target.get('url','')}")
+                return ToolResult(output=f"Otwarto kartę roboczą w tle.\nURL: {target.get('url','')}")
             if tool_name == "browser_close_tab":
                 target = await mgr.close_tab(int(kw.get("tab_index")))
                 return ToolResult(output=f"Zamknięto kartę: {target.get('url','')}")
             if tool_name == "browser_focus_active_tab":
-                target = await mgr.activate(kw.get("tab_index"))
-                return ToolResult(output=f"Aktywowano kartę: {target.get('url','')}")
+                return ToolResult.fail("Aktywacja okna jest dostępna wyłącznie po jawnym kliknięciu przycisku „Otwórz kartę przeglądarki” w Nemo.")
             mgr, c, target, cid = await self._state(kw.get("tab_index"))
             if tool_name in {"browser_click", "browser_type", "browser_select", "browser_click_xy",
                         "browser_slide", "browser_screenshot", "browser_fill_form",
@@ -1104,9 +1197,8 @@ function(s){
                 before = await self._body_text(c,cid)
                 info=await self._find(c,cid,kw.get("element_id"),kw.get("target"),kw.get("role"),kw.get("name"),kw.get("label"),kw.get("exact",False))
                 if tool_name == "browser_type":
-                    if kw.get("element_id") is None:
-                        raise RuntimeError("browser_type BiDi wymaga element_id z aktualnego browser_read_page; użyj świeżego ID.")
-                    typed = await self._type_into_element(c,cid,kw.get("element_id"),str(kw.get("text") or ""),bool(kw.get("clear_first",True)),bool(kw.get("press_enter",False)))
+                    locator = {k: kw.get(k) for k in ("target", "role", "name", "label", "exact") if kw.get(k) is not None}
+                    typed = await self._type_into_element(c,cid,kw.get("element_id"),str(kw.get("text") or ""),bool(kw.get("clear_first",True)),bool(kw.get("press_enter",False)),locator=locator)
                 else:
                     await self._pointer(c,cid,info["x"],info["y"])
                 if tool_name == "browser_type":
@@ -1145,8 +1237,9 @@ function(s){
             if tool_name == "browser_scroll":
                 before=await self._body_text(c,cid)
                 if kw.get("element_id") is not None:
-                    await self._find(c,cid,kw.get("element_id"))
-                    await self._eval(c,cid,"function(id){const e=[...document.querySelectorAll('[data-nemo-id]')].find(x=>x.getAttribute('data-nemo-id')===id);if(e)e.scrollIntoView({block:'center',behavior:'auto'});return true}",[str(int(kw['element_id']))])
+                    eid = _parse_browser_element_id(kw.get("element_id"))
+                    await self._find(c,cid,eid)
+                    await self._eval(c,cid,"function(id){const e=[...document.querySelectorAll('[data-nemo-id]')].find(x=>x.getAttribute('data-nemo-id')===id);if(e)e.scrollIntoView({block:'center',behavior:'auto'});return true}",[str(eid)])
                     after=await self._body_text(c,cid)
                     return ToolResult(output=f"Przewinięto do elementu #{kw.get('element_id')}.\n"+self._delta(before,after))
                 delta=int(kw.get("pixels") or 700)*(1 if str(kw.get("direction") or "down")=="down" else -1)
@@ -1208,11 +1301,11 @@ function(s){
                             await self._key(c,cid,"Control+a")
                             await self._type_text(c,cid,val[:2000])
                         rows.append(f"Pole {i}: OK")
-                    except Exception as exc: rows.append(f"Pole {i}: BŁĄD {str(exc)[:120]}")
+                    except Exception as exc: rows.append(f"Pole {i}: BŁĄD {_exception_message(exc)[:120]}")
                 if kw.get("submit"):
                     try:
                         inf=await self._find(c,cid,target=str(kw["submit"]),role="button");await self._pointer(c,cid,inf["x"],inf["y"])
-                    except Exception as exc: rows.append("submit: "+str(exc)[:120])
+                    except Exception as exc: rows.append("submit: "+_exception_message(exc)[:120])
                 after=await self._body_text(c,cid)
                 return ToolResult(output="browser_fill_form:\n"+"\n".join(rows)+"\n"+self._delta(before,after)+self._prompt_note(c))
             if tool_name == "browser_screenshot":
@@ -1225,7 +1318,14 @@ function(s){
                     except Exception:
                         overlay_added = False
                 try:
-                    result=await c.command("browsingContext.captureScreenshot",{"context":cid,"origin":"viewport","format":{"type":"image/jpeg","quality":.72}},timeout=20)
+                    async with mgr._screenshot_lock:
+                        params={"context":cid,"origin":"viewport","format":{"type":"image/jpeg","quality":.72}}
+                        try:
+                            result=await c.command("browsingContext.captureScreenshot",params,timeout=20)
+                        except (asyncio.TimeoutError, TimeoutError):
+                            await mgr.ensure_active_context(cid,c,wait_s=2.0)
+                            await asyncio.sleep(.15)
+                            result=await c.command("browsingContext.captureScreenshot",params,timeout=20)
                     raw=base64.b64decode(result.get("data") or "", validate=True)
                     mime_type, width, height = _screenshot_image_info(raw)
                     if not width or not height:
@@ -1250,6 +1350,13 @@ function(s){
                     return ToolResult.fail("Plik do uploadu nie istnieje.")
                 try:
                     selector = str(kw.get("target") or "input[type=file]")
+                    requested_id = kw.get("element_id")
+                    if requested_id is None and re.fullmatch(r"e[1-9][0-9]{0,5}", selector, re.IGNORECASE):
+                        requested_id = selector
+                    if requested_id is not None:
+                        eid = _parse_browser_element_id(requested_id)
+                        await self._find(c, cid, element_id=eid)
+                        selector = f'[data-nemo-id="{eid}"]'
                     located = await c.command("browsingContext.locateNodes", {
                         "context": cid, "locator": {"type": "css", "value": selector}, "maxNodeCount": 1,
                     }, timeout=6)
@@ -1257,12 +1364,12 @@ function(s){
                     if not nodes:
                         return ToolResult.fail("Nie znaleziono input[type=file] dla uploadu.")
                     await c.command("input.setFiles", {"context": cid, "element": nodes[0], "files": [str(file_path)]}, timeout=12)
-                    return ToolResult(output=f"Przekazano plik do input.setFiles: {file_path.tool_name}")
+                    return ToolResult(output=f"Przekazano plik do input.setFiles: {file_path.name}")
                 except Exception as exc:
-                    return ToolResult.fail(f"Ten build BiDi nie obsługuje input.setFiles dla tego elementu: {str(exc)[:180]}")
+                    return ToolResult.fail(f"Ten build BiDi nie obsługuje input.setFiles dla tego elementu: {_exception_message(exc)[:180]}")
             return ToolResult.fail(f"Narzędzie {tool_name} nie jest obsługiwane przez backend BiDi.")
         except Exception as exc:
-            return ToolResult.fail(f"{tool_name} (BiDi): {str(exc)[:350]}")
+            return ToolResult.fail(f"{tool_name} (BiDi): {_exception_message(exc)[:350]}")
 
 
 class BrowserEngineProxy(BaseTool):
@@ -1279,9 +1386,18 @@ class BrowserEngineProxy(BaseTool):
         self._app_port = app_port
 
     async def execute(self, **kwargs) -> ToolResult:
+        if self.name == "browser_focus_active_tab":
+            return ToolResult.fail("Aktywacja okna jest dostępna wyłącznie po jawnym kliknięciu przycisku „Otwórz kartę przeglądarki” w Nemo.")
         if _config()["engine"] != "bidi":
-            return await self._delegate.execute(**kwargs)
-        return await BiDiDispatcher(self._root, self._workspace, self._app_port).execute(self.name, **kwargs)
+            result = await self._delegate.execute(**kwargs)
+        else:
+            result = await BiDiDispatcher(self._root, self._workspace, self._app_port).execute(self.name, **kwargs)
+        try:
+            from app.tools.browser_engine import signal_browser_live_stream
+            signal_browser_live_stream()
+        except Exception:
+            pass
+        return result
 
 
 def make_browser_engine_tools(app_port: int | None = None, root: Path | None = None, workspace: Path | None = None) -> list[BaseTool]:
@@ -1296,7 +1412,7 @@ async def browser_focus_active_tab_engine(app_port: int | None = None) -> dict[s
             target = await get_manager(_config()["port"], app_port).activate()
             return {"ok": True, "title": target.get("title") or "", "url": target.get("url") or ""}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _exception_message(exc)}
     from app.tools.browser_cdp import browser_focus_active_tab
     return await browser_focus_active_tab(app_port=app_port)
 
@@ -1363,10 +1479,14 @@ async def browser_screenshot_engine(app_port: int | None = None, tab_index: int 
                 target = tabs[idx]
             cid = target["id"]
             await mgr.ensure_active_context(cid, c)
-            result = await c.command("browsingContext.captureScreenshot", {
-                "context": cid, "origin": "viewport",
-                "format": {"type": "image/jpeg", "quality": max(.2, min(.9, float(quality) / 100))},
-            }, timeout=20)
+            params = {"context": cid, "origin": "viewport",
+                      "format": {"type": "image/jpeg", "quality": max(.2, min(.9, float(quality) / 100))}}
+            try:
+                result = await c.command("browsingContext.captureScreenshot", params, timeout=20)
+            except (asyncio.TimeoutError, TimeoutError):
+                await mgr.ensure_active_context(cid, c, wait_s=2.0)
+                await asyncio.sleep(.15)
+                result = await c.command("browsingContext.captureScreenshot", params, timeout=20)
             encoded = str(result.get("data") or "")
             raw = base64.b64decode(encoded, validate=True) if encoded else b""
             mime_type, width, height = _screenshot_image_info(raw)
@@ -1381,7 +1501,163 @@ async def browser_screenshot_engine(app_port: int | None = None, tab_index: int 
                     "title": str((meta or {}).get("title") or target.get("title") or ""),
                     "url": str((meta or {}).get("url") or target.get("url") or "")}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)[:250]}
+        return {"ok": False, "error": f"Błąd zrzutu ekranu (BiDi): {_exception_message(exc)[:250]}"}
+
+
+REMOTE_KEYS = {"Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown"}
+
+
+async def browser_remote_state_engine(app_port: int | None = None) -> dict[str, Any]:
+    """Read-only active-tab metadata for the remote preview; never changes viewport size."""
+    cfg = _config()
+    try:
+        if cfg["engine"] == "bidi":
+            mgr = get_manager(cfg["port"], app_port)
+            tabs = await mgr.refresh_contexts()
+            if not tabs:
+                return {"ok": False, "error": "Brak otwartej karty roboczej."}
+            target = next((t for t in tabs if t["id"] == mgr.context_id), tabs[-1])
+            c = await mgr.connect()
+            cid = target["id"]
+            meta = await c.call_function(
+                cid,
+                "function(){return {viewport_width:Math.max(1,window.innerWidth||document.documentElement.clientWidth||1),viewport_height:Math.max(1,window.innerHeight||document.documentElement.clientHeight||1),url:location.href,title:document.title}}",
+                timeout=5,
+            )
+            return {"ok": True, **(meta if isinstance(meta, dict) else {}),
+                    "engine": "bidi", "screenshot_width": None, "screenshot_height": None}
+        from app.tools.browser_cdp import get_browser_cdp_manager, _ensure_runtime
+        mgr = get_browser_cdp_manager(app_port)
+        targets = await mgr.list_targets()
+        if not targets:
+            return {"ok": False, "error": "Brak otwartej karty roboczej."}
+        target = next((t for t in targets if mgr._last_target_id and str(t.get("id")) == mgr._last_target_id), targets[-1])
+        await mgr.remember_target(target)
+        async def read(sess, target):
+            await _ensure_runtime(sess)
+            result = await sess.call(
+                "Runtime.evaluate",
+                {"expression": "({viewport_width:Math.max(1,window.innerWidth||document.documentElement.clientWidth||1),viewport_height:Math.max(1,window.innerHeight||document.documentElement.clientHeight||1),url:location.href,title:document.title})", "returnByValue": True},
+                timeout=5,
+            )
+            value = (result.get("result") or {}).get("value") or {}
+            return {"ok": True, **value, "engine": "cdp"}
+        return await mgr.with_page(None, read)
+    except Exception as exc:
+        return {"ok": False, "error": _exception_message(exc)[:220]}
+
+
+async def browser_remote_action_engine(action: str, payload: dict[str, Any],
+                                       app_port: int | None = None) -> dict[str, Any]:
+    """Execute a validated UI takeover action through the selected existing CDP/BiDi tab.
+    Never logs or echoes typed text.
+    """
+    cfg = _config()
+    action = str(action or "").lower()
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        state = await browser_remote_state_engine(app_port)
+        if not state.get("ok"):
+            return state
+        vw, vh = int(state.get("viewport_width") or 0), int(state.get("viewport_height") or 0)
+        if vw < 1 or vh < 1:
+            return {"ok": False, "error": "Nie udało się odczytać rozmiaru viewportu."}
+        if action == "click":
+            x, y = float(payload.get("x")), float(payload.get("y"))
+            if not (0 <= x < vw and 0 <= y < vh):
+                return {"ok": False, "error": "Współrzędne kliknięcia są poza viewportem."}
+        elif action == "type":
+            typed = payload.get("text")
+            if not isinstance(typed, str) or len(typed) > 2000:
+                return {"ok": False, "error": "Tekst musi mieć maksymalnie 2000 znaków."}
+        elif action == "key":
+            if str(payload.get("key") or "") not in REMOTE_KEYS:
+                return {"ok": False, "error": "Niedozwolony klawisz."}
+        elif action == "scroll":
+            try:
+                delta = int(payload.get("delta_y"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Nieprawidłowa wartość przewinięcia."}
+            if not -1200 <= delta <= 1200:
+                return {"ok": False, "error": "Przewinięcie musi mieścić się w zakresie ±1200 px."}
+        elif action == "nav":
+            if str(payload.get("direction") or "") not in {"back", "reload"}:
+                return {"ok": False, "error": "Nieznany kierunek nawigacji."}
+        else:
+            return {"ok": False, "error": "Nieobsługiwana akcja zdalnego sterowania."}
+
+        if cfg["engine"] == "bidi":
+            mgr = get_manager(cfg["port"], app_port)
+            tabs = await mgr.refresh_contexts()
+            if not tabs:
+                return {"ok": False, "error": "Brak otwartej karty roboczej."}
+            target = next((t for t in tabs if t["id"] == mgr.context_id), tabs[-1])
+            cid = target["id"]
+            c = await mgr.connect()
+            dims = await mgr.ensure_active_context(cid, c)  # read-only dimensions; no setViewport
+            vw, vh = int(dims.get("width") or vw), int(dims.get("height") or vh)
+            if action == "click":
+                await BiDiDispatcher()._pointer(c, cid, int(x), int(y), "click")
+            elif action == "type":
+                await BiDiDispatcher()._type_text(c, cid, typed)
+                if payload.get("submit") is True:
+                    await BiDiDispatcher()._key(c, cid, "Enter")
+            elif action == "key":
+                await BiDiDispatcher()._key(c, cid, str(payload["key"]))
+            elif action == "scroll":
+                await c.command("input.performActions", {"context": cid, "actions": [
+                    {"type": "wheel", "id": "nemo-remote-wheel", "actions": [
+                        {"type": "scroll", "x": min(300, max(0, vw-1)), "y": min(300, max(0, vh-1)),
+                         "deltaX": 0, "deltaY": delta, "duration": 180}]}]}, timeout=8)
+            elif action == "nav":
+                if payload["direction"] == "back":
+                    await c.command("browsingContext.traverseHistory", {"context": cid, "delta": -1}, timeout=12)
+                else:
+                    await c.command("browsingContext.reload", {"context": cid, "wait": "none"}, timeout=12)
+            mgr.snapshots.pop(cid, None); mgr.fingerprints.pop(cid, None)
+            mgr.fingerprint_history.pop(cid, None); mgr.revisions.pop(cid, None)
+        else:
+            from app.tools.browser_cdp import get_browser_cdp_manager, _ensure_runtime
+            mgr = get_browser_cdp_manager(app_port)
+            async def perform(sess, target):
+                await _ensure_runtime(sess)
+                if action == "click":
+                    await sess.call("Input.dispatchMouseEvent", {"type":"mouseMoved","x":x,"y":y,"button":"none","buttons":0}, timeout=4)
+                    await sess.call("Input.dispatchMouseEvent", {"type":"mousePressed","x":x,"y":y,"button":"left","buttons":1,"clickCount":1}, timeout=4)
+                    await sess.call("Input.dispatchMouseEvent", {"type":"mouseReleased","x":x,"y":y,"button":"left","buttons":0,"clickCount":1}, timeout=4)
+                elif action == "type":
+                    if typed:
+                        await sess.call("Input.insertText", {"text": typed}, timeout=10)
+                    if payload.get("submit") is True:
+                        await sess.call("Input.dispatchKeyEvent", {"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}, timeout=4)
+                        await sess.call("Input.dispatchKeyEvent", {"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}, timeout=4)
+                elif action == "key":
+                    key = str(payload["key"])
+                    codes = {"Enter":13,"Backspace":8,"Tab":9,"Escape":27,"ArrowUp":38,"ArrowDown":40}
+                    code = codes[key]
+                    await sess.call("Input.dispatchKeyEvent", {"type":"keyDown","key":key,"code":key,"windowsVirtualKeyCode":code}, timeout=4)
+                    await sess.call("Input.dispatchKeyEvent", {"type":"keyUp","key":key,"code":key,"windowsVirtualKeyCode":code}, timeout=4)
+                elif action == "scroll":
+                    await sess.call("Runtime.evaluate", {"expression": f"window.scrollBy(0,{delta});true", "returnByValue": True}, timeout=5)
+                elif action == "nav":
+                    if payload["direction"] == "back":
+                        await sess.call("Runtime.evaluate", {"expression":"history.back();true","returnByValue":True}, timeout=5)
+                    else:
+                        await sess.call("Page.reload", {"ignoreCache":False}, timeout=10)
+            await mgr.with_page(None, perform)
+        # Wake the BiDi capture loop immediately after the browser action; the
+        # short settle delay is only for the response's refreshed metadata.
+        try:
+            from app.tools.browser_engine import signal_browser_live_stream
+            signal_browser_live_stream()
+        except Exception:
+            pass
+        await asyncio.sleep(.15)
+        fresh = await browser_remote_state_engine(app_port)
+        return {"ok": True, "action": action, "state": fresh}
+    except Exception as exc:
+        # Do not include request bodies or user-entered text in diagnostics.
+        return {"ok": False, "error": f"Nie udało się wykonać akcji zdalnej ({action}): {type(exc).__name__}."}
 
 
 async def browser_reconnect_engine(root: Path = ROOT, app_port: int | None = None) -> dict[str, Any]:
@@ -1395,9 +1671,9 @@ async def browser_new_tab_engine(url: str = "about:blank", app_port: int | None 
     if _config()["engine"] == "bidi":
         try:
             target = await get_manager(_config()["port"], app_port).new_tab(url)
-            return {"ok": True, "output": f"Otwarto nową kartę roboczą. URL: {target.get('url','')}"}
+            return {"ok": True, "output": f"Otwarto nową kartę roboczą w tle. URL: {target.get('url','')}"}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _exception_message(exc)}
     from app.tools.browser_cdp import BrowserOpenTab
     result = await BrowserOpenTab(app_port=app_port).execute(url=url)
     return {"ok": bool(getattr(result,"ok",False)), "output": getattr(result,"output",""), "error": getattr(result,"error",None)}
@@ -1405,10 +1681,16 @@ async def browser_new_tab_engine(url: str = "about:blank", app_port: int | None 
 
 async def browser_eval_js_bidi(script: str, app_port: int | None = None) -> ToolResult:
     try:
+        from app.tools.network_tap import browser_eval_session_access_blocked, redact_eval_output
+        if browser_eval_session_access_blocked(script):
+            return ToolResult.fail("browser_session_secret_blocked: Odczyt cookies/localStorage/sessionStorage z zalogowanej przeglądarki jest zablokowany dla ochrony sesji użytkownika przed wyciekiem do API LLM. Jeśli strona wymaga zalogowania, poproś użytkownika o użycie «Przejmij kontrolę».")
         mgr=get_manager(_config()["port"],app_port);c=await mgr.connect();target=await mgr.target(None)
         from app.tools.browser_cdp import _wrap_eval_script
         wrapped = _wrap_eval_script(str(script or ""))
         value=await c.call_function(target["id"],"function(){return "+wrapped+"}",timeout=15)
-        return ToolResult(output=json.dumps(value,ensure_ascii=False,default=str)[:12000])
+        safe = redact_eval_output(value)
+        output = json.dumps(safe,ensure_ascii=False,default=str)
+        return ToolResult(output=str(output)[:12000])
     except Exception as exc:
-        return ToolResult.fail(f"browser_eval_js (BiDi): {str(exc)[:250]}")
+        from app.tools.network_tap import redact_eval_output
+        return ToolResult.fail(f"browser_eval_js (BiDi): {redact_eval_output(_exception_message(exc))[:250]}")

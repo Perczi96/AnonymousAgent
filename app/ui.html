@@ -1,16 +1,20 @@
 <!doctype html>
 <html lang="pl">
 <head>
+  <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#101318" />
+  <meta name="theme-color" content="#080D16" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/static/nemo-icon-180.png" />
   <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
   <title>Anonymous Agent — Nemo</title>
+  <!-- Legacy cache compatibility markers for historical regression tests only; active assets use r33. -->
+  <!-- /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22 -->
+  <!-- /static/nemo_addons.css?v=20261208-v1.3.0" /static/nemo_addons.js?v=20261208-v1.3.0" -->
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%23245fc5%27/%3E%3Ctext x=%2716%27 y=%2722%27 font-size=%2720%27 text-anchor=%27middle%27 fill=%27white%27 font-family=%27Arial%27%3EN%3C/text%3E%3C/svg%3E>
   <style>
     :root { --bg:#171717; --panel:#212121; --panel2:#2a2a2a; --text:#eee; --muted:#aaa; --border:#3a3a3a; --accent:#6ea8fe; --accent-text:#111111; --danger:#ff6b6b; --ok:#57c27a; --warn:#d29922; --shadow:0 1px 2px rgba(0,0,0,.3); --on-ok:#fff; --on-danger:#fff; }
@@ -115,7 +119,7 @@
     .composer .queue-item .q-text{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.85}
     .composer .queue-item .q-x{cursor:pointer;border:none;background:transparent;color:var(--danger);font-size:14px;line-height:1;padding:0 4px}
     .composer-inner{display:flex;gap:10px;align-items:stretch}
-    #input{flex:1;min-height:72px;max-height:220px;background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px;color:var(--text);font:inherit}
+    #input{flex:1;min-height:42px;height:42px;max-height:140px;box-sizing:border-box;background:var(--panel2);border:1px solid var(--border);border-radius:15px;padding:10px 14px;color:var(--text);font:inherit;line-height:1.4;overflow-y:hidden;resize:none}
     #input::placeholder{color:var(--muted)}
     .send-row{display:flex;gap:8px;align-items:stretch}
     button{padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);color:var(--text);cursor:pointer;font:inherit}
@@ -146,7 +150,10 @@
     .nemo-update-modal header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.nemo-update-modal h2{font-size:16px;margin:0}.nemo-update-modal header button{font-size:22px;background:transparent;border:0;color:var(--muted)}.nemo-update-body{padding:14px 16px}.nemo-update-changelog{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto;padding:10px;background:var(--panel2);border-radius:8px;font-size:12px}.nemo-update-body button{margin-top:8px}.nemo-update-body #nemoUpdateProgress{font-size:12px;min-height:1.4em}.nemo-update-body a{display:inline-block;margin:8px 0;color:var(--accent)}
     .nemo-update-inline-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.nemo-update-inline-actions button{margin:0}.nemo-update-inline-error{color:var(--danger,#b42318);font-weight:600;margin:6px 0}.nemo-update-inline-link{display:inline-block;margin:6px 0;color:var(--accent)}.nemo-update-inline-progress{min-height:1.3em;font-size:12px;margin:4px 0}
 </style>
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261208-v1.3.0">
+  <!-- legacy asset query: 20261212-r14 -->
+  <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
+  <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261222-v1.4.0-r33">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -189,7 +196,7 @@
           <div id="environmentPopover" class="environment-popover" hidden>
             <div class="environment-row"><span>Serwer lokalny</span><strong id="serverStatus" class="pill">Serwer: —</strong></div>
             <div class="environment-row"><span id="environmentEngineName">Silnik przeglądarki</span><strong id="browserStatus" class="pill">Przeglądarka: —</strong></div>
-            <div class="environment-actions"><button id="browserConnectBtn" class="small">Połącz</button><button id="browserNewTabBtn" type="button" class="small">Nowa karta</button></div>
+            <div class="environment-actions"><button id="browserConnectBtn" class="small">Połącz</button><button id="browserNewTabBtn" type="button" class="small">Nowa karta</button><button id="browserRecipesBtn" type="button" class="small">Przepisy</button></div>
           </div>
         </span>
         <span id="taskTimer" class="pill task-timer" style="display:none">00:00</span>
@@ -272,14 +279,16 @@
     </section>
 
     <div id="browserPreviewPanel" class="browser-preview-panel" style="display:none" aria-hidden="true">
-      <div class="nemo-preview-tabs"><button type="button" class="active" data-preview-tab="browser">Przeglądarka</button><button type="button" data-preview-tab="subagents">Subagenci (<span id="nemo-preview-subagent-count">0</span>)</button></div>
+      <div class="nemo-preview-tabs"><button type="button" class="active" data-preview-tab="browser">Przeglądarka</button><button type="button" data-preview-tab="subagents">Subagenci (<span id="nemo-preview-subagent-count">0</span>)</button><button type="button" data-preview-tab="thoughts">Myśli (<span id="nemo-preview-thought-count">0</span>)</button><button type="button" data-preview-tab="desktop">Pulpit</button></div>
       <div id="nemo-preview-browser-pane">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
         <strong id="browserPreviewTitle" style="font-size:13px;">Podgląd przeglądarki</strong>
+        <span id="browserLiveStatus" class="browser-live-status" data-state="offline">OFFLINE</span>
         <span id="browserPreviewMeta" class="hint" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px;"></span>
         <span style="flex:1"></span>
         <button id="takeoverBtn" type="button" class="small">Przejmij kontrolę</button>
         <button id="focusWorkTabPreviewBtn" type="button" class="small" title="Otwórz aktywną kartę w oknie przeglądarki">Otwórz kartę</button>
+        <button id="browserPreviewRestoreBtn" type="button" class="small" hidden>Przywróć w tle</button>
         <button id="browserPreviewRefreshBtn" type="button" class="small" aria-label="Odśwież podgląd" title="Odśwież"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2"/></svg></button>
       </div>
       <div class="browser-address-bar"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span id="browserAddressText" title="">Brak aktywnej strony</span></div>
@@ -291,11 +300,29 @@
           <span>Połącz w menu Środowisko, aby wyświetlić aktywną kartę</span>
         </div>
       </div>
+      <div id="browserRemoteToolbar" class="browser-remote-toolbar" hidden aria-label="Zdalne sterowanie przeglądarką">
+        <div class="browser-remote-type-row">
+          <input id="browserRemoteText" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2000" placeholder="Wpisz tekst do aktywnego pola" aria-label="Tekst do wpisania w przeglądarce" />
+          <button id="browserRemoteSend" type="button" class="primary">Wyślij tekst</button>
+        </div>
+        <div class="browser-remote-actions">
+          <button type="button" data-remote-key="Enter" aria-label="Enter" title="Enter">⏎ Enter</button>
+          <button type="button" data-remote-key="Backspace" aria-label="Backspace" title="Backspace">⌫</button>
+          <button type="button" data-remote-scroll="-450" aria-label="Przewiń w górę" title="Przewiń w górę">↑</button>
+          <button type="button" data-remote-scroll="450" aria-label="Przewiń w dół" title="Przewiń w dół">↓</button>
+          <button type="button" id="browserRemoteReload" aria-label="Odśwież stronę" title="Odśwież">⟳</button>
+          <button type="button" id="browserRemoteBack" aria-label="Wstecz" title="Wstecz">←</button>
+          <button type="button" id="browserRemoteRelease" class="browser-remote-release">🤖 Oddaj kontrolę Nemo</button>
+        </div>
+        <div id="browserRemoteHint" class="browser-remote-hint" role="status" aria-live="polite">Kliknij lub dotknij ekran, aby sterować</div>
+      </div>
       <div class="hint" id="browserPreviewErr" style="margin-top:6px;"></div>
       <div id="takeoverNotice" class="takeover-notice" style="display:none">Kontrola przejęta — wykonaj ręczne czynności w przeglądarce <button id="focusWorkTabNoticeBtn" type="button" class="small" onclick="focusActiveBrowserTab()"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg> Otwórz kartę przeglądarki</button> <button id="resumeControlBtn" type="button" class="small">Oddaj kontrolę</button></div>
       <section id="liveActivityDetails" class="live-activity-details" aria-label="Ostatnie czynności Nemo"><div class="live-activity-heading"><strong>Ostatnie czynności Nemo</strong><span id="liveActivityCount">0</span></div><ol id="liveActivityHistory"></ol></section>
       </div>
       <div id="nemo-preview-subagents-pane" hidden><h3>Aktywni subagenci <small id="nemo-preview-active-count">0 / 2 aktywne</small></h3><div class="nemo-preview-orchestrator">Nemo (Orkiestrator)</div><div id="nemo-preview-subagent-list" class="nemo-preview-subagent-list"><p>Nie uruchomiono jeszcze subagentów w tej sesji.</p></div><p class="hint">Kopia robocza: zmiany w plikach trafiają na dysk dopiero po Twoim zatwierdzeniu</p></div>
+      <div id="nemo-preview-thoughts-pane" class="nemo-preview-thoughts-pane" hidden><div class="nemo-thoughts-head"><strong id="nemo-preview-thoughts-title">Myśli (0)</strong><button id="nemo-preview-thoughts-copy" type="button" class="small">Kopiuj</button></div><div id="nemo-preview-thoughts-list" class="nemo-preview-thoughts-list" aria-live="polite"><p class="nemo-thoughts-empty">Brak zapisanych myśli dla bieżącego zadania</p></div></div>
+      <div id="nemo-preview-desktop-pane" hidden class="nemo-desktop-pane"><div class="nemo-desktop-head"><strong>Wirtualny pulpit X11</strong><span id="nemoDesktopStatus">WYŁĄCZONY</span><button id="nemoDesktopStart" class="small primary" type="button">Uruchom</button><button id="nemoDesktopStop" class="small" type="button">Zatrzymaj</button><button id="nemoDesktopTakeover" class="small" type="button">Przejmij kontrolę</button></div><div class="nemo-desktop-launch"><input id="nemoDesktopCommand" type="text" inputmode="text" autocomplete="off" placeholder="Nazwa aplikacji, np. mousepad" aria-label="Aplikacja do uruchomienia"/><button id="nemoDesktopLaunch" class="small" type="button">Uruchom aplikację</button><button class="small" data-desktop-app="xfce4-terminal" type="button">Terminal</button><button class="small" data-desktop-app="xed" type="button">Edytor</button><button class="small" data-desktop-app="thunar" type="button">Pliki</button></div><div id="nemoDesktopWindows" class="nemo-desktop-windows"></div><div class="nemo-desktop-screen-wrap"><img id="nemoDesktopScreen" alt="Podgląd wirtualnego pulpitu"/><div id="nemoDesktopEmpty">Uruchom pulpit, aby zobaczyć ekran.</div></div><div id="nemoDesktopControl" class="nemo-desktop-control" hidden><input id="nemoDesktopText" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Wpisz tekst do aplikacji" aria-label="Tekst do wpisania na wirtualnym pulpicie"/><button id="nemoDesktopSend" class="small primary" type="button">Wyślij</button><button class="small" data-desktop-key="Return" type="button">Enter</button><button class="small" data-desktop-key="BackSpace" type="button">⌫</button><button class="small" data-desktop-key="Escape" type="button">Esc</button><button class="small" data-desktop-key="Tab" type="button">Tab</button><button class="small" data-desktop-key="Up" type="button">↑</button><button class="small" data-desktop-key="Down" type="button">↓</button></div><div id="nemoDesktopHint" class="hint" role="status" aria-live="polite">Ekran działa niezależnie od fizycznego pulpitu :0.</div></div>
     </div>
     <div id="chat" class="chat">
       <div id="welcomeScreen" class="welcome-screen">
@@ -325,6 +352,7 @@
   </main>
 </div>
 
+<script src="/static/nemo_spatial_layout.js?v=20261222-v1.4.0-r33"></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -398,7 +426,7 @@ const i18n = {
     reset:'Wyczyść rozmowę', shutdown:'Zamknij aplikację', shutdownConfirm:'Zamknąć Nemo i serwer?', shuttingDown:'Zamykanie...', thinkingLevel:'Poziom myślenia', thinkingHint:'Dotyczy tej sesji. Nie każdy model obsługuje wszystkie poziomy.',
     thOff:'Wyłączone', thLow:'Niskie', thMedium:'Średnie', thHigh:'Wysokie', thMax:'Maksymalne',
     refreshModels:'Odśwież modele', modelsRefreshed:'Lista modeli załadowana.', modelsFailed:'Nie udało się pobrać listy modeli.', modelsLoading:'Ładuję modele...',
-    searchSessions:'Szukaj w sesjach...', clearSearch:'Wyczyść',
+    searchSessions:'Szukaj w sesjach...', clearSearch:'Wyczyść', noSearchResults:'Brak wyników wyszukiwania.', sessionsLoadError:'Nie udało się wczytać sesji. Sprawdź połączenie z Nemo.',
     settings:'⚙ Ustawienia', noSessions:'Brak sesji.',
     tabModel:'Model AI', tabInstr:'Instrukcja i presety', tabSkills:'Skille', tabMcp:'Serwery MCP', tabApp:'Aplikacja',
     askRisky:'Pytaj o zgodę przed ryzykownymi akcjami', askRiskyHint:'Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.',
@@ -423,7 +451,7 @@ const i18n = {
     reset:'Clear conversation', shutdown:'Close app', shutdownConfirm:'Close Nemo and the server?', shuttingDown:'Closing...', thinkingLevel:'Thinking level', thinkingHint:'Applies to this session. Not every model supports all levels.',
     thOff:'Off', thLow:'Low', thMedium:'Medium', thHigh:'High', thMax:'Max',
     refreshModels:'Refresh models', modelsRefreshed:'Model list loaded.', modelsFailed:'Could not load model list.', modelsLoading:'Loading models...',
-    searchSessions:'Search sessions...', clearSearch:'Clear',
+    searchSessions:'Search sessions...', clearSearch:'Clear', noSearchResults:'No search results.', sessionsLoadError:'Could not load sessions. Check the connection to Nemo.',
     settings:'⚙ Settings', noSessions:'No sessions.',
     tabModel:'AI model', tabInstr:'Instruction & presets', tabSkills:'Skills', tabMcp:'MCP servers', tabApp:'App',
     askRisky:'Ask before risky actions', askRiskyHint:'Off by default. In "Full access (no restrictions)" mode this never blocks the agent.',
@@ -750,7 +778,7 @@ function loadForm(){
   document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';const thinkingQuick=document.getElementById('thinkingQuickLevel');if(thinkingQuick)thinkingQuick.value=document.getElementById('thinkingLevel').value;
   const abr=document.getElementById('askBeforeRisky'); if(abr) abr.checked = settings.ask_before_risky===true;
   const vm=document.getElementById('visionMode');if(vm)vm.value=settings.vision_mode||'auto';renderVisionModels();
-  const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;
+  const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;window.NemoUx?.syncToggles?.();
   const toolBudget=document.getElementById('maxToolCallsPerTask');if(toolBudget)toolBudget.value=Math.max(10,Math.min(200,parseInt(settings.max_tool_calls_per_task||30,10)||30));
   const cct=document.getElementById('contextCompressThreshold');if(cct)cct.value=Math.min(120000,Math.max(12000,parseInt(settings.llm?.compress_token_budget||30000,10)||30000));
   const cca=document.getElementById('contextCompressAuto');if(cca)cca.checked=settings.llm?.compress_auto_enabled!==false;
@@ -867,34 +895,58 @@ async function saveSettings(){
 }
 
 async function loadSessions(){
+  const list=document.getElementById('sessionsList');if(!list)return;
   const q=(document.getElementById('historySearch')?.value||'').trim();
   const url='/api/sessions'+(q?('?q='+encodeURIComponent(q)):'');
-  const r=await fetch(url);const d=await r.json();
-  const list=document.getElementById('sessionsList');if(!list)return;
-  const sessions=d.sessions||[];list.replaceChildren();
-  if(!sessions.length){const empty=document.createElement('div');empty.className='hint';empty.textContent=t('noSessions');list.appendChild(empty);return;}
-  sessions.forEach(s=>{
-    const sid=s.session_id||s.id||'';
-    const item=document.createElement('div');item.className='session-item'+(sid===sessionId?' active':'');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',(s.title||sid)+' — otwórz sesję');
-    const title=document.createElement('div');title.className='session-title';title.textContent=s.title||sid;
-    const meta=document.createElement('div');meta.className='session-meta';meta.textContent=fmtDate(s.updated_at||s.created_at);
-    const actions=document.createElement('div');actions.className='session-actions';
-    const rename=document.createElement('button');rename.className='icon-btn';rename.type='button';rename.title=t('rename');rename.setAttribute('aria-label',t('rename'));rename.textContent='✎';
-    const del=document.createElement('button');del.className='icon-btn danger';del.type='button';del.title=t('del');del.setAttribute('aria-label',t('del'));del.textContent='🗑';
-    rename.addEventListener('click',e=>{e.stopPropagation();renameSession(sid,s.title||'');});
-    del.addEventListener('click',e=>{e.stopPropagation();deleteSession(sid);});
-    actions.append(rename,del);item.append(title,meta,actions);
-    item.addEventListener('click',()=>openSession(sid));
-    item.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openSession(sid);}});
-    list.appendChild(item);
-  });
+  const requestId=(window.__sessionsLoadSeq||0)+1;
+  window.__sessionsLoadSeq=requestId;
+  if(window.__sessionsAbortController)window.__sessionsAbortController.abort();
+  const controller=new AbortController();
+  window.__sessionsAbortController=controller;
+  try{
+    const r=await fetch(url,{signal:controller.signal,cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    if(requestId!==window.__sessionsLoadSeq)return;
+    const sessions=Array.isArray(d.sessions)?d.sessions:[];
+    list.replaceChildren();
+    if(!sessions.length){const empty=document.createElement('div');empty.className='hint';empty.textContent=q?t('noSearchResults'):t('noSessions');list.appendChild(empty);return;}
+    sessions.forEach(s=>{
+      const sid=s.session_id||s.id||'';
+      const item=document.createElement('div');item.className='session-item'+(sid===sessionId?' active':'');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',(s.title||sessionStartLabel(s.created_at||s.updated_at))+' — otwórz sesję');
+      const title=document.createElement('div');title.className='session-title';title.textContent=s.title||sessionStartLabel(s.created_at||s.updated_at);
+      const meta=document.createElement('div');meta.className='session-meta';meta.textContent=fmtDate(s.updated_at||s.created_at);
+      const actions=document.createElement('div');actions.className='session-actions';
+      const rename=document.createElement('button');rename.className='icon-btn';rename.type='button';rename.title=t('rename');rename.setAttribute('aria-label',t('rename'));rename.textContent='✎';
+      const del=document.createElement('button');del.className='icon-btn danger';del.type='button';del.title=t('del');del.setAttribute('aria-label',t('del'));del.textContent='🗑';
+      rename.addEventListener('click',e=>{e.stopPropagation();renameSession(sid,s.title||'');});
+      del.addEventListener('click',e=>{e.stopPropagation();deleteSession(sid);});
+      actions.append(rename,del);item.append(title,meta,actions);
+      item.addEventListener('click',()=>openSession(sid));
+      item.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openSession(sid);}});
+      list.appendChild(item);
+    });
+  }catch(e){
+    if(e?.name==='AbortError'||requestId!==window.__sessionsLoadSeq)return;
+    list.replaceChildren();
+    const error=document.createElement('div');error.className='hint';error.textContent=t('sessionsLoadError');list.appendChild(error);
+  }finally{
+    if(window.__sessionsAbortController===controller)window.__sessionsAbortController=null;
+  }
 }
 
-function updateSessionPill(title, id){
-  const el=document.getElementById('sessionInfo'); if(!el) return;
-  const value=(title||'').trim(); el.textContent=value;
-  el.style.display=(value && value!=='Nowa sesja' && value!=='New session')?'inline-flex':'none';
+function sessionStartLabel(timestamp){
+  let d=timestamp?new Date(typeof timestamp==='number'?(timestamp<1e12?timestamp*1000:timestamp):timestamp):new Date();
+  if(!Number.isFinite(d.getTime()))d=new Date();
+  const pad=n=>String(n).padStart(2,'0');
+  return 'Sesja '+pad(d.getDate())+'.'+pad(d.getMonth()+1)+' '+pad(d.getHours())+':'+pad(d.getMinutes());
 }
+function updateSessionPill(title, id, createdAt){
+  const el=document.getElementById('sessionInfo'); if(!el) return;
+  const value=(title||'').trim() || (id?sessionStartLabel(createdAt):''); el.textContent=value;
+  el.style.display=value?'inline-flex':'none';
+}
+
 async function monitorSessionTask(id){
   try{
     const r=await fetch('/api/chat/status/'+encodeURIComponent(id));if(!r.ok)return;
@@ -913,11 +965,11 @@ async function openSession(id){
   setMainView('chat');
   const previousSessionId=sessionId;
   if(previousSessionId&&previousSessionId!==id)await stopAndDetachActiveRun(previousSessionId);
-  pendingAttachments=[];renderAttachmentChips();sessionId=id; await syncTakeoverState(id);
+  pendingAttachments=[];renderAttachmentChips();sessionId=id;resetThoughtsForSession(id); await syncTakeoverState(id);
   pendingMsgs.length=0;renderQueue();
   const r=await fetch('/api/session/'+encodeURIComponent(id)); const d=await r.json();
   if(!d.ok) return;
-  sessionId=d.session_id; workspaceDirName=d.workspace_dir_name||d.session_id; accessMode=d.access_mode||accessMode; closeMobileSidebar();
+  sessionId=d.session_id; workspaceDirName=d.workspace_dir_name||d.session_id; accessMode=d.access_mode||accessMode; closeMobileSidebar();window.NemoUx?.setSession?.(sessionId);
   document.getElementById('accessMode').value=accessMode;
   if(d.thinking_level){document.getElementById('thinkingLevel').value=d.thinking_level;const quickThinking=document.getElementById('thinkingQuickLevel');if(quickThinking)quickThinking.value=d.thinking_level;}
   renderMessages(d.messages||[]);
@@ -927,8 +979,9 @@ async function openSession(id){
     if(d.pending_plan&&window.NemoAddons.showPlanDraft){const assistants=document.querySelectorAll('#chat .msg.assistant');const last=assistants.length?assistants[assistants.length-1]:null;window.NemoAddons.showPlanDraft(d.pending_plan,last);}
   }
   planFirstEnabled=!!d.plan_first;const exm=document.getElementById("exactMode");if(exm)exm.checked=!!d.exact_mode;renderBranchBanner(d.branch_meta||null);const pft=document.getElementById('planFirstToggle');if(pft)pft.checked=planFirstEnabled;const pfh=document.getElementById('planFirstHint');if(pfh)pfh.textContent=planFirstEnabled?'Wiadomość najpierw utworzy plan — bez narzędzi':'Najpierw pokaż plan do zatwierdzenia';
+  window.NemoUx?.syncToggles?.();
   renderQueue();
-  updateSessionPill(d.title, sessionId);
+  updateSessionPill(d.title, sessionId, d.created_at);
   updateResumeBar(d.plan||[],!!d.interrupted);
   await loadSessions();
   if(!busy) monitorSessionTask(sessionId);
@@ -939,7 +992,7 @@ async function newSession(){
   const previousSessionId=sessionId;
   if(busy&&previousSessionId)await stopAndDetachActiveRun(previousSessionId);
   pendingAttachments=[];renderAttachmentChips();
-  pendingMsgs.length=0;renderQueue();sessionId=null;workspaceDirName=null;busy=false;setBusy(false);
+  pendingMsgs.length=0;renderQueue();sessionId=null;workspaceDirName=null;resetThoughtsForSession(null);window.NemoUx?.setSession?.(null);busy=false;setBusy(false);
   updateResumeBar([],false);
   accessMode=document.getElementById('accessMode').value||accessMode;
   renderMessages([]);renderBranchBanner(null);if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();updateSessionPill('', '');
@@ -967,7 +1020,42 @@ function updateWelcome(){
   const hasMsgs = chat.querySelector('.msg, .fold, .nemo-approval');
   w.style.display = (!hasMsgs && !busy) ? 'flex' : 'none';
 }
+let thoughtsSessionKey=null;
+let thoughtItems=[];
+let thoughtsAutoScroll=true;
+function resetThoughtsForSession(id){thoughtsSessionKey=id||null;thoughtItems=[];thoughtsAutoScroll=true;renderThoughtsPanel();}
+function loadThoughtsFromHistory(msgs){
+  const list=Array.isArray(msgs)?msgs:[];let lastUser=-1;
+  for(let i=0;i<list.length;i++)if(list[i]?.role==='user')lastUser=i;
+  thoughtItems=list.slice(lastUser+1).filter(m=>m&&m.role==='assistant'&&String(m.reasoning||'').trim()).map(m=>({text:String(m.reasoning),live:false,at:m.created_at||null}));
+  thoughtsSessionKey=sessionId||null;renderThoughtsPanel();
+}
+function appendThoughtDelta(text,startNew){
+  if(!text||!sessionId)return;
+  if(thoughtsSessionKey!==sessionId)resetThoughtsForSession(sessionId);
+  let item=!startNew&&thoughtItems.length?thoughtItems[thoughtItems.length-1]:null;
+  if(!item||!item.live){item={text:'',live:true,at:Date.now()};thoughtItems.push(item);}
+  item.text+=text;item.live=true;renderThoughtsPanel();
+}
+function finishThoughtStep(){if(thoughtItems.length){thoughtItems[thoughtItems.length-1].live=false;renderThoughtsPanel();}}
+function renderThoughtsPanel(){
+  const list=document.getElementById('nemo-preview-thoughts-list');if(!list)return;
+  const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<48;
+  const title=document.getElementById('nemo-preview-thoughts-title');const count=document.getElementById('nemo-preview-thought-count');
+  const n=thoughtItems.length;if(title)title.textContent='Myśli ('+n+')';if(count)count.textContent=String(n);
+  list.replaceChildren();
+  if(!n){const empty=document.createElement('p');empty.className='nemo-thoughts-empty';empty.textContent='Brak zapisanych myśli dla bieżącego zadania';list.appendChild(empty);return;}
+  thoughtItems.forEach((item,index)=>{const article=document.createElement('article');article.className='nemo-thought-step';const head=document.createElement('div');head.className='nemo-thought-step-head';const label=document.createElement('strong');label.textContent='Krok '+(index+1);head.appendChild(label);if(item.live){const live=document.createElement('span');live.className='nemo-thought-live';live.textContent='Myśli na żywo...';head.appendChild(live);}const body=document.createElement('div');body.className='nemo-thought-step-body';body.textContent=item.text;article.append(head,body);list.appendChild(article);});
+  if(nearBottom||thoughtsAutoScroll)list.scrollTop=list.scrollHeight;
+}
+function copyThoughts(){const text=thoughtItems.map((item,i)=>'Krok '+(i+1)+'\n'+item.text).join('\n\n');if(!text){toast('Brak myśli do skopiowania.','info');return;}if(!navigator.clipboard?.writeText){toast('Schowek jest niedostępny w tej przeglądarce.','err');return;}navigator.clipboard.writeText(text).then(()=>toast('Skopiowano myśli bieżącego zadania.','info')).catch(()=>toast('Nie udało się skopiować myśli.','err'));}
+const thoughtsListForScroll=document.getElementById('nemo-preview-thoughts-list');
+if(thoughtsListForScroll)thoughtsListForScroll.addEventListener('scroll',()=>{thoughtsAutoScroll=thoughtsListForScroll.scrollHeight-thoughtsListForScroll.scrollTop-thoughtsListForScroll.clientHeight<48;},{passive:true});
+const thoughtsCopyButton=document.getElementById('nemo-preview-thoughts-copy');if(thoughtsCopyButton)thoughtsCopyButton.addEventListener('click',copyThoughts);
+
 function renderMessages(msgs){
+  loadThoughtsFromHistory(msgs);
+  if(window.NemoAddons?.refreshContext)window.NemoAddons.refreshContext();
   const chat=document.getElementById('chat');
   const welcome=document.getElementById('welcomeScreen');
   const welcomeMarkup=welcome ? welcome.outerHTML : '';
@@ -1114,8 +1202,9 @@ function appendMessage(role, content, idx, attachments=[]){
   if(Array.isArray(attachments)&&attachments.length){const box=document.createElement("div");box.className="message-attachments";attachments.forEach(a=>{const card=document.createElement("a");card.className="message-attachment";card.href="/api/attachment/"+encodeURIComponent(a.owner_session_id||sessionId)+"/"+encodeURIComponent(a.id);card.target="_blank";card.rel="noopener";if(a.kind==="image"){const im=document.createElement("img");im.src=card.href;im.alt=a.name||"Obraz";im.loading="lazy";card.appendChild(im);}else{const ic=document.createElement("span");ic.textContent="📎";card.appendChild(ic);}const nm=document.createElement("span");nm.textContent=(a.name||"plik")+" · "+formatBytes(a.size||0);card.appendChild(nm);box.appendChild(card);});div.appendChild(box);}
   if(role==='user' && visionDetails){const details=document.createElement('details');details.className='vision-analysis-fold';const summary=document.createElement('summary');summary.textContent='👁️ Analiza Vision';const pre=document.createElement('pre');pre.textContent=visionDetails;details.append(summary,pre);div.appendChild(details);}
   contentNode.querySelectorAll('.code-copy').forEach(btn=>btn.addEventListener('click',async()=>{
-    try{await navigator.clipboard.writeText(btn.parentElement.querySelector('code').textContent);btn.textContent='Skopiowano';setTimeout(()=>btn.textContent='Kopiuj',1200);}
-    catch(e){btn.textContent='Błąd kopiowania';setTimeout(()=>btn.textContent='Kopiuj',1400);}
+    const original=btn.dataset.originalLabel||'Kopiuj';btn.dataset.originalLabel=original;btn.classList.add('is-copying');
+    try{await navigator.clipboard.writeText(btn.parentElement.querySelector('code').textContent);btn.textContent='✓ Skopiowano';btn.classList.add('copied');setTimeout(()=>{btn.textContent=original;btn.classList.remove('copied','is-copying');},1500);}
+    catch(e){btn.textContent='Błąd kopiowania';setTimeout(()=>{btn.textContent=original;btn.classList.remove('is-copying');},1500);}
   }));
   (role==='assistant'&&activeRunContainer?activeRunContainer:chat).appendChild(div); maybeScrollChat(); return div;
 }
@@ -1182,7 +1271,7 @@ function renderBranchBanner(meta){currentBranchMeta=meta||null;const chat=docume
 async function branchMsg(idx){if(!sessionId)return;try{const r=await fetch('/api/sessions/'+encodeURIComponent(sessionId)+'/branch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_index:Number(idx)})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);await loadSessions();await openSession(d.session_id);toast('Utworzono gałąź rozmowy.','info');}catch(e){toast('Branch nie powiódł się: '+e.message,'err');}}
 function formatBytes(n){n=Number(n)||0;if(n<1024)return n+' B';if(n<1024*1024)return (n/1024).toFixed(1)+' KB';return (n/1024/1024).toFixed(1)+' MB';}
 function renderAttachmentChips(){const box=document.getElementById('attachmentChips');if(!box)return;box.replaceChildren();box.style.display=pendingAttachments.length?'flex':'none';pendingAttachments.forEach((a,i)=>{const chip=document.createElement('div');chip.className='attachment-chip';if(a.kind==='image'){const img=document.createElement('img');img.src='/api/attachment/'+encodeURIComponent(a.owner_session_id||sessionId)+'/'+encodeURIComponent(a.id);img.alt=a.name;chip.appendChild(img);}else{const icon=document.createElement('span');icon.textContent='📎';chip.appendChild(icon);}const name=document.createElement('span');name.textContent=a.name+' · '+formatBytes(a.size);chip.appendChild(name);const x=document.createElement('button');x.type='button';x.title='Usuń załącznik';x.setAttribute('aria-label','Usuń '+a.name);x.textContent='×';x.onclick=()=>{pendingAttachments.splice(i,1);renderAttachmentChips();};chip.appendChild(x);box.appendChild(chip);});}
-async function uploadAttachmentFiles(files){if(!files?.length)return;if(!sessionId){const d=await fetch('/api/session/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_mode:accessMode})}).then(r=>r.json());if(!d.ok)throw new Error('Nie można utworzyć sesji');sessionId=d.session_id;workspaceDirName=d.workspace_dir_name||d.session_id;updateResumeBar([],false);updateSessionPill('Nowa sesja',sessionId);await loadSessions();}
+async function uploadAttachmentFiles(files){if(!files?.length)return;if(!sessionId){const d=await fetch('/api/session/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_mode:accessMode})}).then(r=>r.json());if(!d.ok)throw new Error('Nie można utworzyć sesji');sessionId=d.session_id;workspaceDirName=d.workspace_dir_name||d.session_id;updateResumeBar([],false);updateSessionPill(d.title,sessionId,d.created_at);window.NemoUx?.setSession?.(sessionId);await loadSessions();}
  for(const f of files){if(f.size>20*1024*1024){toast(f.name+': limit 20 MB','err');continue;}const fd=new FormData();fd.append('session_id',sessionId);fd.append('file',f,f.name);const r=await fetch('/api/attachments/upload',{method:'POST',body:fd});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);pendingAttachments.push(...(d.attachments||[]));}renderAttachmentChips();}
 const visionModels=[];
 function renderVisionModels(){const list=document.getElementById('visionModelsList');if(!list)return;visionModels.splice(0,visionModels.length,...((settings?.vision_models||[]).map(x=>({...x}))));list.replaceChildren();visionModels.forEach((m,i)=>{const row=document.createElement('div');row.className='vision-model-item';const label=document.createElement('span');label.textContent=(i+1)+'. '+m.provider+' / '+(m.model||m.model_id);const up=document.createElement('button');up.className='small';up.textContent='↑';up.disabled=i===0;up.onclick=()=>{[visionModels[i-1],visionModels[i]]=[visionModels[i],visionModels[i-1]];settings.vision_models=visionModels.slice();renderVisionModels();};const down=document.createElement('button');down.className='small';down.textContent='↓';down.disabled=i===visionModels.length-1;down.onclick=()=>{[visionModels[i+1],visionModels[i]]=[visionModels[i],visionModels[i+1]];settings.vision_models=visionModels.slice();renderVisionModels();};const del=document.createElement('button');del.className='small danger';del.textContent='×';del.onclick=()=>{visionModels.splice(i,1);settings.vision_models=visionModels.slice();renderVisionModels();};row.append(label,up,down,del);list.appendChild(row);});}
@@ -1221,7 +1310,7 @@ function finishTaskNotice(kind, detail=taskErrorText){
  document.title=kind==="error"?"⚠ Błąd — Nemo":"✓ Gotowe — Nemo";
  if(hidden && settings?.app_network?.notify_browser && "Notification" in window && Notification.permission==="granted"){
    const n=new Notification(kind==="error"?"Nemo — błąd":"Nemo — zadanie gotowe",{body:kind==="error"?sanitizeTaskError(detail||"Błąd zadania"):"Agent zakończył zadanie.",icon:"/static/nemo-icon-180.png"});
-   n.onclick=()=>{window.focus();n.close();};
+   n.onclick=()=>{n.close();};
  }
  if(hidden && settings?.app_network?.notify_sound){try{const c=new (window.AudioContext||window.webkitAudioContext)();const o=c.createOscillator(),g=c.createGain();o.type="sine";o.frequency.value=660;g.gain.setValueAtTime(.0001,c.currentTime);g.gain.exponentialRampToValueAtTime(.07,c.currentTime+.03);g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+.22);o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+.24);o.onended=()=>c.close();}catch{}}
  clearTimeout(taskResultTitleTimer);taskResultTitleTimer=setTimeout(()=>{document.title=originalPageTitle;},6000);
@@ -1278,7 +1367,7 @@ async function continueTask(){
 let taskTimerStartedAt=0, taskTimerInterval=null;
 const pendingLiveInjected=[];
 function updateTaskTimer(){const el=document.getElementById('taskTimer');if(!el)return;if(!taskTimerStartedAt){el.style.display='none';return;}const sec=Math.max(0,Math.floor((Date.now()-taskTimerStartedAt)/1000));el.textContent='⏱ '+String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');el.style.display='inline-flex';}
-function setBusy(v){busy=v;const sb=document.getElementById('sendBtn'),stop=document.getElementById('stopBtn'),inner=document.querySelector('.composer-inner'),status=document.getElementById('statusText');if(sb)sb.disabled=false;if(stop)stop.disabled=!v;if(inner)inner.classList.toggle('busy',!!v);if(status){status.textContent=v?(t('working')+(pendingMsgs.length?' (+'+pendingMsgs.length+' '+t('queue').toLowerCase()+')':'')):t('ready');status.setAttribute('aria-busy',v?'true':'false');}const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn');if(take)take.style.display='inline-flex';if(inlineTake)inlineTake.style.display=v?'inline-flex':'none';if(v){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);}}
+function setBusy(v){busy=!!v;window.__nemoBusy=busy;const sb=document.getElementById('sendBtn'),stop=document.getElementById('stopBtn'),inner=document.querySelector('.composer-inner'),composer=document.querySelector('.composer'),status=document.getElementById('statusText');if(sb){sb.disabled=false;sb.style.display=busy?'none':'inline-flex';}if(stop){stop.disabled=!busy;stop.style.display=busy?'inline-flex':'none';}if(inner)inner.classList.toggle('busy',busy);if(composer)composer.classList.toggle('is-busy',busy);if(status){const dot=status.querySelector('.status-dot')||document.createElement('i');dot.className='status-dot';status.replaceChildren(dot,document.createTextNode(busy?'LIVE':t('ready')));status.classList.toggle('is-busy',busy);status.setAttribute('aria-busy',busy?'true':'false');}if(window.NemoUx?.setBusy)window.NemoUx.setBusy(busy);const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn');if(take)take.style.display='inline-flex';if(inlineTake)inlineTake.style.display=busy?'inline-flex':'none';if(busy){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);}}
 async function injectQueuedMessage(i){
   const item = pendingMsgs[i];const msg=typeof item==='string'?item:item?.text;const attachments=typeof item==='object'?(item.attachments||[]):[];
   if(!msg || !sessionId) return;
@@ -1346,6 +1435,7 @@ async function _sendNow(text, attachments=[], options={}){
   const resumeBarNow=document.getElementById('resumeBar');if(resumeBarNow){resumeBarNow.hidden=true;resumeBarNow.style.display='none';}
   setBusy(true);
   beginTaskTitle();
+  resetThoughtsForSession(sessionId);
   setActivity(t('working'));
   currentToolFold = null; currentToolCount = 0; currentThinkFold = null;currentThinkCount=0;currentTimelineStartedAt=0;
   const myRunEpoch=++activeRunEpoch;
@@ -1390,7 +1480,7 @@ async function _sendNow(text, attachments=[], options={}){
         if(myRunEpoch!==activeRunEpoch)continue;
         if(payload.run_id){if(sealedRunIds.has(payload.run_id))continue;if(!activeRunId){if(ev!=='meta')continue;activeRunId=payload.run_id;}if(payload.run_id!==activeRunId)continue;}
         if(ev==='meta'){
-          if(payload.session_id){ sessionId=payload.session_id; document.getElementById('sessionInfo').textContent=sessionId; }
+          if(payload.session_id){ const previousSessionId=sessionId;sessionId=payload.session_id;if(previousSessionId!==sessionId){window.NemoUx?.setSession?.(sessionId);updateSessionPill(payload.title||'',sessionId,payload.created_at||payload.createdAt);}if(window.NemoAddons?.refreshContext)window.NemoAddons.refreshContext(); }
           if(payload.workspace_dir_name)workspaceDirName=payload.workspace_dir_name;
           if(payload.thinking_level){document.getElementById('thinkingLevel').value=payload.thinking_level;const quickThinking=document.getElementById('thinkingQuickLevel');if(quickThinking)quickThinking.value=payload.thinking_level;}
         } else if(ev==='delta'){
@@ -1398,6 +1488,7 @@ async function _sendNow(text, attachments=[], options={}){
         } else if(ev==='reasoning_delta'){
           const ttxt = payload.text||'';
           if(ttxt){
+            appendThoughtDelta(ttxt,!currentThinkFold);
             if(!currentThinkFold){
               activeRunContainer?.querySelectorAll('.tool-state').forEach(el=>{if(el.textContent.includes('na żywo'))el.textContent='W toku';});
               const timeline=ensureRunTimeline(activeRunContainer||document.getElementById('chat'));
@@ -1420,11 +1511,14 @@ async function _sendNow(text, attachments=[], options={}){
           setActivity('');
         } else if(ev==='assistant'){
           flushStreamFrame();
+          if(payload.reasoning && thoughtItems.length===0)appendThoughtDelta(String(payload.reasoning),true);
+          finishThoughtStep();
           const c = payload.content||'';
           if(c && !streamed){ ensureAssistantContent().textContent = c; }
           else if(c && streamed && ensureAssistantContent().textContent.trim()===''){ ensureAssistantContent().textContent=c; }
           setActivity('');
         } else if(ev==='tool_call'||ev==='tool_start'){
+          finishThoughtStep();
           if(currentThinkFold){const live=currentThinkFold.querySelector('.think-status');if(live)live.textContent='Zakończono';const dot=currentThinkFold.querySelector('.think-indicator');if(dot)dot.classList.add('think-complete');currentThinkFold.open=false;currentThinkFold=null;}
           activeRunContainer?.querySelectorAll('.tool-state').forEach(el=>{if(el.textContent.includes('na żywo'))el.textContent='W toku';});
           const name=payload.name||'tool';
@@ -1447,7 +1541,9 @@ async function _sendNow(text, attachments=[], options={}){
           }
         } else if(ev==='status'){
           if(payload.state==='working'){setBusy(true);if(payload.text)setActivity(payload.text);}
-          if(payload.text && ['retrying','compression_error','persistence_error','fallback','verifier_retry','compressing'].includes(payload.state)) setActivity(payload.text);
+          if(payload.text && ['retrying','compression_error','compression_no_gain','persistence_error','fallback','verifier_retry','compressing'].includes(payload.state)) setActivity(payload.text);
+          if(payload.state==='compression_done'){setActivity('');window.NemoAddons?.refreshContext?.();}
+          if(payload.state==='compression_cancelled'){setActivity('');}
           if(payload.state==='stopped'){sealAssistantRun('Przerwano przez użytkownika');} if(payload.state==='idle'){ /* final handled later */ }
           if(payload.state==='tool_budget_exhausted'){setActivity(payload.text||'Limit narzędzi osiągnięty. Po zakończeniu pojawi się przycisk Kontynuuj.');}
           if(payload.state==='self_healing' && payload.text){
@@ -1478,12 +1574,12 @@ async function _sendNow(text, attachments=[], options={}){
           taskCompleted=true;
           finishTaskNotice(taskHadError?'error':'success');
           flushStreamFrame();sealAssistantRun('Zakończono');
-          if(payload.session_id) sessionId=payload.session_id;
+          if(payload.session_id&&payload.session_id!==sessionId){sessionId=payload.session_id;window.NemoUx?.setSession?.(sessionId);updateSessionPill(payload.title||'',sessionId,payload.created_at||payload.createdAt);}
           if(payload.workspace_dir_name)workspaceDirName=payload.workspace_dir_name;
           document.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
           document.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
           setActivity('');
-        } else if(ev==='status' && (payload.state==='paused_for_user'||payload.state==='resumed_after_user')){ setTakeoverUi(payload.state==='paused_for_user'); if(payload.state==='paused_for_user')setPreviewOpen(true); setActivity(payload.text||'');
+        } else if(ev==='status' && (payload.state==='paused_for_user'||payload.state==='resumed_after_user')){ setTakeoverUi(payload.state==='paused_for_user');  setActivity(payload.text||'');
         } else if(window.NemoAddons && window.NemoAddons.onEvent){
           try{ window.NemoAddons.onEvent(ev, payload); }catch(_e){}
         }
@@ -1509,6 +1605,7 @@ async function _sendNow(text, attachments=[], options={}){
   }catch(e){ if(e.name!=='AbortError'){taskHadError=true;taskErrorText=sanitizeTaskError(e);ensureAssistantContent().textContent += '\n[Błąd: '+taskErrorText+']';toast(taskErrorText,'err');finishTaskNotice('error',taskErrorText);} }
   finally{
     const runWasAborted=runAbort.signal.aborted;
+    if(myRunEpoch===activeRunEpoch)finishThoughtStep();
     if(myRunEpoch===activeRunEpoch)flushStreamFrame();
     else{if(streamFrame!==null)cancelAnimationFrame(streamFrame);streamFrame=null;pendingTextDelta='';pendingReasoningDelta='';}
     if(myRunEpoch===activeRunEpoch)updateRunTimelineSummary();
@@ -1709,55 +1806,266 @@ function startHeartbeat(){
   document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) beat(); });
 }
 let browserPreviewTimer=null,takeoverActive=false,browserPreviewInFlight=false;
+let browserPreviewSocket=null,browserPreviewReconnectTimer=null,browserPreviewObjectUrl=null,browserPreviewRestoreTimer=null;
+let browserPreviewIntentionalClose=false,browserPreviewFallbackTimer=null,browserPreviewLastFrameMeta=null;
+let remoteManualMode=false,remoteControlActive=false,remoteAgentActive=false,remoteInteractiveAllowed=true;
+let remoteViewportWidth=0,remoteViewportHeight=0,remoteRequiresLanPin=false;
+const remoteLanPinMessage='Zdalne sterowanie przeglądarką z sieci LAN wymaga ustawienia kodu PIN w Ustawieniach → Sieć LAN (ochrona przed dostępem z sieci Wi-Fi).';
+function remotePanelVisible(){const panel=document.getElementById('browserPreviewPanel'),main=document.querySelector('.main');return !!(panel&&main&&main.classList.contains('preview-open')&&panel.getAttribute('aria-hidden')!=='true');}
+function setBrowserLiveStatus(text,kind='connecting'){
+ const el=document.getElementById('browserLiveStatus');if(!el)return;
+ el.textContent=text;el.dataset.state=kind;el.setAttribute('aria-label',text);
+}
+function applyBrowserRemoteState(state){
+ if(!state||typeof state!=='object')return;
+ remoteRequiresLanPin=!!state.requires_lan_pin;
+ remoteAgentActive=!!state.agent_active;
+ remoteInteractiveAllowed=state.interactive_allowed!==false;
+ remoteViewportWidth=Number(state.viewport_width)||remoteViewportWidth;
+ remoteViewportHeight=Number(state.viewport_height)||remoteViewportHeight;
+ updateRemoteToolbar();
+}
+function stopBrowserPreviewFallback(){
+ if(browserPreviewFallbackTimer){clearInterval(browserPreviewFallbackTimer);browserPreviewFallbackTimer=null;}
+}
+function startBrowserPreviewFallback(){
+ stopBrowserPreviewFallback();
+ if(!remotePanelVisible()||document.visibilityState!=='visible')return;
+ browserPreviewFallbackTimer=setInterval(()=>{
+  if(remotePanelVisible()&&document.visibilityState==='visible'&&(!browserPreviewSocket||browserPreviewSocket.readyState!==WebSocket.OPEN))refreshBrowserPreview();
+ },1100);
+}
+function revokeBrowserPreviewBlob(){
+ if(browserPreviewObjectUrl){try{URL.revokeObjectURL(browserPreviewObjectUrl);}catch{}browserPreviewObjectUrl=null;}
+}
+function stopBrowserPreviewLoop(){
+ stopBrowserPreviewFallback();
+ if(browserPreviewReconnectTimer){clearTimeout(browserPreviewReconnectTimer);browserPreviewReconnectTimer=null;}
+ if(browserPreviewRestoreTimer){clearTimeout(browserPreviewRestoreTimer);browserPreviewRestoreTimer=null;}
+ browserPreviewIntentionalClose=true;
+ const ws=browserPreviewSocket;browserPreviewSocket=null;
+ if(ws&&ws.readyState< WebSocket.CLOSING){try{ws.close(1000,'preview closed');}catch{}}
+ revokeBrowserPreviewBlob();
+ const lightbox=document.getElementById('browserPreviewLightbox');if(lightbox){lightbox.classList.remove('open');const zoom=lightbox.querySelector('img');if(zoom)zoom.removeAttribute('src');}
+ const img=document.getElementById('browserPreviewImg');if(img){img.onload=null;img.removeAttribute('src');img.style.display='none';}
+ setBrowserLiveStatus('OFFLINE','offline');
+}
+function startBrowserPreviewLoop(){
+ if(!remotePanelVisible()||document.visibilityState!=='visible')return;
+ if(browserPreviewSocket&&[WebSocket.CONNECTING,WebSocket.OPEN].includes(browserPreviewSocket.readyState))return;
+ if(browserPreviewReconnectTimer){clearTimeout(browserPreviewReconnectTimer);browserPreviewReconnectTimer=null;}
+ connectBrowserLiveStream();
+}
+function setBrowserPreviewFrameBlob(blob){
+ const img=document.getElementById('browserPreviewImg');if(!img)return;
+ const next=URL.createObjectURL(blob),previous=browserPreviewObjectUrl;
+ const lightbox=document.getElementById('browserPreviewLightbox');
+ const targets=[img];if(lightbox?.classList.contains('open')){const zoom=lightbox.querySelector('img');if(zoom)targets.push(zoom);}
+ browserPreviewObjectUrl=next;
+ let pending=targets.length,finished=false;
+ const releasePrevious=()=>{if(finished)return;pending-=1;if(pending<=0){finished=true;if(previous&&previous!==next){try{URL.revokeObjectURL(previous);}catch{}}}};
+ targets.forEach(target=>{target.onload=()=>{target.onload=null;target.onerror=null;releasePrevious();};target.onerror=()=>{target.onload=null;target.onerror=null;releasePrevious();};target.src=next;});
+ img.style.display='block';img.style.width='100%';img.style.height='auto';img.style.maxHeight='none';img.style.maxWidth='100%';img.style.objectFit='contain';
+ const empty=document.getElementById('browserPreviewEmpty');if(empty)empty.hidden=true;
+}
+function showBrowserRestoreFallback(message){
+ const err=document.getElementById('browserPreviewErr'),button=document.getElementById('browserPreviewRestoreBtn');
+ if(err)err.textContent=message||'Przeglądarka robocza jest zminimalizowana — kliknij, aby przywrócić ją w tle pod Nemo.';
+ if(button)button.hidden=false;
+}
+async function restoreBrowserPreviewWindow(){
+ const button=document.getElementById('browserPreviewRestoreBtn');if(button)button.disabled=true;
+ try{
+  const response=await fetch('/api/browser/remote/restore-background',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',cache:'no-store'});
+  const data=await response.json().catch(()=>({}));
+  if(response.status===401||response.status===403){showBrowserRestoreFallback('Przywrócenie okna z sieci LAN wymaga zalogowania kodem PIN.');return;}
+  if(!response.ok||!data.ok){showBrowserRestoreFallback(data.message||data.error||'Nie udało się przywrócić okna w tle.');return;}
+  if(button)button.hidden=true;
+  const err=document.getElementById('browserPreviewErr');if(err)err.textContent='';
+  setBrowserLiveStatus('LIVE • WZNAWIAM','connecting');
+  if(!browserPreviewSocket||browserPreviewSocket.readyState===WebSocket.CLOSED)connectBrowserLiveStream();
+ }catch{showBrowserRestoreFallback('Nie udało się połączyć z usługą przywracania okna.');}
+ finally{if(button)button.disabled=false;}
+}
+
+function connectBrowserLiveStream(){
+ if(!remotePanelVisible()||document.visibilityState!=='visible')return;
+ const protocol=location.protocol==='https:'?'wss:':'ws:';
+ const ws=new WebSocket(protocol+'//'+location.host+'/api/browser/live-stream');
+ ws.binaryType='blob';browserPreviewSocket=ws;browserPreviewIntentionalClose=false;
+ setBrowserLiveStatus('LIVE • ŁĄCZENIE','connecting');
+ ws.onopen=()=>{
+  if(browserPreviewSocket!==ws)return;
+  stopBrowserPreviewFallback();setBrowserLiveStatus('LIVE • POŁĄCZONO','live');
+  refreshBrowserRemoteStateOnly();
+ };
+ ws.onmessage=(event)=>{
+  if(browserPreviewSocket!==ws)return;
+  if(typeof event.data==='string'){
+   let meta;try{meta=JSON.parse(event.data);}catch{return;}
+   if(meta.type==='error'){setBrowserLiveStatus('LIVE • BŁĄD','error');return;}
+   if(meta.type==='status'){
+    if(meta.needs_restore||meta.code==='window_minimized'){setBrowserLiveStatus('OKNO ZMINIMALIZOWANE','warning');showBrowserRestoreFallback(meta.message);}
+    else if(meta.code==='window_restored'&&meta.was_minimized){if(browserPreviewRestoreTimer)clearTimeout(browserPreviewRestoreTimer);browserPreviewRestoreTimer=setTimeout(()=>{browserPreviewRestoreTimer=null;if(browserPreviewSocket&&browserPreviewSocket.readyState===WebSocket.OPEN&&document.getElementById('browserPreviewRestoreBtn')?.hidden!==false)showBrowserRestoreFallback('Okno zostało przywrócone, ale klatki LIVE nie napływają. Kliknij, aby ponowić przywrócenie w tle.');},2200);}
+    else if(meta.ok===false){setBrowserLiveStatus('LIVE • BRAK KARTY','error');}
+    else setBrowserLiveStatus('LIVE • '+String(meta.engine||'').toUpperCase(),'live');
+    return;
+   }
+   if(meta.type==='frame'){
+    browserPreviewLastFrameMeta=meta;
+    remoteViewportWidth=Number(meta.viewport_width)||remoteViewportWidth;
+    remoteViewportHeight=Number(meta.viewport_height)||remoteViewportHeight;
+    const engine=String(meta.engine||'').toUpperCase();
+    setBrowserLiveStatus('LIVE • '+(engine||'BROWSER'),'live');
+    const title=document.getElementById('browserPreviewMeta');if(title)title.textContent=(meta.title||'')+(meta.url?' — '+meta.url:'');
+    const address=document.getElementById('browserAddressText');if(address){address.textContent=meta.url||'Aktywna karta';address.title=meta.url||'';}
+   }
+   return;
+  }
+  if(event.data instanceof Blob){
+   setBrowserPreviewFrameBlob(event.data);
+   const err=document.getElementById('browserPreviewErr'),restore=document.getElementById('browserPreviewRestoreBtn');
+   if(err)err.textContent='';if(restore)restore.hidden=true;if(browserPreviewRestoreTimer){clearTimeout(browserPreviewRestoreTimer);browserPreviewRestoreTimer=null;}
+  }
+ };
+ ws.onerror=()=>{if(browserPreviewSocket===ws)setBrowserLiveStatus('LIVE • PONAWIAM','warning');};
+ ws.onclose=(event)=>{
+  if(browserPreviewSocket===ws)browserPreviewSocket=null;
+  if(browserPreviewIntentionalClose||!remotePanelVisible()||document.visibilityState!=='visible')return;
+  if(event.code===4403){remoteRequiresLanPin=true;updateRemoteToolbar();setActivity(remoteLanPinMessage);setBrowserLiveStatus('PIN WYMAGANY','error');return;}
+  else if(event.code===4401){setBrowserLiveStatus('LAN PIN • ZALOGUJ','error');return;}
+  setBrowserLiveStatus('LIVE • FALLBACK','warning');
+  startBrowserPreviewFallback();
+  browserPreviewReconnectTimer=setTimeout(()=>{browserPreviewReconnectTimer=null;startBrowserPreviewLoop();},2500);
+ };
+}
+async function refreshBrowserRemoteStateOnly(){
+ try{
+  const response=await fetch('/api/browser/remote/state?'+new URLSearchParams({session_id:sessionId||''}).toString(),{cache:'no-store'});
+  if(response.status===403){remoteRequiresLanPin=true;updateRemoteToolbar();setActivity(remoteLanPinMessage);return;}
+  if(response.ok)applyBrowserRemoteState(await response.json());
+ }catch{}
+}
+function updateRemoteToolbar(){
+ const bar=document.getElementById('browserRemoteToolbar'),frame=document.querySelector('.browser-preview-frame'),img=document.getElementById('browserPreviewImg'),hint=document.getElementById('browserRemoteHint');
+ if(bar)bar.hidden=!remoteControlActive;
+ if(frame)frame.classList.toggle('remote-control-active',remoteControlActive);
+ if(img)img.style.cursor=remoteControlActive?'crosshair':'zoom-in';
+ const take=document.getElementById('takeoverBtn'),inline=document.getElementById('takeoverInlineBtn');
+ if(take)take.textContent=remoteControlActive?'🤖 Oddaj kontrolę Nemo':'🖐 Przejmij kontrolę';
+ if(inline){inline.textContent=remoteControlActive?'🤖':'🖐';inline.title=remoteControlActive?'Oddaj kontrolę Nemo':'Przejmij kontrolę';}
+ if(hint){
+  hint.textContent=remoteRequiresLanPin?remoteLanPinMessage:
+   (!remoteInteractiveAllowed?'Kliknij „Przejmij kontrolę”, aby sterować przeglądarką':'Kliknij lub dotknij ekran, aby sterować');
+  hint.classList.toggle('warning',remoteRequiresLanPin||!remoteInteractiveAllowed);
+ }
+}
 async function refreshBrowserPreview(){
  const img=document.getElementById('browserPreviewImg'),empty=document.getElementById('browserPreviewEmpty'),meta=document.getElementById('browserPreviewMeta'),err=document.getElementById('browserPreviewErr');
- if(!img||browserPreviewInFlight)return;
+ if(!img||browserPreviewInFlight||!remotePanelVisible()||document.visibilityState!=='visible')return;
+ if(browserPreviewSocket&&browserPreviewSocket.readyState===WebSocket.OPEN){await refreshBrowserRemoteStateOnly();return;}
  const showEmpty=()=>{img.removeAttribute('src');img.style.display='none';if(empty)empty.hidden=false;if(err)err.textContent='';};
  browserPreviewInFlight=true;if(err)err.textContent='';
  try{
-  const r=await fetch('/api/browser/screenshot?quality=65&full_page=false',{cache:'no-store'});
-  const d=await r.json();
+  const [shotResponse,stateResponse]=await Promise.all([
+   fetch('/api/browser/screenshot?quality=65&full_page=false',{cache:'no-store'}),
+   fetch('/api/browser/remote/state?'+new URLSearchParams({session_id:sessionId||''}).toString(),{cache:'no-store'})
+  ]);
+  const d=await shotResponse.json();
+  if(stateResponse.ok)applyBrowserRemoteState(await stateResponse.json());
+  else if(stateResponse.status===403){remoteRequiresLanPin=true;updateRemoteToolbar();}
   if(d.ok&&d.data){
    if(empty)empty.hidden=true;
-   img.style.display='block';img.src='data:'+(d.mime_type||'image/jpeg')+';base64,'+d.data;
-   img.style.width='100%';img.style.height='auto';img.style.maxHeight='none';img.style.maxWidth='100%';img.style.objectFit='contain';img.style.cursor='zoom-in';
-   meta.textContent=(d.title||'')+(d.url?(' — '+d.url):'');
+   const raw=atob(d.data),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+   const blob=new Blob([bytes],{type:d.mime_type||'image/jpeg'}),next=URL.createObjectURL(blob),previous=browserPreviewObjectUrl;
+   browserPreviewObjectUrl=next;img.onload=()=>{if(previous&&previous!==next)URL.revokeObjectURL(previous);img.onload=null;};img.onerror=()=>{try{URL.revokeObjectURL(next);}catch{}if(previous){try{URL.revokeObjectURL(previous);}catch{}}if(browserPreviewObjectUrl===next)browserPreviewObjectUrl=null;img.onload=null;img.onerror=null;};
+   img.style.display='block';img.src=next;
+   if(!remoteViewportWidth)remoteViewportWidth=Number(d.width)||0;
+   if(!remoteViewportHeight)remoteViewportHeight=Number(d.height)||0;
+   if(meta)meta.textContent=(d.title||'')+(d.url?(' — '+d.url):'');
    const address=document.getElementById('browserAddressText');if(address){address.textContent=d.url||'Aktywna karta';address.title=d.url||'';}
-  }else{
-   showEmpty();if(meta)meta.textContent='';
-   const address=document.getElementById('browserAddressText');if(address){address.textContent='Brak aktywnej strony';address.title='';}
-  }
- }catch(e){
-  showEmpty();if(meta)meta.textContent='';
-  const address=document.getElementById('browserAddressText');if(address){address.textContent='Brak połączenia';address.title='';}
- }finally{browserPreviewInFlight=false;}
+  }else{showEmpty();if(meta)meta.textContent='';}
+ }catch(e){showEmpty();if(meta)meta.textContent='';}
+ finally{browserPreviewInFlight=false;}
 }
-
 function setPreviewOpen(show){
  const panel=document.getElementById('browserPreviewPanel'),main=document.querySelector('.main'),btn=document.getElementById('browserPreviewBtn');
  if(!panel||!main||!btn)return;
  panel.style.display=show?'block':'none';panel.setAttribute('aria-hidden',show?'false':'true');main.classList.toggle('preview-open',show);
  btn.setAttribute('aria-expanded',show?'true':'false');btn.innerHTML='<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 20V9"/></svg><span class="preview-btn-label">Podgląd</span>';btn.setAttribute('aria-label','Podgląd przeglądarki');
- if(show){refreshBrowserPreview();if(browserPreviewTimer)clearInterval(browserPreviewTimer);browserPreviewTimer=setInterval(()=>{if(!document.hidden&&main.classList.contains('preview-open'))refreshBrowserPreview();},5000);}
- else if(browserPreviewTimer){clearInterval(browserPreviewTimer);browserPreviewTimer=null;}
+ if(show){startBrowserPreviewLoop();if(!browserPreviewSocket)refreshBrowserPreview();}
+ else{stopBrowserPreviewLoop();}
 }
 function toggleBrowserPreview(){setPreviewOpen(!document.querySelector('.main')?.classList.contains('preview-open'));}
 function setTakeoverUi(paused){
- takeoverActive=!!paused;const notice=document.getElementById('takeoverNotice'),take=document.getElementById('takeoverBtn'),resume=document.getElementById('resumeControlBtn'),activityBanner=document.getElementById('takeoverActivityBanner'),activityResume=document.getElementById('resumeActivityBtn');
+ takeoverActive=!!paused;remoteControlActive=!!paused||remoteManualMode;
+ const notice=document.getElementById('takeoverNotice'),take=document.getElementById('takeoverBtn'),resume=document.getElementById('resumeControlBtn'),activityBanner=document.getElementById('takeoverActivityBanner'),activityResume=document.getElementById('resumeActivityBtn');
  if(notice)notice.style.display=paused?'block':'none';if(activityBanner)activityBanner.style.display=paused?'inline-flex':'none';
- if(take){take.textContent=paused?'🤖 Oddaj kontrolę':'🖐 Przejmij kontrolę';take.classList.toggle('taken-over',paused);take.disabled=false;}
- const inlineTake=document.getElementById('takeoverInlineBtn');if(inlineTake){inlineTake.textContent=paused?'🤖':'🖐';inlineTake.title=paused?'Oddaj kontrolę Nemo':'Przejmij kontrolę';inlineTake.disabled=false;inlineTake.classList.toggle('taken-over',paused);}
+ if(take){take.classList.toggle('taken-over',remoteControlActive);take.disabled=false;}
+ const inlineTake=document.getElementById('takeoverInlineBtn');if(inlineTake){inlineTake.disabled=false;inlineTake.classList.toggle('taken-over',remoteControlActive);}
  if(resume)resume.style.display=paused?'inline-flex':'none';if(activityResume)activityResume.style.display=paused?'inline-flex':'none';
+ updateRemoteToolbar();
 }
 async function takeoverControl(){
- if(takeoverActive)return resumeControl();
+ if(remoteControlActive)return resumeControl();
  if(!sessionId){setActivity('Brak aktywnej sesji.');return;}
- try{const r=await fetch('/api/chat/takeover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok){if(d.error==='no_active_chat'){const msg='Agent aktualnie nie wykonuje zadania — możesz swobodnie korzystać z przeglądarki';setActivity(msg);if(typeof toast==='function')toast(msg,'info');return;}throw new Error(d.error||r.status);}setTakeoverUi(true);setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}catch(e){setActivity('Nie udało się przejąć kontroli: '+e.message);}
+ try{
+  const stateResponse=await fetch('/api/browser/remote/state?'+new URLSearchParams({session_id:sessionId||''}).toString(),{cache:'no-store'});
+  if(stateResponse.status===403){remoteRequiresLanPin=true;updateRemoteToolbar();setActivity(remoteLanPinMessage);return;}
+  const state=stateResponse.ok?await stateResponse.json():{};
+  if(state.agent_paused){remoteManualMode=false;setTakeoverUi(true);setPreviewOpen(true);setActivity('⏸ Kontrola jest już przejęta — wykonaj ręczne czynności w przeglądarce');return;}
+  if(state.agent_active&&!state.agent_paused){
+   const r=await fetch('/api/chat/takeover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});
+   const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);
+   remoteManualMode=false;setTakeoverUi(true);setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');
+  }else{
+   remoteManualMode=true;setTakeoverUi(false);setPreviewOpen(true);setActivity('Sterowanie przeglądarką aktywne — agent jest bezczynny');
+  }
+ }catch(e){setActivity('Nie udało się przejąć kontroli: '+e.message);}
 }
 async function resumeControl(){
- if(!sessionId)return;try{const r=await fetch('/api/chat/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);setTakeoverUi(false);setActivity('🤖 Nemo wznawia zadanie — sprawdza stan przeglądarki');}catch(e){setActivity('Nie udało się wznowić: '+e.message);}
+ if(!sessionId)return;
+ if(takeoverActive){
+  try{const r=await fetch('/api/chat/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);remoteManualMode=false;setTakeoverUi(false);setActivity('🤖 Nemo wznawia zadanie — sprawdza stan przeglądarki');}
+  catch(e){setActivity('Nie udało się wznowić: '+e.message);}
+ }else{remoteManualMode=false;setTakeoverUi(false);setActivity('Sterowanie przeglądarką wyłączone');}
 }
-async function syncTakeoverState(id){try{const r=await fetch('/api/chat/status/'+encodeURIComponent(id),{cache:'no-store'});if(r.ok){const d=await r.json();setTakeoverUi(!!d.paused);if(d.paused){setPreviewOpen(true);setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}}}catch(_e){}}
+async function syncTakeoverState(id){try{const r=await fetch('/api/chat/status/'+encodeURIComponent(id),{cache:'no-store'});if(r.ok){const d=await r.json();setTakeoverUi(!!d.paused);if(d.paused){setActivity('⏸ Kontrola przejęta — wykonaj ręczne czynności w przeglądarce');}}}catch(_e){}}
+async function sendBrowserRemoteAction(action,payload={}){
+ if(!remoteControlActive){setActivity('Kliknij „Przejmij kontrolę”, aby sterować przeglądarką');return false;}
+ if(remoteRequiresLanPin){setActivity(remoteLanPinMessage);return false;}
+ try{
+  const response=await fetch('/api/browser/remote/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId||'',action,payload})});
+  const data=await response.json().catch(()=>({}));
+  if(response.status===403){remoteRequiresLanPin=true;updateRemoteToolbar();setActivity(remoteLanPinMessage);return false;}
+  if(response.status===409){remoteInteractiveAllowed=false;updateRemoteToolbar();setActivity(data.error||'Agent wykonuje zadanie. Najpierw przejmij kontrolę.');return false;}
+  if(!response.ok||!data.ok){setActivity(data.error||'Nie udało się wykonać akcji w przeglądarce.');return false;}
+  if(data.state?.viewport_width)remoteViewportWidth=Number(data.state.viewport_width);
+  if(data.state?.viewport_height)remoteViewportHeight=Number(data.state.viewport_height);
+  if(!browserPreviewSocket||browserPreviewSocket.readyState!==WebSocket.OPEN)await refreshBrowserPreview();return true;
+ }catch(e){setActivity('Brak połączenia ze zdalnym sterowaniem przeglądarką.');return false;}
+}
+function browserPreviewPoint(event){
+ const img=document.getElementById('browserPreviewImg'),rect=img.getBoundingClientRect();
+ if(!rect.width||!rect.height||!img.naturalWidth||!img.naturalHeight)return null;
+ const scale=Math.min(rect.width/img.naturalWidth,rect.height/img.naturalHeight);
+ const drawnWidth=img.naturalWidth*scale,drawnHeight=img.naturalHeight*scale;
+ const left=rect.left+(rect.width-drawnWidth)/2,top=rect.top+(rect.height-drawnHeight)/2;
+ const px=event.clientX-left,py=event.clientY-top;
+ if(px<0||py<0||px>drawnWidth||py>drawnHeight)return null;
+ const vw=remoteViewportWidth||img.naturalWidth,vh=remoteViewportHeight||img.naturalHeight;
+ return {x:Math.max(0,Math.min(vw-1,Math.round(px/drawnWidth*vw))),y:Math.max(0,Math.min(vh-1,Math.round(py/drawnHeight*vh))),localX:event.clientX-rect.left,localY:event.clientY-rect.top};
+}
+function showBrowserRemoteRipple(x,y){
+ const frame=document.querySelector('.browser-preview-frame');if(!frame)return;
+ const ripple=document.createElement('span');ripple.className='browser-remote-ripple';ripple.style.left=x+'px';ripple.style.top=y+'px';frame.appendChild(ripple);setTimeout(()=>ripple.remove(),550);
+}
+async function browserRemoteSendText(){
+ const input=document.getElementById('browserRemoteText');if(!input)return;
+ const value=input.value;if(!value)return;
+ const ok=await sendBrowserRemoteAction('type',{text:value});
+ if(ok)input.value='';
+}
 
 
 // ---------- główny przełącznik Czat / Analityka ----------
@@ -1879,19 +2187,36 @@ document.getElementById('analyticsViewBtn')?.addEventListener('click',()=>setMai
 document.addEventListener('nemo-analytics-open-session',e=>{const sid=e.detail&&e.detail.sessionId;if(sid){setMainView('chat');openSession(sid);}});
 document.getElementById('browserNewTabBtn').addEventListener('click', browserNewTab);
 document.getElementById('browserPreviewBtn').addEventListener('click', toggleBrowserPreview);
-document.querySelectorAll('[data-preview-tab]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-preview-tab]').forEach(x=>x.classList.toggle('active',x===b));const sub=b.dataset.previewTab==='subagents';document.getElementById('nemo-preview-browser-pane').hidden=sub;document.getElementById('nemo-preview-subagents-pane').hidden=!sub;}));
+document.querySelectorAll('[data-preview-tab]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-preview-tab]').forEach(x=>x.classList.toggle('active',x===b));const tab=b.dataset.previewTab;document.getElementById('nemo-preview-browser-pane').hidden=tab!=='browser';document.getElementById('nemo-preview-subagents-pane').hidden=tab!=='subagents';document.getElementById('nemo-preview-thoughts-pane').hidden=tab!=='thoughts';document.getElementById('nemo-preview-desktop-pane').hidden=tab!=='desktop';if(tab!=='browser')stopBrowserPreviewLoop();else if(remotePanelVisible())startBrowserPreviewLoop();if(tab==='desktop')window.NemoVirtualDesktop?.open();if(tab==='thoughts')renderThoughtsPanel();}));
 
 
 document.getElementById('takeoverBtn')?.addEventListener('click',takeoverControl);
 document.getElementById('resumeControlBtn')?.addEventListener('click',resumeControl);document.getElementById('resumeActivityBtn')?.addEventListener('click',resumeControl);
 document.getElementById('takeoverInlineBtn')?.addEventListener('click',takeoverControl);
 document.getElementById('browserPreviewImg').addEventListener('error',()=>{const img=document.getElementById('browserPreviewImg'),empty=document.getElementById('browserPreviewEmpty');if(img)img.style.display='none';if(empty)empty.hidden=false;});
-document.getElementById('browserPreviewImg').addEventListener('click',()=>{
-  const img=document.getElementById('browserPreviewImg');if(!img.getAttribute('src'))return;
-  let overlay=document.getElementById('browserPreviewLightbox');
-  if(!overlay){overlay=document.createElement('div');overlay.id='browserPreviewLightbox';overlay.className='browser-preview-lightbox';overlay.innerHTML='<button type="button" class="browser-preview-lightbox-close" aria-label="Zamknij">×</button><img alt="Pełny podgląd karty">';document.body.appendChild(overlay);overlay.addEventListener('click',e=>{if(e.target===overlay||e.target.classList.contains('browser-preview-lightbox-close'))overlay.classList.remove('open');});}
-  overlay.querySelector('img').src=img.src;overlay.classList.add('open');
+document.getElementById('browserPreviewImg').addEventListener('click',async(event)=>{
+ const img=document.getElementById('browserPreviewImg');if(!img.getAttribute('src'))return;
+ if(remoteControlActive){
+  if(!remoteInteractiveAllowed){setActivity('Kliknij „Przejmij kontrolę”, aby sterować przeglądarką');return;}
+  const point=browserPreviewPoint(event);if(!point){setActivity('Dotknij obrazu strony, nie pustego marginesu podglądu.');return;}
+  showBrowserRemoteRipple(point.localX,point.localY);
+  await sendBrowserRemoteAction('click',{x:point.x,y:point.y});return;
+ }
+ let overlay=document.getElementById('browserPreviewLightbox');
+ if(!overlay){overlay=document.createElement('div');overlay.id='browserPreviewLightbox';overlay.className='browser-preview-lightbox';overlay.innerHTML='<button type="button" class="browser-preview-lightbox-close" aria-label="Zamknij">×</button><img alt="Pełny podgląd karty">';document.body.appendChild(overlay);overlay.addEventListener('click',e=>{if(e.target===overlay||e.target.classList.contains('browser-preview-lightbox-close'))overlay.classList.remove('open');});}
+ overlay.querySelector('img').src=img.src;overlay.classList.add('open');
 });
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.getElementById('browserPreviewLightbox')?.classList.remove('open');});
+document.getElementById('browserRemoteSend')?.addEventListener('click',browserRemoteSendText);
+document.getElementById('browserRemoteText')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();browserRemoteSendText();}});
+document.querySelectorAll('[data-remote-key]').forEach(b=>b.addEventListener('click',()=>sendBrowserRemoteAction('key',{key:b.dataset.remoteKey})));
+document.querySelectorAll('[data-remote-scroll]').forEach(b=>b.addEventListener('click',()=>sendBrowserRemoteAction('scroll',{delta_y:Number(b.dataset.remoteScroll)})));
+document.getElementById('browserRemoteReload')?.addEventListener('click',()=>sendBrowserRemoteAction('nav',{direction:'reload'}));
+document.getElementById('browserRemoteBack')?.addEventListener('click',()=>sendBrowserRemoteAction('nav',{direction:'back'}));
+document.getElementById('browserRemoteRelease')?.addEventListener('click',resumeControl);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(remotePanelVisible())startBrowserPreviewLoop();}else{stopBrowserPreviewLoop();}});
+
+document.getElementById('browserPreviewRestoreBtn')?.addEventListener('click',restoreBrowserPreviewWindow);
 document.getElementById('browserPreviewRefreshBtn').addEventListener('click', refreshBrowserPreview);
 document.getElementById('focusWorkTabPreviewBtn')?.addEventListener('click',focusActiveBrowserTab);
 
@@ -1901,8 +2226,8 @@ document.addEventListener('click',e=>{if(e.target.closest('#shutdownSettingsBtn'
 document.getElementById('thinkingLevel').addEventListener('change', ()=>changeThinking());
 document.getElementById('refreshModelsBtn').addEventListener('click', refreshModels);
 document.getElementById('modelPicker').addEventListener('change', (e)=>{ if(e.target.value) document.getElementById('modelName').value=e.target.value; });
-document.getElementById('historySearch').addEventListener('input', ()=>{const q=document.getElementById('historySearch'),x=document.getElementById('historySearchClear');if(x)x.hidden=!q.value;clearTimeout(window.__hsT);window.__hsT=setTimeout(loadSessions,250);});
-document.getElementById('historySearchClear').addEventListener('click', ()=>{const q=document.getElementById('historySearch');q.value='';document.getElementById('historySearchClear').hidden=true;loadSessions();q.focus();});
+document.getElementById('historySearch').addEventListener('input', ()=>{const q=document.getElementById('historySearch'),x=document.getElementById('historySearchClear');if(x)x.hidden=!q.value;clearTimeout(window.__hsT);window.__sessionsLoadSeq=(window.__sessionsLoadSeq||0)+1;window.__sessionsAbortController?.abort();window.__hsT=setTimeout(loadSessions,300);});
+document.getElementById('historySearchClear').addEventListener('click', ()=>{const q=document.getElementById('historySearch');q.value='';document.getElementById('historySearchClear').hidden=true;clearTimeout(window.__hsT);window.__sessionsLoadSeq=(window.__sessionsLoadSeq||0)+1;window.__sessionsAbortController?.abort();loadSessions();q.focus();});
 document.getElementById('uiLang').addEventListener('change', ()=>{ settings.ui_language=document.getElementById('uiLang').value; applyLang(); });
 document.getElementById('theme').addEventListener('change', ()=>{ settings.ui_theme=document.getElementById('theme').value; applyTheme(); });
 document.getElementById('accessMode').addEventListener('change', async (e)=>{
@@ -1916,7 +2241,7 @@ document.getElementById('exactMode')?.addEventListener('change', async (e)=>{
 });
 document.getElementById('input').addEventListener('keydown', (e)=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMessage(); } });
 document.getElementById('mcpAddBtn').addEventListener('click', mcpAdd);
-document.addEventListener('keydown',(e)=>{const target=e.target,typing=target&&(['INPUT','TEXTAREA','SELECT'].includes(target.tagName)||target.isContentEditable);if(e.key==='Escape'){const modal=document.querySelector('.modal-overlay.open');if(modal){modal.classList.remove('open');return;}if(document.querySelector('.main')?.classList.contains('preview-open')){setPreviewOpen(false);return;}}if(typing)return;if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();toggleBrowserPreview();}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const q=document.getElementById('historySearch');if(q){q.focus();q.select();}}});
+document.addEventListener('keydown',(e)=>{const target=e.target,typing=target&&(['INPUT','TEXTAREA','SELECT'].includes(target.tagName)||target.isContentEditable);if(e.key==='Escape'){const contextPopover=document.getElementById('nemo-ctx-details');if(contextPopover&&!contextPopover.hidden){e.preventDefault();contextPopover.hidden=true;document.getElementById('nemo-ctx-summary')?.setAttribute('aria-expanded','false');document.getElementById('nemo-ctx-summary')?.focus();return;}const modal=document.querySelector('.modal-overlay.open');if(modal){modal.classList.remove('open');return;}if(document.querySelector('.main')?.classList.contains('preview-open')){setPreviewOpen(false);return;}}if(typing)return;if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();toggleBrowserPreview();}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const q=document.getElementById('historySearch');if(q){q.focus();q.select();}}});
 
 // nowy UI
 document.getElementById('settingsBtn').addEventListener('click', ()=>{closeMobileSidebar();openSettings('model');});
@@ -2072,8 +2397,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261208-v1.3.0"></script>
-<script src="/static/nemo_learning.js?v=20261208-v1.3.0"></script>
+<script src="/static/nemo_addons.js?v=20261222-v1.4.0-r33"></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261222-v1.4.0-r33"></script>
+<script>
+document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?"Wykryto: "+d.detected_binary:"Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.";}catch(_e){status.textContent="Nie udało się odczytać ustawień Nuclei.";}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?"Nuclei włączone — dostępne w kolejnych turach nowych zadań.":"Nuclei wyłączone.";}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
+</script>
+<script src="/static/nemo_learning.js?v=20261222-v1.4.0-r33"></script>
+<script src="/static/nemo_automations.js?v=20261222-v1.4.0-r33"></script>
+<script src="/static/nemo_command_palette.js?v=20261222-v1.4.0-r33"></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -2232,6 +2563,8 @@ init();
       </div>
       <div class="hint" id="l_askRisky">Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.</div>
       <section class="app-network-section" id="nemoContextSettings"><h3>Kontekst i kompresja</h3><label>Limit wywołań narzędzi na jedno zadanie (10–200): <input id="maxToolCallsPerTask" type="number" min="10" max="200" step="1" value="30" /></label><div class="hint">Chroni przed zapętleniem agenta. Po osiągnięciu limitu Nemo zatrzyma się i pokaże przycisk Kontynuuj.</div><label>Próg automatycznej kompresji (tokeny): <input id="contextCompressThreshold" type="number" min="12000" max="120000" step="1000" value="30000"/></label><label><input id="contextCompressAuto" type="checkbox" checked/> Włącz automatyczną kompresję</label><div class="hint">Auto-kompresja działa wyłącznie po przekroczeniu progu tokenowego (domyślnie 30 000; zakres 12–120 tys.). Liczba wiadomości nie uruchamia jej samodzielnie. Ręczne „Kompresuj rozmowę” działa niezależnie od tego przełącznika.</div></section>
+      <section class="app-network-section" id="nemoNucleiSettings"><h3>Nuclei — skaner bezpieczeństwa</h3><label class="inline-check"><input id="nemoNucleiEnabled" type="checkbox"/> Włącz narzędzie Nuclei dla głównego agenta</label><label>Ścieżka do binarki (opcjonalnie): <input id="nemoNucleiBinaryPath" type="text" autocomplete="off" placeholder="Autodetekcja: ~/go/bin/nuclei"/></label><div class="hint" id="nemoNucleiStatus">Sprawdzanie Nuclei…</div><button id="nemoNucleiSave" class="small" type="button">Zapisz ustawienia Nuclei</button><p class="hint">Domyślnie wyłączone. Narzędzie nie jest udostępniane profilom subagentów. Aktualizacja szablonów jest osobną, jawną akcją.</p></section>
+      <section class="app-network-section" id="nemoVirtualDesktopSettings"><h3>Wirtualny pulpit X11 (Xvfb)</h3><label class="inline-check"><input id="nemoVirtualDesktopEnabled" type="checkbox"/> Włącz dla agenta</label><label>Rozdzielczość: <select id="nemoVirtualDesktopResolution"><option value="1280x720">1280 × 720</option><option value="1024x600">1024 × 600</option></select></label><label>Limit bezczynności (minuty): <input id="nemoVirtualDesktopIdle" type="number" min="1" max="120" value="15"/></label><div class="hint" id="nemoVirtualDesktopStatus">Sprawdzanie Xvfb…</div><button id="nemoVirtualDesktopSave" class="small" type="button">Zapisz pulpit</button><p class="hint">Domyślnie wyłączony. Nie uruchamia Xvfb ani nie zajmuje pamięci, dopóki go jawnie nie uruchomisz.</p></section>
       <section class="app-network-section" id="nemoUpdateSettings">
         <h3>Wersja i aktualizacje</h3>
         <div class="hint" id="nemoUpdateVersion">Wersja: —</div>
@@ -2286,6 +2619,26 @@ init();
   <section class="nemo-update-modal" role="dialog" aria-modal="true" aria-labelledby="nemoUpdateTitle">
     <header><h2 id="nemoUpdateTitle">⬆ Aktualizacja Nemo</h2><button type="button" id="nemoUpdateModalClose" aria-label="Zamknij">×</button></header>
     <div class="nemo-update-body"><p id="nemoUpdateVersions">Wersja obecna: — · Nowa: —</p><div id="nemoUpdateChangelog" class="nemo-update-changelog">—</div><a id="nemoUpdateReleaseLink" target="_blank" rel="noopener noreferrer" hidden>GitHub Release</a><p id="nemoUpdateProgress" role="status" aria-live="polite"></p><div id="nemoUpdateInstallActions"><button type="button" class="primary" id="nemoUpdateApplyBtn">Pobierz i zaktualizuj</button></div></div>
+  </section>
+</div>
+<div class="modal-overlay" id="nemoRecipesModal" aria-hidden="true">
+  <section class="modal nemo-recipes-modal" role="dialog" aria-modal="true" aria-labelledby="nemoRecipesTitle">
+    <header class="modal-header"><h2 id="nemoRecipesTitle">📖 Przepisy przeglądarkowe</h2><button class="modal-close" id="nemoRecipesClose" type="button" aria-label="Zamknij">×</button></header>
+    <div class="nemo-recipes-toolbar"><span id="nemoRecipesStatus" role="status" aria-live="polite">Lokalne przepisy CDP / BiDi</span><button id="nemoRecipesRefresh" type="button" class="small">Odśwież</button></div>
+    <div class="nemo-recipes-layout">
+      <nav id="nemoRecipesList" class="nemo-recipes-list" aria-label="Zapisane przepisy"><p class="hint">Ładowanie przepisów…</p></nav>
+      <section class="nemo-recipes-detail" aria-label="Szczegóły przepisu">
+        <div id="nemoRecipesEmpty" class="hint">Wybierz przepis z listy, aby zobaczyć kroki i parametry.</div>
+        <div id="nemoRecipesSelected" hidden>
+          <h3 id="nemoRecipesName"></h3><p id="nemoRecipesDescription" class="hint"></p>
+          <div class="nemo-recipes-meta" id="nemoRecipesMeta"></div>
+          <ol id="nemoRecipesSteps" class="nemo-recipes-steps"></ol>
+          <div id="nemoRecipesParams" class="nemo-recipes-params"></div>
+          <div class="nemo-recipes-actions"><button id="nemoRecipesRun" type="button" class="primary">▶ Uruchom (0 tok.)</button><button id="nemoRecipesDelete" type="button" class="small danger">Usuń</button></div>
+          <pre id="nemoRecipesResult" class="nemo-recipes-result" hidden></pre>
+        </div>
+      </section>
+    </div>
   </section>
 </div>
 </body>

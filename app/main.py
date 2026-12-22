@@ -1227,10 +1227,9 @@ def _open_chrome_cdp(target_url: str, window_mode: str = "app") -> bool:
     if chrome:
         args = build_browser_launch_args(chrome, target_url, user_data_dir, window_mode, 9222)
         try:
-            cmd = subprocess.list2cmdline(args)
             subprocess.Popen(
-                f'start "" {cmd}',
-                shell=True,
+                ["cmd.exe", "/c", "start", "", *args],
+                shell=False,
                 cwd=str(ROOT),
                 env=os.environ.copy(),
             )

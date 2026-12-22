@@ -735,6 +735,9 @@ class BrowserEvalJSTool(BaseTool):
     root:Path
     app_port:int|None=None
     async def execute(self,script='',tab_index=None,frame_id=None,timeout=10,**_):
+        from app.tools.network_tap import browser_eval_session_access_blocked, redact_eval_output
+        if browser_eval_session_access_blocked(script):
+            return ToolResult.fail("browser_session_secret_blocked: Odczyt cookies/localStorage/sessionStorage z zalogowanej przeglądarki jest zablokowany dla ochrony sesji użytkownika przed wyciekiem do API LLM. Jeśli strona wymaga zalogowania, poproś użytkownika o użycie «Przejmij kontrolę».")
         try:
             try:
                 from app.tools.browser_bidi import _config, browser_eval_js_bidi
@@ -750,5 +753,6 @@ class BrowserEvalJSTool(BaseTool):
             from app.tools.browser_cdp import _eval, _wrap_eval_script
             wrapped = _wrap_eval_script(script)
             v = await _eval(sess, wrapped, frame_id=frame_id, timeout=max(1,min(float(timeout),30)))
-            return ToolResult(output=json.dumps(v,ensure_ascii=False,default=str) if not isinstance(v,str) else v)
-        except Exception as e:return ToolResult(output=f'browser_eval_js ERROR: {type(e).__name__}: {e}')
+            safe = redact_eval_output(v)
+            return ToolResult(output=safe if isinstance(safe,str) else json.dumps(safe,ensure_ascii=False,default=str))
+        except Exception as e:return ToolResult(output=f'browser_eval_js ERROR: {redact_eval_output(f"{type(e).__name__}: {e}")[:250]}')

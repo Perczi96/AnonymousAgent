@@ -46,7 +46,7 @@ class FakeSession:
                 return {"result":{"value":{"ready":"complete","body":True,"children":2}}}
             if "bodyText" in exp and "headings" in exp:
                 return {"result":{"value":{"title":self.title,"url":self.url,"headings":[{"level":"h1","text":"Web form"}],"headingMore":0,"landmarks":[{"tag":"form","id":"myform","label":""}],"counts":{"forms":1,"buttons":1,"links":1,"inputs":14,"dialogs":0},"bodyText":"Web form Text input Default checkbox Submit"}}}
-            if "const root=scopeSel" in exp or "const root = scopeSel" in exp:
+            if "const roots=scopeSel" in exp or "const root = scopeSel" in exp:
                 return {"result":{"value":{"title":self.title,"url":self.url,"text":"Fallback body","items":[],"counts":{}}}}
             if "document.title" in exp:
                 return {"result":{"value":self.title}}
@@ -55,10 +55,10 @@ class FakeSession:
             return {"result":{"value":True}}
         if method == "DOM.getDocument":
             return {"root":{"nodeId":1}}
-        if method == "DOM.querySelector":
-            return {"nodeId":2 if params.get("selector") == "#main" else 0}
+        if method == "DOM.querySelectorAll":
+            return {"nodeIds":[2,3] if params.get("selector") in {"#main", ".postmsg"} else []}
         if method == "DOM.describeNode":
-            return {"node":{"backendNodeId":20,"nodeName":"MAIN","attributes":["id","main"]}}
+            return {"node":{"backendNodeId":20 if params.get("nodeId")==2 else 21,"nodeName":"MAIN","attributes":["id","main"]}}
         if method == "Accessibility.getFullAXTree":
             if self.mode == "fallback":
                 raise RuntimeError("Accessibility domain unavailable")
@@ -127,7 +127,9 @@ def test_ax_read_registers_dom_ids_fingerprints_and_page_rev(monkeypatch):
     mgr = FakeManager(sess)
     result = asyncio.run(light.read_light(mgr, None, "ax", "", False, False, 8000))
     assert "button" in result["output"] if "output" in result else True
-    assert mgr._element_fingerprints["tab-1"][1] == "button|menu|Open menu"
+    fingerprint = json.loads(mgr._element_fingerprints["tab-1"][1])
+    assert fingerprint["tag"] == "button" and fingerprint["uuid"] == "menu"
+    assert fingerprint["label"] == "Open menu"
     assert mgr._page_revisions["tab-1"]
     assert sess.attrs == {"1":101,"2":102,"3":103}
     assert "[UNTRUSTED WEB CONTENT" in result["output"]
@@ -156,7 +158,7 @@ def test_ax_id_is_resolvable_by_browser_click(monkeypatch):
         return "__nemo_id__:1"
     monkeypatch.setattr("app.tools.browser_cdp._resolve_target", resolve)
     async def runtime_none(*args, **kwargs):
-        return {"result":{"value":None}}
+        return {"result":{"value":{"tag":"button","uuid":"menu","href":"","role":"","type":"","aria_label":"","name":"","label":"Open menu"}}}
     sess.call = runtime_none
     monkeypatch.setattr("app.tools.browser_cdp._actionability", actionability)
     monkeypatch.setattr("app.tools.browser_cdp._click_element", click)
@@ -175,7 +177,7 @@ def test_outline_is_compact_and_contains_structure_counts(monkeypatch):
     sess = FakeSession(mode="outline")
     # Runtime.callFunctionOn is the outline extractor result.
     async def call(method, params=None, timeout=10):
-        if method == "Runtime.evaluate" and "const root=scopeSel" in (params or {}).get("expression",""):
+        if method == "Runtime.evaluate" and "const roots=scopeSel" in (params or {}).get("expression",""):
             return {"result":{"value":{"title":"Checkout","url":sess.url,"headings":[{"level":"h1","text":"Checkout"}],"landmarks":[{"tag":"main","id":"main","label":"Primary"}],"counts":{"forms":1,"buttons":2,"links":3,"inputs":1,"dialogs":0}}}}
         return await original(method, params, timeout)
     original = sess.call
@@ -206,7 +208,7 @@ def test_ax_failure_falls_back_to_dom_and_marks_untrusted(monkeypatch):
     monkeypatch.setattr("app.tools.browser_cdp._page_meta", meta)
     sess = FakeSession(mode="fallback")
     async def call(method, params=None, timeout=10):
-        if method == "Runtime.evaluate" and "const root=scopeSel" in (params or {}).get("expression",""):
+        if method == "Runtime.evaluate" and "const roots=scopeSel" in (params or {}).get("expression",""):
             return {"result":{"value":{"text":"Fallback body","items":[],"counts":{},"title":"Checkout","url":sess.url}}}
         return await original(method, params, timeout)
     original = sess.call
@@ -290,14 +292,13 @@ def test_default_scope_returns_only_selected_container(monkeypatch):
     sess = FakeSession()
     original = sess.call
     async def scoped_call(method, params=None, timeout=10):
-        if method == "Runtime.evaluate" and "const root=scopeSel" in (params or {}).get("expression",""):
-            return {"result":{"value":{"title":"Checkout","url":sess.url,"text":"Scoped only","items":[],"counts":{}}}}
+        if method == "Runtime.evaluate" and "const roots=scopeSel" in (params or {}).get("expression",""):
+            return {"result":{"value":{"title":"Checkout","url":sess.url,"text":"Post one\n\nPost two","items":[],"counts":{}}}}
         return await original(method, params, timeout)
     sess.call = scoped_call
     mgr = FakeManager(sess)
     result = asyncio.run(light.read_light(mgr, None, "default", "#main", False, False, 8000))
-    assert "Scoped only" in result["output"]
-    assert "Outside content" not in result["output"]
+    assert "Post one" in result["output"] and "Post two" in result["output"]
 
 
 def test_target_crash_recovery_never_retries_more_than_once(monkeypatch):
@@ -331,7 +332,7 @@ def test_schema_growth_stays_below_ninety_estimated_tokens():
     assert 0 < delta <= 90
 
 
-def test_full_nemo_tool_registry_stays_at_35_without_duplicates(tmp_path):
+def test_full_nemo_tool_registry_stays_at_36_without_duplicates(tmp_path):
     from app.nemo_session import NemoSession
     from app.tools.browser_cdp import make_browser_cdp_tools
     workspace = tmp_path / "workspace"
@@ -343,7 +344,7 @@ def test_full_nemo_tool_registry_stays_at_35_without_duplicates(tmp_path):
     session.app_port = None
     tools = session._build_tools()
     names = [tool.name for tool in tools]
-    assert len(names) == 35
+    assert len(names) == 36
     assert len(names) == len(set(names))
     assert names.count("browser_read_page") == 1
     assert len(make_browser_cdp_tools()) == 20
@@ -435,3 +436,80 @@ def test_download_filename_reference_helper_supports_basename_and_timestamp_path
     assert json.loads(lines[1])==["test_nemo_v12.md"]
     assert "workspaceFileRefs(raw)" in ui
     assert ui.count("workspaceFileRefs(")>=3
+
+
+def test_read_budget_reserves_seventy_percent_for_page_text_and_reports_truncation():
+    text, ui, notice = light.budget_read_sections("T" * 1200, "U" * 900, 1000)
+    assert len(text) == 700
+    assert len(ui) == 300
+    assert "⚠️ UWAGA: Wynik ucięty" in notice
+    assert "pokazano 1000 z 2100 znaków" in notice
+
+
+def test_default_scope_collects_every_matching_post_in_dom_order(monkeypatch):
+    async def no_runtime(_): pass
+    async def meta(_): return {"title":"Forum","url":"https://example.test/forum"}
+    monkeypatch.setattr("app.tools.browser_cdp._ensure_runtime", no_runtime)
+    monkeypatch.setattr("app.tools.browser_cdp._page_meta", meta)
+    sess = FakeSession(mode="fallback", url="https://example.test/forum", title="Forum")
+    original = sess.call
+    async def scoped_call(method, params=None, timeout=10):
+        exp=(params or {}).get("expression","")
+        if method == "Runtime.evaluate" and "const roots=scopeSel" in exp:
+            assert "Array.from(document.querySelectorAll(scopeSel))" in exp
+            return {"result":{"value":{"title":"Forum","url":sess.url,"text":"Pierwszy post\n\nDrugi post\n\nTrzeci post","items":[]}}}
+        return await original(method, params, timeout)
+    sess.call=scoped_call
+    mgr=FakeManager(sess)
+    result=asyncio.run(light.read_light(mgr,None,"default",".postmsg",False,False,8000))
+    out=result["output"]
+    assert out.index("Pierwszy post") < out.index("Drugi post") < out.index("Trzeci post")
+
+
+def test_scoped_text_truncation_notice_is_at_end(monkeypatch):
+    async def no_runtime(_): pass
+    async def meta(_): return {"title":"Forum","url":"https://example.test/forum"}
+    monkeypatch.setattr("app.tools.browser_cdp._ensure_runtime", no_runtime)
+    monkeypatch.setattr("app.tools.browser_cdp._page_meta", meta)
+    sess=FakeSession(mode="fallback",url="https://example.test/forum",title="Forum")
+    original=sess.call
+    async def scoped_call(method,params=None,timeout=10):
+        if method=="Runtime.evaluate" and "const roots=scopeSel" in (params or {}).get("expression",""):
+            return {"result":{"value":{"title":"Forum","url":sess.url,"text":"X"*2000,"items":[]}}}
+        return await original(method,params,timeout)
+    sess.call=scoped_call
+    result=asyncio.run(light.read_light(FakeManager(sess),None,"default",".postmsg",False,False,500))
+    assert "⚠️ UWAGA: Wynik ucięty" in result["output"]
+    assert result["output"].rstrip().endswith("browser_eval_js.")
+
+
+def test_cdp_browser_read_page_default_reserves_text_and_appends_truncation_notice(monkeypatch):
+    from app.tools.browser_cdp import BrowserReadPage
+    class Session:
+        async def call(self, method, params=None, timeout=10):
+            params=params or {}
+            if method == "Runtime.evaluate" and "const fullText=" in params.get("expression",""):
+                return {"result":{"value":{"title":"Forum","url":"https://example.test/forum",
+                    "scroll":{"percent":0,"scrollY":0,"scrollHeight":3000},
+                    "text":"T"*2000,"text_length":2000,"elements":[{"id":1,"tag":"button","desc":"button","label":"Reply","in_view":True,"x":10,"y":20}],"popups":[]}}}
+            if method == "Runtime.evaluate": return {"result":{"value":{}}}
+            if method == "Page.getFrameTree": return {"frameTree":{"frame":{"id":"root"},"childFrames":[]}}
+            return {}
+    sess=Session()
+    class Manager:
+        _last_target_id="cdp-tab"
+        _element_fingerprints={}
+        _page_revisions={}
+        _read_snapshots={}
+        async def with_page(self,tab_index,fn):
+            return await fn(sess,{"id":"cdp-tab","url":"https://example.test/forum"})
+    mgr=Manager()
+    monkeypatch.setattr("app.tools.browser_cdp.get_browser_cdp_manager",lambda *_:mgr)
+    async def no_runtime(_): pass
+    monkeypatch.setattr("app.tools.browser_cdp._ensure_runtime",no_runtime)
+    result=asyncio.run(BrowserReadPage().execute(max_chars=500))
+    assert result.ok
+    assert "T"*350 in result.output
+    assert "Reply" in result.output
+    assert "⚠️ UWAGA: Wynik ucięty" in result.output
+    assert result.output.rstrip().endswith("browser_eval_js.")

@@ -145,7 +145,7 @@ def test_tool_schema_stays_single_existing_tool_and_exposes_network_mode(tmp_pat
     session.access_mode = "full"
     session.app_port = None
     names = [item.name for item in session._build_tools()]
-    assert len(names) == 35 and len(names) == len(set(names))
+    assert len(names) == 36 and len(names) == len(set(names))
     assert names.count("browser_read_page") == 1
 
 def test_large_json_body_is_validly_capped_at_128_kb():

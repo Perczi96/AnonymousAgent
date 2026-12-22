@@ -23,8 +23,12 @@ provider_stats.json
 *.crt
 *.p12
 *.pfx
-*token*
-*secret*
+credentials.json
+secrets.json
+tokens.json
+**/credentials.json
+**/secrets.json
+**/tokens.json
 # Python
 .venv/
 .venv_*/
@@ -48,7 +52,6 @@ Thumbs.db
 *.orig
 *.tmp
 *_backup*
-*_pre*
 # Local planning notes and legacy launch shortcuts (not part of public release)
 /PLAN.md
 /SPECYFIKACJA_NEMO.md
@@ -57,3 +60,6 @@ Thumbs.db
 /Uruchom Anonymous Agent.sh
 /Uruchom Anonymous Agent.cmd
 /Uruchom (diagnostyka).cmd
+
+# Local agent instructions (never publish)
+/AGENTS.md

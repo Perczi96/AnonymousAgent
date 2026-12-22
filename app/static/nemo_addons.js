@@ -24,7 +24,7 @@
     skills: [],
     skillsMenu: null,
     skillsHighlight: -1,
-    ctxBar: null, ctxProg: null, ctxTxt: null, ctxHint: null,
+    ctxBar: null, ctxProg: null, ctxTxt: null, ctxHint: null, ctxSummary: null, ctxOutsideBound: false,
     thinkingSel: null, thinkingNote: null,
     presetSelect: null,
     ctxTimer: null, ctxCompressBusy: false, subagents: new Map(), subagentEnabled: true, activeSubagents: 0, maxSubagentConcurrency: 2, restoredSubagentSession: null
@@ -128,8 +128,20 @@
     });
     return out;
   }
+  function ensurePlanSlot(){
+    var slot=$('#nemoPlanSlot');
+    var composer=doc.querySelector('.main > .composer') || $('.composer');
+    if(!slot && composer && composer.parentNode){
+      slot=doc.createElement('div');
+      slot.id='nemoPlanSlot';
+      slot.className='nemo-plan-slot';
+      composer.parentNode.insertBefore(slot,composer);
+    }
+    return slot;
+  }
   function buildPlanPanel(){
-    var chat = $('#chat');
+    var slot = ensurePlanSlot();
+    if(!slot)return;
     var html = '<div class="nemo-plan-head">'+
         '<span class="nemo-plan-title" id="nemo-plan-title">Plan: —</span>'+
         '<span class="nemo-plan-count" id="nemo-plan-count">(0/0)</span>'+
@@ -137,7 +149,8 @@
         '<button id="nemo-plan-close" class="small">×</button>'+
       '</div>'+
       '<div id="nemo-plan-body" class="nemo-plan-body"></div>';
-    var el = ensureEl('nemo-plan', html, chat, true);
+    var el = ensureEl('nemo-plan', html, slot, false);
+    if(el.parentNode!==slot)slot.appendChild(el);
     el.className = 'nemo-plan';
     state.planEl = el;
     var tgl = $('#nemo-plan-toggle'), clo = $('#nemo-plan-close');
@@ -151,7 +164,7 @@
   }
   function planSignature(plan){return JSON.stringify({title:plan&&plan.title||'',steps:(plan&&plan.steps||[]).map(function(s){return [String(s.id||''),String(s.text||'')];})});}
   function planStorageKey(plan){return 'nemo-plan-dismissed:'+String(sessionId||'none')+':'+planSignature(plan||state.plan||{});}
-  function ensurePlanPill(){if(state.planPill&&state.planPill.isConnected)return state.planPill;var chat=$('#chat');if(!chat)return null;var pill=doc.createElement('button');pill.id='nemo-plan-pill';pill.className='nemo-plan-pill';pill.type='button';pill.onclick=function(){state.planDismissed=false;try{sessionStorage.removeItem(planStorageKey(state.plan));}catch(_e){}renderPlan();};chat.insertBefore(pill,chat.firstChild);state.planPill=pill;return pill;}
+  function ensurePlanPill(){if(state.planPill&&state.planPill.isConnected)return state.planPill;var slot=ensurePlanSlot();if(!slot)return null;var pill=doc.createElement('button');pill.id='nemo-plan-pill';pill.className='nemo-plan-pill';pill.type='button';pill.onclick=function(){state.planDismissed=false;try{sessionStorage.removeItem(planStorageKey(state.plan));}catch(_e){}renderPlan();};slot.insertBefore(pill,slot.firstChild);state.planPill=pill;return pill;}
   function updatePlanPill(){if(!state.planPill||!state.plan)return;var steps=state.plan.steps||[],done=steps.filter(function(x){return x.status==='done';}).length;state.planPill.textContent='📋 Plan ('+done+'/'+steps.length+') · pokaż';}
   function dismissPlan(){if(!state.plan)return;state.planDismissed=true;try{sessionStorage.setItem(planStorageKey(state.plan),'1');}catch(_e){}renderPlan();}
   function formatPlanHeading(value){
@@ -166,6 +179,8 @@
   function renderPlan(){
     var el = $('#nemo-plan');
     if(!el){buildPlanPanel();el=$('#nemo-plan');}
+    var slot=ensurePlanSlot();
+    if(el && slot && el.parentNode!==slot)slot.appendChild(el);
     if(!el){return;}
     if(!state.plan){ el.style.display = 'none'; if(state.planPill)state.planPill.style.display='none'; return; }
     ensurePlanPill();
@@ -213,8 +228,8 @@
     var html = '<button type="button" id="nemo-ctx-summary" class="nemo-ctx-summary" aria-expanded="false" title="Pokaż szczegóły kontekstu">'+
       '<span class="nemo-ctx-dot"></span><span id="nemo-ctx-compact">Kontekst —</span><span class="nemo-ctx-mini-track"><span id="nemo-ctx-prog" class="nemo-ctx-prog"></span></span><span class="nemo-ctx-chevron">⌄</span></button>'+
       '<div id="nemo-ctx-details" class="nemo-ctx-details" hidden>'+
-      '<div class="nemo-ctx-row"><span id="nemo-ctx-txt">—</span><button id="nemo-ctx-compress" class="small">Skompresuj teraz</button></div>'+
-      '<div id="nemo-ctx-breakdown" class="nemo-ctx-breakdown"></div><span id="nemo-ctx-hint" class="nemo-ctx-hint"></span><details id="nemo-ctx-last-summary" class="nemo-ctx-last-summary" hidden><summary>Zobacz streszczenie z kompresji</summary><div id="nemo-ctx-last-summary-text"></div><small id="nemo-ctx-last-summary-meta"></small></details></div>';
+      '<div class="nemo-ctx-row"><span id="nemo-ctx-txt">—</span><button id="nemo-ctx-compress" class="small">Kompresuj teraz</button></div>'+
+      '<div id="nemo-ctx-breakdown" class="nemo-ctx-breakdown"></div><span id="nemo-ctx-hint" class="nemo-ctx-hint"></span><details id="nemo-ctx-last-summary" class="nemo-ctx-last-summary" hidden><summary>Ostatnie podsumowanie kompresji</summary><div id="nemo-ctx-last-summary-text"></div><small id="nemo-ctx-last-summary-meta"></small></details></div>';
     var el = ensureEl('nemo-ctx-bar', html, composer, false);
     if(composer && el.parentNode!==composer) composer.appendChild(el);
     el.className = 'nemo-ctx-bar';
@@ -226,9 +241,43 @@
     state.ctxDetails = $('#nemo-ctx-details');
     state.ctxBreakdown = $('#nemo-ctx-breakdown');
     var summary = $('#nemo-ctx-summary');
-    if(summary) summary.onclick = function(){var open=state.ctxDetails && state.ctxDetails.hidden; if(state.ctxDetails) state.ctxDetails.hidden=!open; summary.setAttribute('aria-expanded',open?'true':'false');};
+    state.ctxSummary = summary;
+    if(summary && state.ctxDetails){
+      summary.setAttribute('aria-controls','nemo-ctx-details');
+      // Portal the popover out of the horizontally scrollable composer toolbar.
+      if(state.ctxDetails.parentNode!==doc.body) doc.body.appendChild(state.ctxDetails);
+      state.ctxDetails.style.setProperty('position','fixed','important');
+      state.ctxDetails.style.setProperty('z-index','10002','important');
+      state.ctxDetails.style.setProperty('right','auto','important');
+      state.ctxDetails.style.setProperty('bottom','auto','important');
+      state.ctxDetails.style.setProperty('transform','none','important');
+      var closeContext=function(){if(!state.ctxDetails)return;state.ctxDetails.hidden=true;summary.setAttribute('aria-expanded','false');};
+      var placeContext=function(){
+        if(!state.ctxDetails || state.ctxDetails.hidden || !summary.isConnected)return;
+        var rect=summary.getBoundingClientRect(), gap=8, vw=win.innerWidth||document.documentElement.clientWidth, vh=win.innerHeight||document.documentElement.clientHeight;
+        var width=Math.min(380,Math.max(220,vw-16));
+        state.ctxDetails.style.width=width+'px';state.ctxDetails.style.maxWidth='calc(100vw - 16px)';
+        state.ctxDetails.style.maxHeight=Math.max(140,vh-16)+'px';
+        var height=state.ctxDetails.getBoundingClientRect().height;
+        var left=Math.max(8,Math.min(vw-width-8,rect.right-width));
+        var top=rect.top-height-gap;
+        if(top<8)top=Math.min(vh-height-8,rect.bottom+gap);
+        top=Math.max(8,Math.min(vh-height-8,top));
+        state.ctxDetails.style.setProperty('left',left+'px','important');
+        state.ctxDetails.style.setProperty('top',top+'px','important');
+      };
+      summary.onclick=function(e){e.preventDefault();e.stopPropagation();var open=state.ctxDetails.hidden;state.ctxDetails.hidden=!open;summary.setAttribute('aria-expanded',open?'true':'false');if(open)win.requestAnimationFrame(placeContext);};
+      if(!state.ctxOutsideBound){
+        state.ctxOutsideBound=true;
+        doc.addEventListener('pointerdown',function(e){if(!state.ctxDetails||state.ctxDetails.hidden)return;if(state.ctxDetails.contains(e.target)||state.ctxSummary?.contains(e.target))return;closeContext();},true);
+        doc.addEventListener('keydown',function(e){if(e.key==='Escape'&&state.ctxDetails&&!state.ctxDetails.hidden){e.preventDefault();e.stopImmediatePropagation();closeContext();state.ctxSummary?.focus();}});
+        win.addEventListener('resize',placeContext);
+        win.addEventListener('scroll',placeContext,true);
+      }
+    }
     var cbtn = $('#nemo-ctx-compress');
     if(cbtn) cbtn.onclick = compressConversation;
+    if(state.ctxBar) state.ctxBar.style.display='inline-flex';
     var pill = ensureEl('nemo-subagents-toggle', '<span>Subagenci</span>', composer, false);
     pill.className = 'nemo-subagents-toggle'; pill.setAttribute('role','switch'); pill.setAttribute('tabindex','0');
     pill.addEventListener('click', toggleSubagents);
@@ -236,7 +285,15 @@
     loadSubagentToggle();
   }
   async function refreshContext(){
-    if(!sessionId) return;
+    if(!sessionId){
+      if(state.ctxBar)state.ctxBar.style.display='inline-flex';
+      if(state.ctxCompact)state.ctxCompact.textContent='Kontekst —';
+      if(state.ctxTxt)state.ctxTxt.textContent='Brak aktywnej sesji';
+      if(state.ctxBreakdown)state.ctxBreakdown.textContent='System 0 · Pamięć 0 · Narzędzia 0 · MCP 0 · Historia 0';
+      var emptyButton=$('#nemo-ctx-compress');if(emptyButton)emptyButton.disabled=true;
+      if(state.ctxHint)state.ctxHint.textContent='Rozpocznij sesję, aby wyświetlić kontekst i uruchomić kompresję.';
+      return;
+    }
     try{
       var d = await fetchJSON('/api/session/' + encodeURIComponent(sessionId) + '/context');
       if(!d.ok) return;
@@ -259,8 +316,9 @@
       if(state.ctxTxt){state.ctxTxt.title='System: '+fmtPart('system_prompt')+' | Pamięć: '+fmtPart('system_memory')+' | Narzędzia: '+fmtPart('builtin_tools')+' | MCP: '+fmtPart('mcp_tools')+' | Historia wysyłana: '+fmtPart('history')+' | Historia zapisana: '+fmtPart('history_raw')+' | Kalibracja: '+(d.calibration_ratio?('×'+d.calibration_ratio):'brak')+' | Ostatnie rzeczywiste usage: '+fmtNum(d.actual_prompt_tokens||0)+' tok';}
       if(state.restoredSubagentSession!==sessionId){state.restoredSubagentSession=sessionId;state.subagents.clear();(d.subagent_cards||[]).forEach(function(item){renderSubagentEnd(item);});}
       var last=d.last_compression_summary||{};var lastBox=$('#nemo-ctx-last-summary');
-      if(lastBox){lastBox.hidden=!last.text;var lastText=$('#nemo-ctx-last-summary-text');var lastMeta=$('#nemo-ctx-last-summary-meta');if(lastText)lastText.textContent=last.text||'';if(lastMeta)lastMeta.textContent=last.text?('Przed: '+fmtNum(last.before_tokens||0)+' tok · Po: '+fmtNum(last.after_tokens||0)+' tok · '+new Date((last.compressed_at||0)*1000).toLocaleString('pl-PL')):'';}
-      if(state.ctxBar) state.ctxBar.style.display = win ? 'flex' : 'none';
+      if(lastBox){lastBox.hidden=!last.text;var lastText=$('#nemo-ctx-last-summary-text');var lastMeta=$('#nemo-ctx-last-summary-meta');if(lastText)lastText.textContent=last.text||'';if(lastMeta)lastMeta.textContent=last.text?(fmtNum(last.before_tokens||0)+' → '+fmtNum(last.after_tokens||0)+' tok. • granica: '+(last.boundary_reason||'kompresja ręczna')+' • historia: '+fmtNum(last.history_before_tokens||0)+' → '+fmtNum(last.history_after_tokens||0)+' tok. • '+new Date((last.compressed_at||0)*1000).toLocaleString('pl-PL')):'';}
+      if(state.ctxBar) state.ctxBar.style.display = 'inline-flex';
+      var activeButton=$('#nemo-ctx-compress');if(activeButton)activeButton.disabled=false;
     }catch(e){ /* cichy błąd — kontekst nie blokuje chatu */ }
   }
   async function compressConversation(){
@@ -284,7 +342,7 @@
     }catch(e){toast('Błąd kompresji: '+String(e.message||e),'err');}
     finally{
       state.ctxCompressBusy=false;
-      if(button){button.disabled=false;button.removeAttribute('aria-busy');button.textContent='Skompresuj teraz';}
+      if(button){button.disabled=false;button.removeAttribute('aria-busy');button.textContent='Kompresuj teraz';}
       await refreshContext();
     }
   }
@@ -914,6 +972,79 @@
       empty.querySelector('p').textContent = 'Sprawdź połączenie z lokalnym serwerem i odśwież widok.';
     }
   }
+  // ---------------- Browser Recipes (local CDP/BiDi runner; no LLM calls) ----------------
+  var selectedBrowserRecipe = null;
+  var browserRecipeRows = [];
+  function recipeEl(id){ return doc.getElementById(id); }
+  function recipeStatus(text){ var el=recipeEl('nemoRecipesStatus'); if(el)el.textContent=String(text||''); }
+  function openBrowserRecipes(){
+    var modal=recipeEl('nemoRecipesModal'); if(!modal)return;
+    modal.classList.add('open');modal.setAttribute('aria-hidden','false');
+    refreshBrowserRecipes();
+  }
+  function closeBrowserRecipes(){
+    var modal=recipeEl('nemoRecipesModal');if(!modal)return;
+    modal.classList.remove('open');modal.setAttribute('aria-hidden','true');
+  }
+  function renderBrowserRecipeList(){
+    var list=recipeEl('nemoRecipesList');if(!list)return;list.replaceChildren();
+    if(!browserRecipeRows.length){var empty=doc.createElement('p');empty.className='hint';empty.textContent='Brak zapisanych przepisów. Nemo może zapisać sprawdzoną sekwencję przez browser_recipe(action="save").';list.appendChild(empty);return;}
+    browserRecipeRows.forEach(function(row){
+      var btn=doc.createElement('button');btn.type='button';btn.className='nemo-recipe-item'+(selectedBrowserRecipe&&selectedBrowserRecipe.id===row.id?' active':'');
+      var title=doc.createElement('strong');title.textContent='📖 '+row.name;
+      var meta=doc.createElement('small');meta.textContent=row.domain_pattern+' · '+row.steps_count+' kroków · '+(row.last_run_status||'never');
+      btn.append(title,meta);btn.addEventListener('click',function(){loadBrowserRecipe(row.id);});list.appendChild(btn);
+    });
+  }
+  async function refreshBrowserRecipes(){
+    recipeStatus('Ładowanie przepisów…');
+    try{var data=await fetchJSON('/api/recipes',{cache:'no-store'});browserRecipeRows=data.recipes||[];renderBrowserRecipeList();recipeStatus(browserRecipeRows.length+' zapisanych przepisów · lokalnie CDP / BiDi');}
+    catch(e){recipeStatus('Nie udało się pobrać przepisów: '+e.message);}
+  }
+  async function loadBrowserRecipe(id){
+    try{
+      var data=await fetchJSON('/api/recipes/'+encodeURIComponent(id),{cache:'no-store'});selectedBrowserRecipe=data.recipe;
+      var empty=recipeEl('nemoRecipesEmpty'),selected=recipeEl('nemoRecipesSelected');if(empty)empty.hidden=true;if(selected)selected.hidden=false;
+      recipeEl('nemoRecipesName').textContent=selectedBrowserRecipe.name||selectedBrowserRecipe.id;
+      recipeEl('nemoRecipesDescription').textContent=selectedBrowserRecipe.description||'';
+      var meta=recipeEl('nemoRecipesMeta');meta.replaceChildren();
+      [selectedBrowserRecipe.domain_pattern,selectedBrowserRecipe.engine_hint,selectedBrowserRecipe.steps.length+' kroków','pacing '+selectedBrowserRecipe.pacing.delay_min_ms+'–'+selectedBrowserRecipe.pacing.delay_max_ms+' ms'].forEach(function(value){var chip=doc.createElement('span');chip.textContent=value;meta.appendChild(chip);});
+      var steps=recipeEl('nemoRecipesSteps');steps.replaceChildren();
+      selectedBrowserRecipe.steps.forEach(function(step,index){var li=doc.createElement('li');var detail=step.selector||step.scope||step.next_selector||step.url||step.output_file||step.text||'';li.textContent=(index+1)+'. '+step.type+(detail?' — '+detail:'');steps.appendChild(li);});
+      var params=recipeEl('nemoRecipesParams');params.replaceChildren();
+      (selectedBrowserRecipe.params||[]).forEach(function(spec){var label=doc.createElement('label');label.textContent=spec.label||spec.name;var input=doc.createElement('input');input.type=spec.type==='number'?'number':'text';input.dataset.recipeParam=spec.name;input.value=spec.default==null?'':String(spec.default);input.required=!!spec.required;label.appendChild(input);params.appendChild(label);});
+      recipeEl('nemoRecipesResult').hidden=true;renderBrowserRecipeList();
+    }catch(e){toast('Nie udało się otworzyć przepisu: '+e.message,'err');}
+  }
+  async function runBrowserRecipe(){
+    if(!selectedBrowserRecipe)return;
+    if(typeof busy!=='undefined'&&busy){toast('Najpierw zakończ lub zatrzymaj bieżące zadanie Nemo.','info');return;}
+    var button=recipeEl('nemoRecipesRun');button.disabled=true;recipeStatus('Uruchamiam lokalny runner…');
+    try{
+      var sid=(typeof sessionId!=='undefined'&&sessionId)?sessionId:'';
+      if(!sid){var created=await fetchJSON('/api/session/new',{method:'POST',body:JSON.stringify({access_mode:(typeof accessMode!=='undefined'?accessMode:'workspace')})});sid=created.session_id;if(typeof sessionId!=='undefined')sessionId=sid;if(typeof workspaceDirName!=='undefined')workspaceDirName=created.workspace_dir_name||sid;if(typeof updateSessionPill==='function')updateSessionPill(sid,created.workspace_dir_name||sid);}
+      var values={};recipeEl('nemoRecipesParams').querySelectorAll('[data-recipe-param]').forEach(function(input){values[input.dataset.recipeParam]=input.type==='number'&&input.value!==''?Number(input.value):input.value;});
+      var result=await fetchJSON('/api/recipes/'+encodeURIComponent(selectedBrowserRecipe.id)+'/run',{method:'POST',body:JSON.stringify({session_id:sid,params:values})});
+      var output=recipeEl('nemoRecipesResult');output.hidden=false;output.textContent='✓ Zakończono · '+(result.items_extracted||0)+' elementów · '+((result.output_files||[]).join(', ')||'bez pliku wynikowego')+'\nSilnik: '+(result.engine||'aktywny')+' · '+(result.duration_ms||0)+' ms';
+      recipeStatus('Przepis wykonany bez wywołań LLM.');toast('Przepis wykonany — 0 tokenów LLM','info');await refreshBrowserRecipes();
+    }catch(e){var out=recipeEl('nemoRecipesResult');out.hidden=false;out.textContent='Błąd uruchomienia: '+e.message;recipeStatus('Przepis zatrzymany. Sprawdź wskazany krok i selektor.');toast('Przepis nie został ukończony: '+e.message,'err');await refreshBrowserRecipes();}
+    finally{button.disabled=false;}
+  }
+  async function deleteBrowserRecipe(){
+    if(!selectedBrowserRecipe||!win.confirm('Usunąć przepis „'+selectedBrowserRecipe.name+'”?'))return;
+    try{await fetchJSON('/api/recipes/'+encodeURIComponent(selectedBrowserRecipe.id),{method:'DELETE'});selectedBrowserRecipe=null;recipeEl('nemoRecipesSelected').hidden=true;recipeEl('nemoRecipesEmpty').hidden=false;recipeStatus('Przepis usunięty.');await refreshBrowserRecipes();}
+    catch(e){toast('Nie udało się usunąć przepisu: '+e.message,'err');}
+  }
+  function wireBrowserRecipes(){
+    recipeEl('browserRecipesBtn')?.addEventListener('click',function(){var pop=recipeEl('environmentPopover');if(pop)pop.hidden=true;recipeEl('environmentBtn')?.setAttribute('aria-expanded','false');openBrowserRecipes();});
+    recipeEl('nemoRecipesClose')?.addEventListener('click',closeBrowserRecipes);
+    recipeEl('nemoRecipesModal')?.addEventListener('click',function(e){if(e.target===e.currentTarget)closeBrowserRecipes();});
+    recipeEl('nemoRecipesRefresh')?.addEventListener('click',refreshBrowserRecipes);
+    recipeEl('nemoRecipesRun')?.addEventListener('click',runBrowserRecipe);
+    recipeEl('nemoRecipesDelete')?.addEventListener('click',deleteBrowserRecipe);
+    win.addEventListener('keydown',function(e){if(e.key==='Escape')closeBrowserRecipes();});
+  }
+
   function wireAnalytics(){
     var rangeButtons = doc.querySelectorAll('[data-analytics-range]');
     rangeButtons.forEach(function(btn){
@@ -949,6 +1080,7 @@
     function safe(fn){ try{ fn(); }catch(e){ try{ console.warn('NemoAddons init skip:', e); }catch(_e){} } }
     safe(injectStyles);
     safe(wireEnvironmentPopover);
+    safe(wireBrowserRecipes);
     safe(wireAnalytics);
     safe(buildPlanPanel);
     safe(buildContextBar);
@@ -971,7 +1103,9 @@
       loadPresets: loadPresets,
       loadSkills: loadSkills,
       refreshThinking: wireThinking,
-      showApproval: showApproval
+      showApproval: showApproval,
+      openRecipes: openBrowserRecipes,
+      refreshRecipes: refreshBrowserRecipes
     };
   }
 
@@ -980,4 +1114,152 @@
   } else {
     init();
   }
+})();
+
+
+/* Nemo UX polish layer — 2026-12-13. Frontend-only, no backend or storage writes. */
+(function(){
+ 'use strict';
+ function initNemoUxPolish(){
+  const $=id=>document.getElementById(id);
+  const main=document.querySelector('.main'),chat=$('chat'),mission=$('nemoMissionStage');
+  if(!main||!chat||!mission||$('nemoTraceAccordion'))return;
+
+  // Keep the execution trace available as a compact accordion, not a permanent card.
+  const trace=document.createElement('details');
+  trace.id='nemoTraceAccordion';trace.className='nemo-trace-accordion';
+  trace.innerHTML='<summary><span class="nemo-trace-terminal">&gt;_</span><span>Ślad (<b id="nemoTraceCount">0</b>)</span><i class="nemo-trace-state-dot" aria-hidden="true"></i><span class="nemo-trace-chevron" aria-hidden="true">⌄</span></summary><div class="nemo-trace-body"></div>';
+  const traceBody=trace.querySelector('.nemo-trace-body');
+  const oldTrace=$('liveActivityDetails');
+  if(oldTrace)traceBody.appendChild(oldTrace);
+  const activityText=$('agentActivity');if(activityText){activityText.hidden=true;traceBody.appendChild(activityText);}
+  main.insertBefore(trace,chat);
+  mission.querySelector('.nemo-telemetry-card')?.remove();
+
+  let traceSessionKey='nemo-trace-collapsed:none';
+  let traceCollapsedByUser=false;
+  try{traceCollapsedByUser=sessionStorage.getItem(traceSessionKey)==='1';}catch(_e){}
+  const setTraceOpen=open=>{trace.open=!!open;};
+  const saveTraceCollapse=()=>{try{sessionStorage.setItem(traceSessionKey,traceCollapsedByUser?'1':'0');}catch(_e){}};
+  const setTraceSession=id=>{
+   traceSessionKey='nemo-trace-collapsed:'+String(id||'none');
+   try{traceCollapsedByUser=sessionStorage.getItem(traceSessionKey)==='1';}catch(_e){traceCollapsedByUser=false;}
+   setTraceOpen(false);
+  };
+  const syncToggles=()=>{
+   [['planFirstToggle','.plan-first-toggle'],['exactMode','.exact-mode-toggle']].forEach(([id,selector])=>{
+    const input=$(id),label=input?.closest(selector);if(label)label.classList.toggle('is-active',!!input.checked);
+   });
+  };
+  [['planFirstToggle','.plan-first-toggle'],['exactMode','.exact-mode-toggle']].forEach(([id,selector])=>{const input=$(id);input?.addEventListener('change',syncToggles);});
+  syncToggles();
+  const getMessageState=()=>!!chat.querySelector('.msg,.fold,.nemo-approval,.assistant-run,.nemo-subagents-cards');
+  const updateLayout=()=>{
+   const hasMessages=getMessageState();
+   mission.hidden=hasMessages;
+   const count=Number($('liveActivityCount')?.textContent||0);
+   trace.hidden=count===0&&!window.__nemoBusy;
+  };
+  const setBusy=v=>{
+   const wasBusy=!!window.__nemoBusy;window.__nemoBusy=!!v;
+   if(v){
+    trace.hidden=false;
+    if(!wasBusy){traceCollapsedByUser=false;saveTraceCollapse();}
+    if(!traceCollapsedByUser)setTraceOpen(true);
+   }else if(!traceCollapsedByUser){setTraceOpen(false);}
+   updateLayout();
+   main.classList.toggle('agent-working',!!v);
+  };
+  window.NemoUx={setBusy,refresh:updateLayout,setSession: setTraceSession,syncToggles};
+  const chatObserver=new MutationObserver(()=>{updateLayout();updateScrollButton();});
+  chatObserver.observe(chat,{childList:true,subtree:true});
+  updateLayout();
+
+  // Count, error tint and timestamps update as activity arrives.
+  const history=$('liveActivityHistory');
+  const refreshTrace=()=>{
+   const count=history?.children.length||Number($('liveActivityCount')?.textContent||0);
+   const out=$('nemoTraceCount');if(out)out.textContent=String(count);
+   const latest=history?.firstElementChild?.textContent||$('agentActivity')?.textContent||'';
+   const warning=/(?:\b429\b|rate.?limit|błąd|error|failed|timeout|przerwan)/i.test(latest);
+   trace.classList.toggle('has-warning',warning);
+   trace.classList.toggle('has-activity',count>0||!!window.__nemoBusy);
+   updateLayout();
+  };
+  if(history)new MutationObserver(refreshTrace).observe(history,{childList:true,subtree:true,characterData:true});
+  const activity=$('agentActivity');if(activity)new MutationObserver(refreshTrace).observe(activity,{childList:true,subtree:true,characterData:true});
+  refreshTrace();
+  trace.addEventListener('toggle',()=>trace.querySelector('summary')?.setAttribute('aria-expanded',String(trace.open)));
+  trace.querySelector('summary')?.addEventListener('click',()=>{window.setTimeout(()=>{traceCollapsedByUser=!trace.open;saveTraceCollapse();},0);});
+
+  // Remove the duplicate browser status strip and duplicate Subagents/timer controls.
+  $('nemoBrowserStrip')?.remove();
+  $('nemo-output-heading')?.remove();
+  $('activityStrip')?.remove();
+  document.querySelector('.nemo-subagents-toggle')?.setAttribute('hidden','');
+  document.querySelector('.nemo-dock-token-readout')?.setAttribute('hidden','');
+  document.querySelector('.nemo-telemetry-readout')?.setAttribute('hidden','');
+  $('activityStrip')?.setAttribute('hidden','');
+
+  // Preview remains in the topbar; expose the actual CDP/BiDi connection state in its tooltip.
+  const preview=$('browserPreviewBtn'),browserStatus=$('browserStatus'),engine=$('environmentEngineName');
+  const updatePreviewStatus=()=>{
+   if(!preview)return;
+   const state=(browserStatus?.textContent||'Brak połączenia').trim();
+   const engineName=(engine?.textContent||'CDP').trim();
+   const connected=/(?:połącz|connected|\bok\b)/i.test(state)&&!/(?:brak|błąd|disconnected|offline)/i.test(state);
+   preview.classList.toggle('browser-connected',connected);
+   preview.classList.toggle('browser-disconnected',!connected);
+   preview.title='Podgląd przeglądarki • '+engineName+' '+state;
+   preview.setAttribute('aria-label',preview.title);
+  };
+  if(browserStatus)new MutationObserver(updatePreviewStatus).observe(browserStatus,{childList:true,subtree:true,characterData:true});
+  if(engine)new MutationObserver(updatePreviewStatus).observe(engine,{childList:true,subtree:true,characterData:true});
+  updatePreviewStatus();
+
+  // Keep the full selected model name available even when the select is ellipsized.
+  const model=$('quickModelSelect');
+  const updateModelTitle=()=>{if(model){const name=model.selectedOptions?.[0]?.textContent?.trim()||model.value||'Zmień aktywny model';model.title=name;}};
+  if(model){model.addEventListener('change',updateModelTitle);new MutationObserver(updateModelTitle).observe(model,{childList:true,subtree:true,characterData:true});updateModelTitle();}
+
+  // Auto-grow the one-row composer without a layout jump.
+  const input=$('input');
+  const resizeInput=()=>{if(!input)return;input.style.setProperty('height','auto','important');const max=window.matchMedia('(max-width: 760px)').matches?120:140;input.style.setProperty('height',Math.min(max,Math.max(42,input.scrollHeight))+'px','important');};
+  if(input){input.addEventListener('input',resizeInput);input.addEventListener('focus',()=>document.querySelector('.composer')?.classList.add('composer-focused'));input.addEventListener('blur',()=>document.querySelector('.composer')?.classList.remove('composer-focused'));resizeInput();}
+
+  // One unobtrusive jump-to-latest control appears only after scrolling up.
+  const jump=document.createElement('button');jump.id='nemoChatJumpBottom';jump.type='button';jump.hidden=true;jump.textContent='↓ Na dół';jump.setAttribute('aria-label','Przewiń na dół rozmowy');main.appendChild(jump);
+  function positionScrollButton(){
+   if(!jump||!main)return;
+   const composer=main.querySelector(':scope > .composer');
+   const slot=main.querySelector(':scope > .nemo-plan-slot');
+   const plan=slot&&slot.querySelector('.nemo-plan');
+   const planVisible=!!(slot&&slot.getClientRects().length&&plan&&getComputedStyle(plan).display!=='none');
+   const anchor=planVisible?slot:composer;
+   if(!anchor)return;
+   const rect=anchor.getBoundingClientRect();
+   const composerRect=(composer||anchor).getBoundingClientRect();
+   const top=Math.max(8,rect.top-jump.offsetHeight-8);
+   jump.style.top=top+'px';
+   jump.style.bottom='auto';
+   jump.style.right=Math.max(8,window.innerWidth-composerRect.right+12)+'px';
+  }
+  function updateScrollButton(){if(!chat||!jump)return;const distance=chat.scrollHeight-chat.scrollTop-chat.clientHeight;jump.hidden=distance<180;if(!jump.hidden)positionScrollButton();}
+  chat.addEventListener('scroll',updateScrollButton,{passive:true});
+  jump.addEventListener('click',()=>{chat.scrollTo({top:chat.scrollHeight,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});});
+  window.addEventListener('resize',updateScrollButton,{passive:true});
+  if(typeof ResizeObserver!=='undefined'){
+   const layoutResizeObserver=new ResizeObserver(()=>{if(!jump.hidden)positionScrollButton();});
+   const composer=main.querySelector(':scope > .composer'),slot=main.querySelector(':scope > .nemo-plan-slot');
+   if(composer)layoutResizeObserver.observe(composer);
+   if(slot)layoutResizeObserver.observe(slot);
+  }
+  updateScrollButton();
+
+  // Set a real working state for resumed tasks as well as fresh sends.
+  const syncStatus=()=>{const v=!!window.__nemoBusy;main.classList.toggle('agent-working',v);if(v)trace.hidden=false;};
+  syncStatus();
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initNemoUxPolish,{once:true});
+ else initNemoUxPolish();
 })();

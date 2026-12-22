@@ -66,6 +66,60 @@ def _keys_summary(value) -> str:
     return ""
 
 
+_EVAL_SESSION_ACCESS = re.compile(
+    r"(?i)(?:\bdocument\s*(?:\.\s*cookie\b|\[\s*['\"]cookie['\"]\s*\])"
+    r"|\b(?:window|globalThis)\s*\[\s*['\"](?:localStorage|sessionStorage|cookieStore)['\"]\s*\]"
+    r"|\b(?:window|globalThis)\s*\.\s*(?:localStorage|sessionStorage|cookieStore)\b"
+    r"|\b(?:localStorage|sessionStorage|cookieStore)\b)"
+)
+_EVAL_SECRET_TEXT = (
+    re.compile(r"(?im)(\b(?:cookie|set-cookie)\b\s*:\s*)[^\r\n]+"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"),
+    re.compile(r"(?i)\b(?:nvapi-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{12,})"),
+    re.compile(r"(?i)(\b(?:access_token|refresh_token|id_token|authorization|cookie|set-cookie|api[_-]?key)\b\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;&]+)"),
+    re.compile(r"(?i)([?&](?:access_token|refresh_token|id_token|token|api_key|key)=)[^&\s]+"),
+)
+
+
+def browser_eval_session_access_blocked(script: str) -> bool:
+    """Reject direct access to browser session stores before page JS is executed."""
+    return bool(_EVAL_SESSION_ACCESS.search(str(script or "")))
+
+
+def redact_eval_output(value):
+    """Redact structured secret fields and secret-like values from eval output."""
+    if isinstance(value, (dict, list)):
+        value = redact_json(value)
+        return _redact_eval_tree(value)
+    if isinstance(value, str):
+        raw = value
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, (dict, list)):
+                return json.dumps(_redact_eval_tree(redact_json(parsed)), ensure_ascii=False, default=str)
+        except Exception:
+            pass
+        return redact_eval_text(raw)
+    return value
+
+
+def _redact_eval_tree(value):
+    if isinstance(value, dict):
+        return {str(k): ("[REDACTED]" if _SENSITIVE_KEYS.search(str(k)) else _redact_eval_tree(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_eval_tree(v) for v in value]
+    if isinstance(value, str):
+        return redact_eval_text(value)
+    return value
+
+
+def redact_eval_text(text: str) -> str:
+    out = str(text or "")
+    for pattern in _EVAL_SECRET_TEXT:
+        out = pattern.sub(lambda m: (m.group(1) + "[REDACTED]") if m.lastindex else "[REDACTED]", out)
+    return out
+
+
 class NetworkTapStore:
     """Per-tab ring buffers; only structured text responses and redacted bodies survive."""
 
