@@ -125,7 +125,7 @@ def _load_message(data: dict[str, Any]) -> Optional[Message]:
 
 def _robust_write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(sanitize_text_tree(data), ensure_ascii=False, indent=2)
+    content = json.dumps(sanitize_text_tree(data), ensure_ascii=False, separators=(",", ":"))
     last_err = None
     for attempt in range(4):
         try:
@@ -225,7 +225,9 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "messages": messages,
             "archived_messages": [(_dump_message(m) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],
         }
-        _robust_write_json(path, sanitize_text_tree(data))
+        clean_data = sanitize_text_tree(data)
+        _robust_write_json(path, clean_data)
+        _update_index_entry(root, path, clean_data)
     except Exception as e:
         try:
             log_path = root / "data" / "app.log"
@@ -283,35 +285,134 @@ def load_session_archived_messages(root: Path, session_id: str) -> list[Message]
     return out
 
 
+_INDEX_LOCK = __import__("threading").RLock()
+_INDEX_CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, dict[str, Any]]]] = {}
+
+
+def _index_path(root: Path) -> Path:
+    return sessions_dir(root).parent / "sessions_index.json"
+
+
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+
+
+def _extract_meta(p: Path, data: dict[str, Any]) -> dict[str, Any]:
+    msgs = data.get("messages") or []
+    preview = data.get("title") or ""
+    if not preview:
+        for m in (msgs or []):
+            if isinstance(m, dict):
+                role = m.get("role")
+                if hasattr(role, "value"):
+                    role = role.value
+                if role == "user":
+                    txt = (m.get("content") or "").strip().replace("\n", " ")
+                    if txt:
+                        preview = txt[:60]
+                        break
+    return {
+        "id": data.get("id") or p.stem,
+        "title": preview or "Nowa sesja",
+        "access_mode": data.get("access_mode", "workspace"),
+        "created_at": data.get("created_at"),
+        "updated_at": data.get("updated_at"),
+        "workspace_dir_name": data.get("workspace_dir_name") or str(data.get("id") or p.stem),
+        "message_count": len(msgs),
+    }
+
+
+def _load_index(root: Path) -> dict[str, dict[str, Any]]:
+    idx_path = _index_path(root)
+    cache_key = str(idx_path)
+    sig = _stat_sig(idx_path)
+    with _INDEX_LOCK:
+        cached = _INDEX_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig and sig is not None:
+            return dict(cached[1])
+        entries: dict[str, dict[str, Any]] = {}
+        if sig is not None:
+            try:
+                raw = json.loads(idx_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    entries = {
+                        str(k): v
+                        for k, v in raw.items()
+                        if isinstance(v, dict) and isinstance(v.get("meta"), dict)
+                    }
+            except Exception:
+                entries = {}
+        _INDEX_CACHE[cache_key] = (sig, dict(entries))
+        return entries
+
+
+def _write_index(root: Path, entries: dict[str, dict[str, Any]]) -> None:
+    idx_path = _index_path(root)
+    cache_key = str(idx_path)
+    with _INDEX_LOCK:
+        try:
+            idx_path.parent.mkdir(parents=True, exist_ok=True)
+            content = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
+            tmp = idx_path.with_name(idx_path.name + ".tmp")
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(str(tmp), str(idx_path))
+            _INDEX_CACHE[cache_key] = (_stat_sig(idx_path), dict(entries))
+        except Exception:
+            pass
+
+
+def _update_index_entry(root: Path, path: Path, data: dict[str, Any]) -> None:
+    sig = _stat_sig(path)
+    if sig is None:
+        return
+    with _INDEX_LOCK:
+        entries = _load_index(root)
+        entries[path.name] = {"mtime_ns": sig[0], "size": sig[1], "meta": _extract_meta(path, data)}
+        _write_index(root, entries)
+
+
+def _remove_index_entry(root: Path, path: Path) -> None:
+    with _INDEX_LOCK:
+        entries = _load_index(root)
+        if path.name in entries:
+            entries.pop(path.name, None)
+            _write_index(root, entries)
+
+
 def list_sessions(root: Path) -> list[dict[str, Any]]:
+    sdir = sessions_dir(root)
+    entries = _load_index(root)
+    dirty = False
+    seen_files: set[str] = set()
     items = []
-    for p in sessions_dir(root).glob("*.json"):
+    for p in sdir.glob("*.json"):
+        seen_files.add(p.name)
+        sig = _stat_sig(p)
+        if sig is None:
+            continue
+        cached = entries.get(p.name)
+        if cached and cached.get("mtime_ns") == sig[0] and cached.get("size") == sig[1] and isinstance(cached.get("meta"), dict):
+            items.append(dict(cached["meta"]))
+            continue
         try:
             data = sanitize_text_tree(json.loads(p.read_text(encoding="utf-8")))
-            msgs = data.get("messages") or []
-            preview = data.get("title") or ""
-            if not preview:
-                for m in (msgs or []):
-                    if isinstance(m, dict):
-                        role = m.get("role")
-                        if hasattr(role, "value"):
-                            role = role.value
-                        if role == "user":
-                            txt = (m.get("content") or "").strip().replace("\n", " ")
-                            if txt:
-                                preview = txt[:60]
-                                break
-            items.append({
-                "id": data.get("id") or p.stem,
-                "title": preview or "Nowa sesja",
-                "access_mode": data.get("access_mode", "workspace"),
-                "created_at": data.get("created_at"),
-                "updated_at": data.get("updated_at"),
-                "workspace_dir_name": data.get("workspace_dir_name") or str(data.get("id") or p.stem),
-                "message_count": len(msgs),
-            })
+            meta = _extract_meta(p, data)
+            entries[p.name] = {"mtime_ns": sig[0], "size": sig[1], "meta": meta}
+            dirty = True
+            items.append(dict(meta))
         except Exception:
             continue
+    stale = [name for name in list(entries.keys()) if name not in seen_files]
+    if stale:
+        for name in stale:
+            entries.pop(name, None)
+        dirty = True
+    if dirty:
+        _write_index(root, entries)
     items.sort(key=lambda x: float(x.get("updated_at") or x.get("created_at") or 0), reverse=True)
     return items
 
@@ -321,6 +422,7 @@ def delete_session(root: Path, session_id: str) -> bool:
     try:
         if path.exists():
             path.unlink()
+            _remove_index_entry(root, path)
             return True
     except Exception:
         pass
@@ -334,8 +436,17 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
     if not terms:
         return list_sessions(root)
 
-    results = []
+    cap = max(1, min(int(limit or 50), 200))
+    candidates: list[tuple[float, Path]] = []
     for p in sessions_dir(root).glob("*.json"):
+        try:
+            candidates.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    candidates.sort(key=lambda x: x[0], reverse=True)
+
+    results = []
+    for _mtime, p in candidates:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -403,6 +514,8 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
             "message_count": len(messages),
             "snippet": snippet,
         })
+        if len(results) >= cap:
+            break
 
     def _sort_timestamp(item: dict[str, Any]) -> float:
         try:
@@ -411,4 +524,4 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
             return 0.0
 
     results.sort(key=_sort_timestamp, reverse=True)
-    return results[: max(1, min(limit, 200))]
+    return results[:cap]

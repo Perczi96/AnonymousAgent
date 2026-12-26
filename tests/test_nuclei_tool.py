@@ -117,6 +117,7 @@ def test_list_templates_filters_actual_tags(tmp_path, monkeypatch, requested):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     monkeypatch.setattr(nt, "templates_dir", lambda: templates)
+    monkeypatch.setattr(nt.NucleiTool, "binary", lambda self: "/mock/nuclei")
     tool = nt.NucleiTool(workspace=tmp_path / "workspace", root=tmp_path)
     result = asyncio.run(tool.execute(action="list_templates", tags=requested))
     data = json.loads(result.output)

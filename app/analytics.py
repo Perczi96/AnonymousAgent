@@ -11,17 +11,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.redaction import redact_text as _redact_text
+
 _ALLOWED_STATUS = {"ok", "error", "stopped", "timeout", "budget_exceeded"}
-_SECRET_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:nvapi-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|"
-    r"Bearer\s+[A-Za-z0-9._~+/-]{8,}|"
-    r"(?:api[_-]?key|authorization)\s*[:=]\s*[^\s,;]+)"
-)
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.:-]+")
 
 
 def _safe_text(value: Any, limit: int = 120) -> str:
-    text = _SECRET_RE.sub("[redacted]", str(value or ""))
+    text = _redact_text(value, mask="[redacted]")
     text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
     return " ".join(text.split())[:limit]
 
@@ -50,14 +47,34 @@ class AnalyticsStore:
         self.path = Path(path)
         self.max_entries = max(1, int(max_entries))
         self._lock = threading.RLock()
+        self._cache_key: tuple[int, int] | None = None
+        self._cache_rows: list[dict[str, Any]] | None = None
+        self._line_count: int | None = None
+
+    def _stat_key(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
 
     def _read_unlocked(self) -> list[dict[str, Any]]:
         if not self.path.exists():
+            self._cache_key = None
+            self._cache_rows = []
+            self._line_count = 0
             return []
+        key = self._stat_key()
+        if key is not None and key == self._cache_key and self._cache_rows is not None:
+            return list(self._cache_rows)
         rows: list[dict[str, Any]] = []
+        raw_lines = 0
         try:
             with self.path.open("r", encoding="utf-8") as handle:
                 for line in handle:
+                    if not line.strip():
+                        continue
+                    raw_lines += 1
                     try:
                         item = json.loads(line)
                     except (json.JSONDecodeError, TypeError):
@@ -66,14 +83,19 @@ class AnalyticsStore:
                         rows.append(item)
         except OSError:
             return []
-        return rows[-self.max_entries :]
+        trimmed = rows[-self.max_entries :]
+        self._cache_key = key
+        self._cache_rows = list(trimmed)
+        self._line_count = raw_lines
+        return list(trimmed)
 
     def _atomic_write_unlocked(self, rows: list[dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        trimmed = rows[-self.max_entries :]
         fd, tmp_name = tempfile.mkstemp(prefix=".analytics-", suffix=".tmp", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                for row in rows[-self.max_entries :]:
+                for row in trimmed:
                     handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -88,6 +110,9 @@ class AnalyticsStore:
                 os.unlink(tmp_name)
             except FileNotFoundError:
                 pass
+        self._cache_key = self._stat_key()
+        self._cache_rows = list(trimmed)
+        self._line_count = len(trimmed)
 
     @staticmethod
     def normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
@@ -116,6 +141,7 @@ class AnalyticsStore:
             "duration_ms": _integer(entry.get("duration_ms")),
             "steps": _integer(entry.get("steps")),
             "prompt_tokens": _integer(entry.get("prompt_tokens")),
+            "cached_tokens": min(_integer(entry.get("prompt_tokens")), _integer(entry.get("cached_tokens"))),
             "completion_tokens": _integer(entry.get("completion_tokens")),
             "total_tokens": _integer(entry.get("total_tokens")),
             "tokens_estimated": bool(entry.get("tokens_estimated", False)),
@@ -124,10 +150,31 @@ class AnalyticsStore:
 
     def record(self, entry: dict[str, Any]) -> dict[str, Any]:
         safe = self.normalize_entry(entry)
+        line = json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self._lock:
-            rows = self._read_unlocked()
-            rows.append(safe)
-            self._atomic_write_unlocked(rows)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            key = self._stat_key()
+            if self._line_count is None or key != self._cache_key:
+                rows = self._read_unlocked()
+            else:
+                rows = list(self._cache_rows or [])
+            if (self._line_count or 0) < self.max_entries:
+                existed = self.path.exists()
+                with self.path.open("a", encoding="utf-8") as handle:
+                    handle.write(line)
+                    handle.flush()
+                if not existed:
+                    try:
+                        os.chmod(self.path, 0o600)
+                    except OSError:
+                        pass
+                rows.append(safe)
+                self._cache_rows = rows[-self.max_entries :]
+                self._cache_key = self._stat_key()
+                self._line_count = (self._line_count or 0) + 1
+            else:
+                rows.append(safe)
+                self._atomic_write_unlocked(rows)
         return safe
 
     def reset(self) -> None:
@@ -136,7 +183,7 @@ class AnalyticsStore:
 
     def rows(self) -> list[dict[str, Any]]:
         with self._lock:
-            return list(self._read_unlocked())
+            return [dict(r) for r in self._read_unlocked()]
 
     @staticmethod
     def _local_zone():
@@ -162,6 +209,9 @@ class AnalyticsStore:
                 tool_ok[name] += _integer(counts.get("ok"))
                 tool_errors[name] += _integer(counts.get("errors"))
         calls = sum(tools.values())
+        total_prompt = sum(_integer(row.get("prompt_tokens")) for row in rows)
+        total_cached = sum(min(_integer(row.get("prompt_tokens")), _integer(row.get("cached_tokens"))) for row in rows)
+        cache_hit_rate = round(total_cached * 100.0 / total_prompt, 1) if total_prompt > 0 else None
         return {
             "tasks_total": tasks,
             "tasks_ok": ok_tasks,
@@ -169,6 +219,9 @@ class AnalyticsStore:
             "tool_calls_ok": sum(tool_ok.values()),
             "tool_success_pct": round(sum(tool_ok.values()) * 100 / calls, 1) if calls else None,
             "avg_duration_ms": round(sum(durations) / len(durations)) if durations else None,
+            "prompt_tokens": total_prompt,
+            "cached_tokens": total_cached,
+            "cache_hit_rate": cache_hit_rate,
             "total_tokens": sum(_integer(row.get("total_tokens")) for row in rows),
             "avg_tokens_per_run": round(sum(_integer(row.get("total_tokens")) for row in rows) / tasks) if tasks else 0,
             "_tools": (tools, tool_ok, tool_errors),
@@ -259,6 +312,7 @@ class AnalyticsStore:
         return {
             "range": range_name,
             "has_data": bool(current_rows),
+            "cache_hit_rate": current_metrics["cache_hit_rate"],
             "kpi": current_metrics,
             "activity_buckets": buckets,
             "peak": max(bucket_values, default=0),

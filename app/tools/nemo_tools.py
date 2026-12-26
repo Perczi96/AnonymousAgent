@@ -126,19 +126,56 @@ class _PublicRedirect(HTTPRedirectHandler):
 PUBLIC_OPENER=build_opener(_PublicRedirect())
 
 def _safe_url(url: str) -> str:
-    u=urlparse((url or '').strip())
-    if u.scheme not in ('https','http') or not u.hostname: raise ValueError('Dozwolone są wyłącznie adresy HTTP/HTTPS.')
     import ipaddress
     import socket
-    host=u.hostname.lower()
-    if host in ('localhost','localhost.localdomain') or host.endswith('.local'): raise ValueError('Adres lokalny zablokowany.')
+    u = urlparse((url or '').strip())
+    if u.scheme not in ('https', 'http') or not u.hostname:
+        raise ValueError('Dozwolone są wyłącznie adresy HTTP/HTTPS.')
+    if u.username or u.password:
+        raise ValueError('Dane uwierzytelniające w URL są zablokowane.')
+    host = u.hostname.lower().rstrip('.')
+    if host in ('localhost', 'localhost.localdomain') or host.endswith(('.local', '.localhost', '.internal')):
+        raise ValueError('Adres lokalny zablokowany.')
     try:
-        ips=[ipaddress.ip_address(host)]
+        ips = [ipaddress.ip_address(host)]
     except ValueError:
-        try: ips=[ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host,None)]
-        except Exception: ips=[]
-    if any(ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified for ip in ips):
-        raise ValueError('Adres prywatny/lokalny zablokowany.')
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError as exc:
+            raise ValueError('Nie udało się rozwiązać nazwy hosta (fail-closed).') from exc
+        ips = []
+        for info in infos:
+            try:
+                ips.append(ipaddress.ip_address(info[4][0]))
+            except (IndexError, ValueError):
+                continue
+        if not ips:
+            raise ValueError('Brak rozwiązanego adresu IP dla hosta (fail-closed).')
+    _SPECIAL_NETS = (
+        ipaddress.ip_network('0.0.0.0/8'),
+        ipaddress.ip_network('100.64.0.0/10'),   # CGNAT (RFC 6598)
+        ipaddress.ip_network('192.0.0.0/24'),
+        ipaddress.ip_network('192.0.2.0/24'),
+        ipaddress.ip_network('198.18.0.0/15'),
+        ipaddress.ip_network('198.51.100.0/24'),
+        ipaddress.ip_network('203.0.113.0/24'),
+        ipaddress.ip_network('240.0.0.0/4'),
+        ipaddress.ip_network('255.255.255.255/32'),
+        ipaddress.ip_network('100::/64'),
+        ipaddress.ip_network('2001:db8::/32'),
+    )
+    for raw_ip in ips:
+        ip = getattr(raw_ip, 'ipv4_mapped', None) or raw_ip
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+            or any(ip in net for net in _SPECIAL_NETS)
+        ):
+            raise ValueError('Adres prywatny/lokalny/specjalny zablokowany.')
     return url
 
 class FileEditTool(BaseTool):
@@ -341,17 +378,19 @@ class DocumentReadTool(BaseTool):
                     rows=list(csv.reader(f,delimiter='\t' if ext=='.tsv' else ','))[:100]
                 out='\n'.join(' | '.join(row[:40]) for row in rows)
             elif ext=='.docx':
+                from app.attachments import safe_read_zip_member
                 with zipfile.ZipFile(p) as z:
-                    xml=z.read('word/document.xml')
+                    xml=safe_read_zip_member(z, 'word/document.xml')
                 root=ET.fromstring(xml);ns={'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
                 paras=[]
                 for par in root.findall('.//w:p',ns):
                     paras.append(''.join(t.text or '' for t in par.findall('.//w:t',ns)))
                 out='\n'.join(paras)
             elif ext=='.xlsx':
+                from app.attachments import safe_read_zip_member
                 with zipfile.ZipFile(p) as z:
-                    wb=ET.fromstring(z.read('xl/workbook.xml'));ns={'m':'http://schemas.openxmlformats.org/spreadsheetml/2006/main','r':'http://schemas.openxmlformats.org/officeDocument/2006/relationships'}
-                    rels=ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
+                    wb=ET.fromstring(safe_read_zip_member(z, 'xl/workbook.xml'));ns={'m':'http://schemas.openxmlformats.org/spreadsheetml/2006/main','r':'http://schemas.openxmlformats.org/officeDocument/2006/relationships'}
+                    rels=ET.fromstring(safe_read_zip_member(z, 'xl/_rels/workbook.xml.rels'))
                     relmap={x.attrib['Id']:x.attrib['Target'] for x in rels}
                     sheets=[(s.attrib.get('name','Sheet'),relmap.get(s.attrib.get('{'+ns['r']+'}id'),'')) for s in wb.findall('.//m:sheet',ns)]
                     if sheet and sheet not in [x[0] for x in sheets]:return ToolResult.fail('Nie znaleziono arkusza: '+sheet)
@@ -361,8 +400,8 @@ class DocumentReadTool(BaseTool):
                     if not t.startswith('xl/'):t='xl/'+t
                     ss=[]
                     if 'xl/sharedStrings.xml' in z.namelist():
-                        sr=ET.fromstring(z.read('xl/sharedStrings.xml'));ss=[''.join(v.text or '' for v in x.findall('.//m:t',ns)) for x in sr.findall('m:si',ns)]
-                    sh=ET.fromstring(z.read(t));rows=[]
+                        sr=ET.fromstring(safe_read_zip_member(z, 'xl/sharedStrings.xml'));ss=[''.join(v.text or '' for v in x.findall('.//m:t',ns)) for x in sr.findall('m:si',ns)]
+                    sh=ET.fromstring(safe_read_zip_member(z, t));rows=[]
                     for row in sh.findall('.//m:row',ns)[:100]:
                         cells=[]
                         for c in row.findall('m:c',ns)[:40]:
@@ -458,7 +497,8 @@ class NemoWebSearch(WebSearch):
             return 'tls_error'
         if 'connecterror' in low or 'connection refused' in low or 'connection reset' in low:
             return 'connection_error'
-        clean = re.sub(r'(?i)(authorization|api[_-]?key|token|secret)\s*[:=]\s*[^\s,;]+', r'\1=[REDACTED]', raw)
+        from app.redaction import redact_text
+        clean = redact_text(raw, mask='[REDACTED]')
         clean = re.sub(r'https?://[^\s?]+\?[^\s]+', '[URL_WITH_QUERY_REDACTED]', clean)
         return re.sub(r'\s+', ' ', clean)[:150]
 

@@ -22,14 +22,19 @@ def _python(tmp_path):
 
 
 def _assert_pid_gone(pid: int) -> None:
+    def _is_gone() -> bool:
+        stat = Path(f"/proc/{pid}/stat")
+        try:
+            return stat.read_text().split()[2] == "Z"
+        except (FileNotFoundError, ProcessLookupError, OSError):
+            return True
+
     deadline = time.time() + 3
     while time.time() < deadline:
-        stat = Path(f"/proc/{pid}/stat")
-        if not stat.exists() or stat.read_text().split()[2] == "Z":
+        if _is_gone():
             return
         time.sleep(0.05)
-    stat = Path(f"/proc/{pid}/stat")
-    assert not stat.exists() or stat.read_text().split()[2] == "Z"
+    assert _is_gone()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group assertion")

@@ -18,3 +18,18 @@ def isolate_global_app_settings_store(tmp_path):
     finally:
         store.data = previous_data
         store.path = previous_path
+
+
+@pytest.fixture(autouse=True)
+def isolate_clipboard_availability(monkeypatch):
+    """Keep 36-tool KV-cache tests portable on Linux hosts that have xclip/xsel installed."""
+    import app.nemo_session as nemo_session
+
+    original = nemo_session.clipboard_backend_available
+
+    def _portable_clipboard(which=None):
+        if which is not None:
+            return original(which)
+        return False
+
+    monkeypatch.setattr(nemo_session, "clipboard_backend_available", _portable_clipboard)
