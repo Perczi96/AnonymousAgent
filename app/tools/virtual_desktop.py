@@ -6,6 +6,18 @@ from typing import Any
 
 class VirtualDesktopError(RuntimeError): pass
 
+ALLOWED_GUI_APPS = frozenset({
+    'xmessage', 'zenity', 'yad', 'kdialog',
+    'xed', 'mousepad', 'gedit', 'kate', 'kwrite', 'geany', 'pluma', 'leafpad', 'notepadqq', 'code',
+    'libreoffice', 'soffice', 'lowriter', 'localc', 'loimpress', 'lodraw',
+    'evince', 'okular', 'zathura', 'atril', 'mupdf',
+    'gimp', 'inkscape', 'krita', 'blender', 'audacity', 'vlc', 'mpv',
+    'eog', 'feh', 'ristretto', 'gpicview', 'gwenview', 'viewnior',
+    'xcalc', 'galculator', 'gnome-calculator', 'kcalc', 'mate-calc', 'xclock', 'xeyes', 'xlogo',
+    'zaproxy', 'zap', 'burpsuite', 'wireshark', 'meld', 'kdiff3', 'dbeaver',
+    'firefox', 'firefox-esr', 'chromium', 'chromium-browser', 'google-chrome', 'thunderbird',
+})
+
 class VirtualDesktop:
     def __init__(self, workspace: str | Path | None = None):
         self.workspace = Path(workspace).resolve() if workspace else None
@@ -209,7 +221,10 @@ class VirtualDesktop:
             self._require()
             self._apps={pid:p for pid,p in self._apps.items() if p.poll() is None}
             if len(self._apps)>=6: raise VirtualDesktopError('Limit 6 uruchomionych aplikacji został osiągnięty.')
-            if not isinstance(command,str) or not re.fullmatch(r'[A-Za-z0-9_+-]{1,100}',command) or command.lower() in {'bash','sh','zsh','dash','fish','sudo','su','uvicorn','nemo','server','python','python3','python2','perl','ruby','node','php','busybox','env'}: raise VirtualDesktopError('Dozwolona jest nazwa aplikacji, bez ścieżek i interpreterów/powłok.')
+            if not isinstance(command, str) or not re.fullmatch(r'[A-Za-z0-9_+-]{1,100}', command):
+                raise VirtualDesktopError('Dozwolona jest nazwa aplikacji GUI z białej listy, bez ścieżek i interpreterów/powłok.')
+            if command.lower() not in ALLOWED_GUI_APPS:
+                raise VirtualDesktopError(f'Aplikacja «{command}» nie znajduje się na bezpiecznej białej liście aplikacji GUI.')
             argv=[command]+(args or [])
             if not isinstance(args or [],list): raise VirtualDesktopError('Argumenty muszą być listą tekstów.')
             for x in (args or []):

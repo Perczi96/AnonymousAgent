@@ -2030,7 +2030,7 @@ class NemoSession:
             pass
         try:
             from app.tools.background_process import BackgroundProcessTool
-            tools.add(BackgroundProcessTool(root=self.root, workspace=ws, sandbox=getattr(shell_tool, 'sandbox', None)))
+            tools.add(BackgroundProcessTool(root=self.root, workspace=ws, sandbox=getattr(shell_tool, 'sandbox', None), session_id=str(getattr(self, 'session_id', '') or '')))
         except Exception:
             pass
         try:

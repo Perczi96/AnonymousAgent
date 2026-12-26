@@ -835,6 +835,30 @@ def _nuclei_config_read() -> dict[str, Any]:
     except Exception:
         return {"enabled":False,"binary_path":""}
 
+
+def _verify_nuclei_binary(candidate: Path) -> tuple[bool, str]:
+    """Verify binary filename is nuclei/nuclei.exe and responds to -version."""
+    import subprocess
+    if candidate.name.lower() not in {"nuclei", "nuclei.exe"}:
+        return False, "Nazwa pliku binarki musi być 'nuclei' lub 'nuclei.exe'."
+    try:
+        proc = subprocess.run(
+            [str(candidate), "-version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception as exc:
+        return False, f"Nie udało się uruchomić binarki Nuclei (-version): {type(exc).__name__}"
+    output = (str(proc.stdout or "") + "\n" + str(proc.stderr or "")).lower()
+    if proc.returncode != 0 and "nuclei" not in output:
+        return False, "Podany plik nie odpowiada poprawnie na flagę -version."
+    if "nuclei" not in output and "version" not in output:
+        return False, "Podany plik nie wygląda na binarkę Nuclei."
+    return True, ""
+
 _DESKTOP_CONFIG_PATH = ROOT / "data" / "virtual_desktop.json"
 def _desktop_config_read() -> dict[str, Any]:
     try:
@@ -1006,10 +1030,11 @@ def create_app() -> FastAPI:
     _SECRET_PLACEHOLDER = "__NEMO_SECRET_STORED__"
 
     def _is_secret_field(key: Any) -> bool:
+        from app.redaction import is_secret_key
         normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
-        return (normalized in {"api_key", "apikey", "secret", "access_token", "token", "password", "authorization", "auth", "client_secret", "private_key", "credential", "credentials"}
-                or normalized.endswith("_token")
-                or any(part in normalized for part in ("api_key", "access_token", "refresh_token", "client_secret", "password", "authorization", "credential")))
+        if normalized in {"auth", "pin_hash", "pin_salt", "pin_iterations", "pin_hash_algo"}:
+            return normalized == "auth"
+        return is_secret_key(normalized)
 
     def _redact_credentials(payload):
         data=json.loads(json.dumps(payload))
@@ -1053,7 +1078,7 @@ def create_app() -> FastAPI:
         return True
 
     @app.get("/api/settings")
-    async def get_settings():
+    async def get_settings(req: Request):
         data=_redact_credentials(settings_store.data)
         data.setdefault("subagents_enabled", True)
         data.setdefault("subagent_max_concurrency", 2)
@@ -1067,6 +1092,8 @@ def create_app() -> FastAPI:
                 safe_profiles[pid]["_api_key_set"]=_provider_key_is_valid(str(pid),raw_profile)
         nw=data.setdefault("app_network",{})
         nw["pin_set"]=bool(nw.get("pin_hash"))
+        client_host = req.client.host if req.client else ""
+        nw["pin_editable"]=bool(_is_local_host(client_host) or client_host == "testclient")
         nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin_hash_algo",None); nw.pop("pin_iterations",None); nw.pop("pin",None)
         return data
 
@@ -1101,7 +1128,7 @@ def create_app() -> FastAPI:
                         mergednw["pin_hash_algo"]="pbkdf2_sha256"; mergednw["pin_iterations"]=LAN_PIN_PBKDF2_ITERATIONS
                     else:
                         mergednw["pin_salt"]=""; mergednw["pin_hash"]=""; mergednw["pin_hash_algo"]=""; mergednw["pin_iterations"]=0
-                mergednw.pop("pin",None); settings_store.data["app_network"]=mergednw
+                mergednw.pop("pin",None); mergednw.pop("pin_editable",None); settings_store.data["app_network"]=mergednw
                 body={**body,"app_network":mergednw}
             if "ui_window_mode" in body:
                 mode = str(body.get("ui_window_mode") or "").strip().lower()
@@ -2574,7 +2601,11 @@ def create_app() -> FastAPI:
             candidate=Path(path).expanduser()
             if not candidate.is_file() or not os.access(candidate,os.X_OK):
                 return JSONResponse({"ok":False,"error":"Ścieżka nie wskazuje na wykonywalną binarkę."},status_code=400)
-            path=str(candidate.resolve())
+            resolved_candidate = candidate.resolve()
+            ok_bin, reason = await asyncio.to_thread(_verify_nuclei_binary, resolved_candidate)
+            if not ok_bin:
+                return JSONResponse({"ok":False,"error":reason},status_code=400)
+            path=str(resolved_candidate)
         cfg={"enabled":body.get("enabled") is True,"binary_path":path}
         _NUCLEI_CONFIG_PATH.parent.mkdir(parents=True,exist_ok=True)
         tmp=_NUCLEI_CONFIG_PATH.with_suffix(".json.tmp")
@@ -2583,6 +2614,23 @@ def create_app() -> FastAPI:
         return {"ok":True,"enabled":cfg["enabled"],"binary_path":path}
 
     # Virtual X11 desktop: isolated display, LAN-PIN protected by middleware above.
+    def _desktop_workspace_for_payload(payload: dict[str, Any] | None = None) -> Path:
+        sid = str((payload or {}).get("session_id") or "").strip()
+        if sid and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
+            with SESSION_LOCK:
+                sess = SESSIONS.get(sid)
+            if sess is not None and getattr(sess, "workspace", None):
+                ws = Path(sess.workspace).resolve()
+                ws.mkdir(parents=True, exist_ok=True)
+                return ws
+            try:
+                return session_persist.resolve_workspace_path(ROOT, sid, create=True)
+            except Exception:
+                pass
+        fallback = (ROOT / "workspace" / "desktop").resolve()
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
     @app.get("/api/desktop/state")
     async def desktop_state_endpoint():
         from app.tools.virtual_desktop import get_virtual_desktop
@@ -2609,7 +2657,14 @@ def create_app() -> FastAPI:
         from app.tools.virtual_desktop import get_virtual_desktop
         cfg=_desktop_config_read(); manager=get_virtual_desktop()
         if not cfg.get("enabled"): return JSONResponse({"ok":False,"error":"Włącz Wirtualny pulpit w Ustawieniach → Aplikacja."},status_code=409)
-        try: manager.idle_minutes=cfg.get("idle_minutes",15); return manager.start(cfg.get("width",1280),cfg.get("height",720))
+        try:
+            body = await req.json() if (await req.body()) else {}
+        except Exception:
+            body = {}
+        try:
+            manager.idle_minutes=cfg.get("idle_minutes",15)
+            manager.workspace=_desktop_workspace_for_payload(body if isinstance(body, dict) else None)
+            return manager.start(cfg.get("width",1280),cfg.get("height",720))
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
 
     @app.post("/api/desktop/stop")
@@ -2621,7 +2676,10 @@ def create_app() -> FastAPI:
     async def desktop_launch_endpoint(req: Request):
         from app.tools.virtual_desktop import get_virtual_desktop
         try:
-            b=await req.json(); result=get_virtual_desktop().launch_app(b.get("command"),b.get("args",[]))
+            b=await req.json()
+            m=get_virtual_desktop()
+            m.workspace=_desktop_workspace_for_payload(b if isinstance(b, dict) else None)
+            result=m.launch_app(b.get("command"),b.get("args",[]))
             return result
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
 
@@ -2764,31 +2822,32 @@ def create_app() -> FastAPI:
             return {"ok": False, "statuses": [{"name":"MCP", "enabled":True, "ok":False, "tools":0, "error":str(e)[:200]}]}
 
     @app.get("/api/background/processes")
-    async def background_processes():
+    async def background_processes(session_id: str | None = None):
         try:
-            from app.tools.background_process import _LOCK, _PROCS, _status
-            with _LOCK: rows=[_status(rec) for rec in _PROCS.values()]
-            return {"ok":True,"processes":rows}
+            from app.tools.background_process import list_processes
+            sid = str(session_id or "").strip() or None
+            return {"ok":True,"processes":list_processes(session_id=sid)}
         except Exception as e: return {"ok":False,"processes":[],"error":str(e)}
 
     @app.get("/api/background/processes/{process_id}/logs")
-    async def background_process_logs(process_id: str, lines: int = 120):
+    async def background_process_logs(process_id: str, lines: int = 120, session_id: str | None = None):
         try:
-            from app.tools.background_process import _LOCK, _PROCS
-            with _LOCK: rec=_PROCS.get(process_id)
+            from app.tools.background_process import get_process, _read_log_tail
+            sid = str(session_id or "").strip() or None
+            rec = get_process(process_id, session_id=sid)
             if not rec: return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-            n=max(1,min(int(lines),500))
-            text=rec["log"].read_text(encoding="utf-8",errors="replace").splitlines()[-n:]
-            return {"ok":True,"text":"\n".join(text)}
+            text = _read_log_tail(rec["log"], lines)
+            return {"ok":True,"text":text}
         except Exception as e:
             _log_http_exception("GET /api/background/processes/{process_id}/logs", e)
             return JSONResponse({"ok":False,"error":str(e)},status_code=500)
 
     @app.post("/api/background/processes/{process_id}/stop")
-    async def background_process_stop(process_id: str):
+    async def background_process_stop(process_id: str, session_id: str | None = None):
         try:
-            from app.tools.background_process import _LOCK, _PROCS
-            with _LOCK: rec=_PROCS.get(process_id)
+            from app.tools.background_process import get_process
+            sid = str(session_id or "").strip() or None
+            rec = get_process(process_id, session_id=sid)
             if not rec: return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
             proc=rec["process"]
             if proc.poll() is not None: return {"ok":True,"state":"exited"}

@@ -33,6 +33,48 @@ def _unique_upload_name(directory: Path, name: str) -> str:
     return candidate
 
 
+MAX_ZIP_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 20 * 1024 * 1024
+MAX_ZIP_RATIO = 100
+
+
+def safe_read_zip_member(
+    zf: zipfile.ZipFile,
+    member_name: str,
+    *,
+    max_bytes: int = MAX_ZIP_MEMBER_BYTES,
+    max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+    max_ratio: int = MAX_ZIP_RATIO,
+) -> bytes:
+    """Read a ZIP member with header size, ratio, and streaming byte limits."""
+    total_declared = 0
+    for entry in zf.infolist():
+        size = max(0, int(entry.file_size or 0))
+        total_declared += size
+        if total_declared > max_total_bytes:
+            raise ValueError("Archiwum dokumentu przekracza bezpieczny limit rozmiaru po rozpakowaniu.")
+        comp = int(entry.compress_size or 0)
+        if comp > 0 and size > 1024 * 1024 and (size / comp) > max_ratio:
+            raise ValueError("Wykryto podejrzany współczynnik kompresji w archiwum dokumentu (ZIP bomb).")
+    info = zf.getinfo(member_name)
+    declared = max(0, int(info.file_size or 0))
+    if declared > max_bytes:
+        raise ValueError("Rozmiar pliku w archiwum przekracza limit 16 MB.")
+    comp = int(info.compress_size or 0)
+    if comp > 0 and declared > 256 * 1024 and (declared / comp) > max_ratio:
+        raise ValueError("Wykryto podejrzany współczynnik kompresji w pliku dokumentu (ZIP bomb).")
+    out = bytearray()
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            out.extend(chunk)
+            if len(out) > max_bytes:
+                raise ValueError("Rozpakowany plik w archiwum przekroczył twardy limit 16 MB.")
+    return bytes(out)
+
+
 def prepare_upload(root: Path, session_id: str, name: str, data: bytes, mime: str = '', workspace_dir_name: str | None = None) -> dict[str, Any]:
     """Keep the exact upload in the session workspace; make a separate UI/Vision preview."""
     if len(data) > MAX_FILE_BYTES:
@@ -109,7 +151,7 @@ def prepare_upload(root: Path, session_id: str, name: str, data: bytes, mime: st
         elif ext == '.docx':
             try:
                 with zipfile.ZipFile(io.BytesIO(data)) as z:
-                    xml = z.read('word/document.xml').decode('utf-8', 'replace')
+                    xml = safe_read_zip_member(z, 'word/document.xml').decode('utf-8', 'replace')
                 from xml.etree import ElementTree as ET
                 tree = ET.fromstring(xml)
                 extracted = '\n'.join(t.text or '' for t in tree.iter() if t.tag.endswith('}t'))

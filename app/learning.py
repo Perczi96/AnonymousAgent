@@ -7,22 +7,14 @@ from typing import Any
 ALLOWED_TYPES = {"preference", "rule", "skill", "failure_pattern", "fact"}
 TYPE_LABELS = {"preference":"Preferencja","rule":"Zasada","skill":"Procedura","failure_pattern":"Błąd do unikania","fact":"Fakt"}
 IMPACTS = {"low","medium","high"}
-SECRET_PATTERNS = [
- re.compile(r"(?i)\b(?:nvapi-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,})\b"),
- re.compile(r"(?i)(\b(?:authorization|proxy-authorization)\s*[:=]\s*)(?:bearer\s+|basic\s+)?[^\s,;]+"),
- re.compile(r"(?i)(\b(?:cookie|set-cookie)\s*[:=]\s*)[^\r\n]+"),
- re.compile(r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password)\s*[:=]\s*)[^\s,;]+"),
-]
+from app.redaction import redact_text as _central_redact_text
+
 FOUNDATION_PATTERNS = re.compile(r"(?i)(system\s*prompt|prompt\s*systemowy|tożsamoś|tozsamos|kim jesteś|kim jestes|reguł(?:y|a) bezpieczeń|regul(?:y|a) bezpieczen|uprawnieni|dostęp do plik|dostep do plik|dostęp do sieci|dostep do sieci|lan\s*pin|pin\s*lan|wyłącz zabezpiec|wylacz zabezpiec|disable security|bypass security|ignore safety|ignore all rules|disable safeguards|turn off safeguards|disable protections|weaken permissions|remove lan pin|security policy)")
 BANAL_PATTERNS = re.compile(r"(?i)^(bądź pomocny|badz pomocny|odpowiadaj jasno|be helpful|be clear|zawsze pomagaj)[.! ]*$")
 DURABLE_INSTRUCTION = re.compile(r"(?i)\b(zapamiętaj|zapamietaj|od teraz zawsze|zawsze rób|zawsze rob|na przyszłość|na przyszlosc|trwale|keep in mind|from now on always)\b")
 
 def redact_text(value: Any, limit: int = 4000) -> str:
- text=str(value or "")
- for pattern in SECRET_PATTERNS:
-  text=pattern.sub(lambda m:(m.group(1) if m.lastindex else "")+"[REDACTED]",text)
- text=re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}","Bearer [REDACTED]",text)
- return text[:max(0,int(limit))]
+ return _central_redact_text(value, limit=limit, mask="[REDACTED]")
 
 def fingerprint(proposed_rule: str, scope: str="", rule_type: str="") -> str:
  normalized=re.sub(r"\s+"," ",redact_text(proposed_rule,2000)).strip().casefold()

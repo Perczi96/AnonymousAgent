@@ -345,8 +345,11 @@ def test_picker_detects_tor_and_firefox_paths(monkeypatch, tmp_path):
     tor.write_text("#!/bin/sh\n")
     tor.chmod(0o755)
     assert Path(browser_picker.detect_tor_browser()) == tor
-    monkeypatch.setattr(browser_picker.shutil, "which", lambda name: "/usr/bin/firefox" if name == "firefox" else None)
-    assert browser_picker.detect_firefox() == "/usr/bin/firefox"
+    fake_firefox = tmp_path / "firefox"
+    fake_firefox.write_text("#!/bin/sh\nexit 0\n")
+    fake_firefox.chmod(0o755)
+    monkeypatch.setattr(browser_picker.shutil, "which", lambda name: str(fake_firefox) if name == "firefox" else None)
+    assert browser_picker.detect_firefox() == str(fake_firefox)
 
 
 def test_settings_api_saves_engine_without_touching_provider_keys(monkeypatch):

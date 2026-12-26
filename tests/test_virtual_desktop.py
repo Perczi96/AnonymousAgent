@@ -77,6 +77,7 @@ def test_tesseract_tsv_rows_are_grouped(monkeypatch, tmp_path):
            '5\t1\t1\t1\t1\t1\t10\t20\t50\t20\t90\tKLIKNIJ\n'
            '5\t1\t1\t1\t1\t2\t65\t20\t40\t20\t90\tTEST\n')
     class R: returncode=0; stdout=tsv.encode()
+    monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/tesseract' if name == 'tesseract' else None)
     monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: type('Proc',(),{'returncode':0,'communicate':lambda self,**kw:(R.stdout,b'')})())
     data = m.inspect_screen()
     assert data['texts'][0]['text'] == 'KLIKNIJ TEST'
@@ -487,6 +488,7 @@ def test_inspect_screen_find_folds_polish_diacritics_and_returns_word_coordinate
     class Proc:
         returncode = 0
         def communicate(self, **kwargs): return tsv.encode(), b''
+    monkeypatch.setattr(shutil, 'which', lambda name: '/usr/bin/tesseract' if name == 'tesseract' else None)
     monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: Proc())
     data = m.inspect_screen(find='Żądanie')
     matches = [item for item in data['matches'] if item['source'] == 'word']

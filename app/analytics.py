@@ -11,17 +11,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.redaction import redact_text as _redact_text
+
 _ALLOWED_STATUS = {"ok", "error", "stopped", "timeout", "budget_exceeded"}
-_SECRET_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:nvapi-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+|"
-    r"Bearer\s+[A-Za-z0-9._~+/-]{8,}|"
-    r"(?:api[_-]?key|authorization)\s*[:=]\s*[^\s,;]+)"
-)
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.:-]+")
 
 
 def _safe_text(value: Any, limit: int = 120) -> str:
-    text = _SECRET_RE.sub("[redacted]", str(value or ""))
+    text = _redact_text(value, mask="[redacted]")
     text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
     return " ".join(text.split())[:limit]
 

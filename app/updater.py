@@ -51,6 +51,60 @@ def _is_newer(latest: str, current: str) -> bool:
     return len(aa) > len(bb)
 
 
+from urllib.parse import quote, urlsplit
+
+_OFFICIAL_GITHUB_HOSTS = {"github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"}
+
+
+def _safe_tag(tag: str) -> str:
+    return quote(str(tag or "").strip(), safe=".-_+A-Za-z0-9")
+
+
+def _build_release_url(repo: str, tag: str) -> str:
+    return f"https://github.com/{repo}/releases/tag/{_safe_tag(tag)}"
+
+
+def _validate_github_zip_url(url: str, repo: str, tag: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("Brak adresu URL archiwum aktualizacji.")
+    parsed = urlsplit(raw)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _OFFICIAL_GITHUB_HOSTS:
+        raise ValueError("Niedozwolony host lub protokół aktualizacji (wymagany HTTPS na oficjalnych hostach GitHub).")
+    if parsed.username or parsed.password:
+        raise ValueError("Niedozwolone dane uwierzytelniające w URL aktualizacji.")
+    path = parsed.path or ""
+    repo_l = repo.strip("/").lower()
+    path_l = path.lower()
+    tag_candidates = {str(tag or "").strip().lower(), _safe_tag(tag).lower()}
+    if host == "api.github.com":
+        ok = path_l.startswith(f"/repos/{repo_l}/zipball/")
+    elif host == "github.com":
+        ok = (
+            path_l.startswith(f"/{repo_l}/archive/")
+            or path_l.startswith(f"/{repo_l}/releases/download/")
+        )
+        if ok and tag_candidates and not any(f"/{t}" in path_l or path_l.endswith(f"/{t}.zip") for t in tag_candidates if t):
+            ok = False
+    elif host == "codeload.github.com":
+        ok = path_l.startswith(f"/{repo_l}/")
+    else:  # objects.githubusercontent.com (signed release asset redirect target)
+        ok = path_l.startswith("/github-production-release-asset-") or "/archive/" in path_l
+    if not ok:
+        raise ValueError("URL archiwum aktualizacji nie pasuje do oczekiwanego repozytorium lub tagu.")
+    return raw
+
+
+def _extract_sha256(value: Any) -> str | None:
+    raw = str(value or "").strip().lower()
+    if raw.startswith("sha256:"):
+        raw = raw[7:].strip()
+    if re.fullmatch(r"[0-9a-f]{64}", raw):
+        return raw
+    return None
+
+
 def _base_api(repo: str) -> str:
     return os.environ.get("NEMO_UPDATE_API_BASE", "https://api.github.com").rstrip("/")
 
@@ -65,7 +119,7 @@ def _safe_changelog(body: str) -> str:
 def _status_base(status: str, checked: str = "") -> dict:
     return {"status": status, "current_version": APP_VERSION, "latest_version": APP_VERSION,
             "update_available": False, "release_name": "", "changelog": "", "release_url": "",
-            "zip_url": "", "download_url": "", "published_at": "", "checked_at": checked or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            "zip_url": "", "download_url": "", "zip_sha256": None, "published_at": "", "checked_at": checked or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
 def check_update(force: bool = False) -> dict:
@@ -89,20 +143,26 @@ def check_update(force: bool = False) -> dict:
         if not _semver(latest): raise ValueError("Nieprawidłowy tag wersji release")
         # Prefer an attached ZIP asset, but a normal GitHub Release works without assets.
         zip_url = str(release.get("zipball_url") or "").strip()
+        zip_sha256 = None
         assets = release.get("assets") or []
         for asset in assets:
             name = str(asset.get("name") or "").lower()
             candidate = str(asset.get("browser_download_url") or "").strip()
             if name.endswith(".zip") and candidate:
-                zip_url = candidate; break
+                zip_url = candidate
+                zip_sha256 = _extract_sha256(asset.get("digest") or asset.get("sha256"))
+                break
         if not zip_url:
             # Stable fallback for public repositories/releases with no source archive URL.
-            zip_url = f"https://github.com/{repo}/archive/refs/tags/{tag}.zip"
+            zip_url = f"https://github.com/{repo}/archive/refs/tags/{_safe_tag(tag)}.zip"
+        zip_url = _validate_github_zip_url(zip_url, repo, tag)
+        release_url = _build_release_url(repo, tag)
         result = _status_base("ok")
         result.update(latest_version=latest, update_available=_is_newer(latest, APP_VERSION),
                      release_name=str(release.get("name") or tag)[:300], changelog=_safe_changelog(release.get("body") or ""),
-                     release_url=str(release.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}"),
-                     zip_url=zip_url, download_url=zip_url,
+                     release_url=release_url,
+                     zip_url=zip_url, download_url=zip_url, zip_sha256=zip_sha256,
+                     tag_name=tag,
                      published_at=str(release.get("published_at") or ""))
     except (TimeoutError, urllib.error.URLError, OSError) as e:
         result = _status_base("offline"); result["error"] = str(e)[:300]
@@ -201,8 +261,17 @@ def apply_update(release: dict | None = None, root: Path = ROOT) -> dict:
         rel=release or check_update(force=True)
         if rel.get("status")!="ok" or not rel.get("update_available") or not rel.get("zip_url"):
             return {"ok":False,"error":"Nie ma dostępnej aktualizacji do instalacji."}
-        req=urllib.request.Request(rel["zip_url"],headers={"User-Agent":"Nemo-Agent"})
-        with urllib.request.urlopen(req,timeout=HTTP_TIMEOUT) as response, zip_path.open("wb") as out:
+        repo = _repo()
+        tag = str(rel.get("tag_name") or ("v" + str(rel.get("latest_version") or ""))).strip()
+        validated_zip_url = _validate_github_zip_url(str(rel["zip_url"]), repo, tag)
+        class _SafeGithubRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req_obj, fp, code, msg, headers, newurl):
+                _validate_github_zip_url(newurl, repo, tag)
+                return super().redirect_request(req_obj, fp, code, msg, headers, newurl)
+        opener = urllib.request.build_opener(_SafeGithubRedirect())
+        req=urllib.request.Request(validated_zip_url,headers={"User-Agent":"Nemo-Agent"})
+        with opener.open(req,timeout=HTTP_TIMEOUT) as response, zip_path.open("wb") as out:
+            _validate_github_zip_url(response.geturl() or validated_zip_url, repo, tag)
             total=0
             while True:
                 chunk=response.read(1024*1024)
@@ -211,6 +280,11 @@ def apply_update(release: dict | None = None, root: Path = ROOT) -> dict:
                 if total>MAX_ZIP_BYTES: raise ValueError("Archiwum ZIP przekracza limit 80 MB")
                 out.write(chunk)
         _set_progress("verify", "Weryfikacja…")
+        expected_sha = _extract_sha256(rel.get("zip_sha256") or rel.get("sha256") or rel.get("asset_sha256"))
+        if expected_sha:
+            actual_sha = _sha(zip_path)
+            if not actual_sha or actual_sha.lower() != expected_sha:
+                raise ValueError("Suma kontrolna SHA-256 archiwum aktualizacji nie zgadza się.")
         if not zipfile.is_zipfile(zip_path): raise ValueError("Pobrany plik nie jest prawidłowym ZIP-em")
         stage.mkdir()
         info=_extract_whitelist(zip_path,stage)
