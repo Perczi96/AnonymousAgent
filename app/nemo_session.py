@@ -2033,13 +2033,27 @@ class NemoSession:
         except Exception:
             pass
         shell_tool = None
+        workspace_sandbox = None
+        if self.access_mode == "workspace":
+            try:
+                from app.tools.bwrap_sandbox import BwrapWorkspaceSandbox
+                candidate_sb = BwrapWorkspaceSandbox(workspace=ws)
+                if candidate_sb.active:
+                    workspace_sandbox = candidate_sb
+            except Exception:
+                workspace_sandbox = None
         try:
             shell_tool = NemoShell(workspace=ws)
+            if workspace_sandbox is not None and not getattr(getattr(shell_tool, "sandbox", None), "active", False):
+                shell_tool.sandbox = workspace_sandbox
             tools.add(shell_tool)
         except Exception:
             shell_tool = None
         try:
-            tools.add(NemoPythonExecute(workspace=ws))
+            py_tool = NemoPythonExecute(workspace=ws)
+            if workspace_sandbox is not None and not getattr(getattr(py_tool, "sandbox", None), "active", False):
+                py_tool.sandbox = workspace_sandbox
+            tools.add(py_tool)
         except Exception:
             pass
         # Modular project tools. tools_manager can manage the central directory in workspace mode.

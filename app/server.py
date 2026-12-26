@@ -3062,7 +3062,9 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     async def health():
-        return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo"}
+        from app.tools.bwrap_sandbox import get_bwrap_status
+        sb_status = await asyncio.to_thread(get_bwrap_status)
+        return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo", "workspace_sandbox": sb_status}
 
     # --- Feature pack: addons API (moduły: reasoning_config, skills, approvals, context_compress) ---
 
