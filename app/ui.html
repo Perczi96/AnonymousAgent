@@ -709,7 +709,7 @@ function renderProviderStats(stats){
     const [provider, model] = key.split(':');
     const lastUsed = s.last_used ? new Date(s.last_used*1000).toLocaleString('pl-PL') : '-';
     const lastErr = s.last_error ? esc(String(s.last_error).slice(0,60)) : '-';
-    html += `<tr><td>${esc(provider)} / ${esc(model)}</td><td>${s.calls||0}</td><td>${s.errors||0}</td><td>${s.avg_latency_ms||0}</td><td>${lastErr}</td><td>${lastUsed}</td></tr>`;
+    html += `<tr><td class="stat-provider" data-label="Provider / Model">${esc(provider)} / ${esc(model)}</td><td data-label="Wywołania">${s.calls||0}</td><td data-label="Błędy">${s.errors||0}</td><td data-label="Średni czas (ms)">${s.avg_latency_ms||0}</td><td class="stat-error" data-label="Ostatni błąd">${lastErr}</td><td class="stat-date" data-label="Ostatnie użycie">${lastUsed}</td></tr>`;
   }
   html += '</tbody></table>';
   html += '<button id="clearProviderStatsBtn" class="small danger" style="margin-top:8px">Wyczyść statystyki</button>';
@@ -795,9 +795,13 @@ function loadForm(){
   document.getElementById('lanEnabled').checked=nw.lan_enabled!==false;
   document.getElementById('notifyBrowser').checked=nw.notify_browser!==false;
   document.getElementById('notifySound').checked=!!nw.notify_sound;
-  document.getElementById('lanPinStatus').textContent=nw.pin_set?'PIN jest ustawiony.':'PIN nie jest ustawiony.';
+  const pinEditable=nw.pin_editable!==false;
+  const pinStatusText=nw.pin_set?'PIN jest ustawiony.':'PIN nie jest ustawiony.';
+  const lanPinEl=document.getElementById('lanPin'),clearLanPinEl=document.getElementById('clearLanPin');
+  document.getElementById('lanPinStatus').textContent=pinEditable?pinStatusText:(pinStatusText+' PIN można zmieniać wyłącznie lokalnie na komputerze.');
   const lanWarning=document.getElementById('lanSecurityWarning');if(lanWarning){lanWarning.hidden=!(nw.lan_enabled!==false&&!nw.pin_set);}
-  document.getElementById('lanPin').value='';document.getElementById('clearLanPin').checked=false;
+  if(lanPinEl){lanPinEl.value='';lanPinEl.disabled=!pinEditable;lanPinEl.placeholder=pinEditable?'Pozostaw puste, aby nie zmieniać':'Zmiana PIN-u tylko lokalnie na komputerze';}
+  if(clearLanPinEl){clearLanPinEl.checked=false;clearLanPinEl.disabled=!pinEditable;}
   refreshNetworkInfo();
   renderFallbackChain(settings);
   const mm=document.getElementById('mcpMode');if(mm)mm.value=settings.mcp_mode||'lazy';
@@ -854,11 +858,14 @@ async function saveSettings(){
   settings.browser_bidi_port=9223;
   settings.tor_browser_path=document.getElementById('torBrowserPath')?.value.trim()||'';
   const oldNetwork=settings.app_network||{};
+  const pinEditable=oldNetwork.pin_editable!==false;
   settings.app_network={...oldNetwork,port:parseInt(document.getElementById('appPort').value||'8765',10),lan_enabled:document.getElementById('lanEnabled').checked,notify_browser:document.getElementById('notifyBrowser').checked,notify_sound:document.getElementById('notifySound').checked};
-  const pin=document.getElementById('lanPin').value;
-  if(document.getElementById('clearLanPin').checked)settings.app_network.pin='';
-  else if(pin)settings.app_network.pin=pin;
-  else delete settings.app_network.pin;
+  if(pinEditable){
+    const pin=document.getElementById('lanPin').value;
+    if(document.getElementById('clearLanPin').checked)settings.app_network.pin='';
+    else if(pin)settings.app_network.pin=pin;
+    else delete settings.app_network.pin;
+  }
   // fallback_chain (nowy format)
   settings.llm = settings.llm || {};
   settings.llm.fallback_chain = {
@@ -880,17 +887,21 @@ async function saveSettings(){
     }
   }
   if(fbs.length) settings.llm.fallback_models = fbs;
+  const payload={...settings,app_network:{...settings.app_network}};
+  if(!pinEditable){
+    Object.keys(payload.app_network).forEach(k=>{if(k.startsWith('pin'))delete payload.app_network[k];});
+  }
   const hint=document.getElementById('saveHint');
   try{
-    const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)});
+    const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const d=await r.json();
     if(!r.ok||!d.ok) throw new Error(d.error||r.status);
     settings=d.settings||settings;
     applyTheme(); applyLang(); loadForm();refreshQuickModelOptions();
-    hint.textContent=t('saved')+' Zmiany portu/LAN wymagają restartu; wybór przeglądarki wymaga ponownego uruchomienia Chromium.';
+    if(hint){hint.dataset.state='ok';hint.textContent=t('saved')+' Zmiany portu/LAN wymagają restartu; wybór przeglądarki wymaga ponownego uruchomienia Chromium.';}
     refreshNetworkInfo();
     if(typeof mcpRefreshStatus==='function') mcpRefreshStatus();
-  }catch(e){ hint.textContent=t('saveErr')+' '+e; }
+  }catch(e){ if(hint){hint.dataset.state='error';hint.textContent=t('saveErr')+' '+e;} }
 }
 
 async function loadSessions(){
@@ -2106,7 +2117,14 @@ function setMainView(view){
  closeMobileSidebar();
  if(analytics)window.dispatchEvent(new CustomEvent('nemo-analytics-open'));
 }
+function clearSettingsStatus(){
+  const hint=document.getElementById('saveHint');
+  if(hint){hint.textContent='';hint.removeAttribute('data-state');}
+  const visionStatus=document.getElementById('visionTestStatus');
+  if(visionStatus)visionStatus.textContent='';
+}
 function switchTab(tab){
+  clearSettingsStatus();
   if(tab==='mcp' && typeof mcpRefreshStatus==='function') mcpRefreshStatus();
   document.querySelectorAll('.modal-tab').forEach(b=>{ if(b) b.classList.toggle('active', b.dataset.tab===tab); });
   document.querySelectorAll('.modal-tab-panel').forEach(p=>{ if(p) p.classList.toggle('active', p.id==='tab-'+tab); });
