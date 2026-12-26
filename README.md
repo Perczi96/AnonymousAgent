@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Version: 1.4.1**
+**Version: 1.4.2**
 
 Nemo is a local-first, tool-using AI agent with a lightweight web UI and browser automation through Chromium CDP or native W3C WebDriver BiDi for Firefox/Tor Browser. You choose the model, provider, tools, and level of autonomy. The application runs on your machine; the selected model may be remote or local, depending on your configuration.
 
@@ -14,7 +14,7 @@ Nemo is an independent project, not a cloud service and not a bundled LLM. Its l
 
 ## What makes Nemo different?
 
-Version 1.4.1 builds on the v1.3.0 foundation with local REST-managed automations, reusable CDP/BiDi Browser Recipes, an isolated X11/Xvfb Virtual Desktop, opt-in Nuclei scanning, more reliable Live Preview and mobile Remote Takeover, hardened browser execution, and stronger context/session safeguards. The runtime tool registry contains **36 tools**.
+Version 1.4.2 adds persistent, YAML-backed Skills with multi-skill activation and editor chips; a `/deep-research` engine with a backend Task Ledger, source-quality gates, and auditable research footer; a dedicated Instructions tab; and stronger HTTP, WebSocket, CSRF/CSWSH, Host-validation, and LAN PIN protections. The runtime tool registry remains **36 base tools** (with at most two opt-in tools).
 
 | Feature | What it does |
 |---|---|
@@ -25,6 +25,10 @@ Version 1.4.1 builds on the v1.3.0 foundation with local REST-managed automation
 | **Isolated Subagents + Diff Gate** | Delegate through `subagent_run` with `readonly`, `research`, or `staging_files` permissions. File changes are staged separately, reviewed as SHA-256-backed unified diffs, conflict-checked, and applied only after approval. |
 | **Local Analytics** | Review metadata-only performance summaries, KPIs, charts, and tables for 24 hours, 7 days, or 30 days. Prompts and tool outputs are not recorded. |
 | **Auditable Learning** | Analyze recent sessions on request, inspect evidence-backed proposals, and explicitly approve, edit, or reject reversible rules. No rule becomes active automatically. |
+| **Persistent Skills v2** | Keep active skills in session state with SHA-256 verification and backward migration; combine skills, use `/skill off`, validate YAML frontmatter, and edit descriptions/YAML in Settings. Active skills appear as removable chips, with `/` autocomplete above the composer. |
+| **Reliable `/deep-research`** | Track research work in a backend Task Ledger, enforce cumulative source-quality gates, deduplicate Subagent URLs, preserve research state through compression and Branch, and show a backend research audit in the chat trace. |
+| **Instructions** | Use a dedicated Instructions tab and a clear hierarchy of system/security, current user instruction, active Skill, and approved rules. Existing sessions/settings remain backward-compatible. |
+| **HTTP, WebSocket & LAN security** | Validate Host on all API routes, check Origin/Referer and Fetch Metadata against CSRF/CSWSH, reject remote API access without a PIN, and restrict remote PIN changes. |
 | **Lightweight Browser CDP Pro reading** | Existing `browser_read_page` supports `outline`, `ax`, `scope`, and `diff` modes; measured pages use 56–98% fewer tokens, with untrusted web content explicitly marked. |
 | **Layered web search** | Optional Tavily, Brave Search, or SearXNG APIs, individual DDGS engines, then independent Bing RSS and Seznam HTML fallbacks. |
 | **App window + full PWA** | Default `--app=` UI window with a Settings switch to a normal tab, installable PWA assets, and a way to reopen the working browser tab while taking control. |
@@ -50,9 +54,13 @@ Version 1.4.1 builds on the v1.3.0 foundation with local REST-managed automation
 | **Command palette & spatial UI** | Use the command palette, spatial layout, Thoughts panel, refreshed composer, and Nemo mask branding. |
 | **Linux desktop launcher** | Start the local service and its dedicated Chromium app window with `start_nemo_desktop.sh`. |
 
+## Instructions and Skills
+
+Nemo uses a dedicated **Instructions** tab. Instruction priority is explicit: **System/Security → current user instruction → active Skill → approved rules**. Skills can be activated persistently per session, combined, edited with YAML frontmatter, and inherited by Subagents under filtered rules.
+
 ## Architecture and attribution boundary
 
-Nemo uses **nanoMuse** (`nanomuse==1.0.9`) as an upstream runtime dependency for core agent/runtime components, message and schema types, tool integration, LLM connectivity, and Sentinel policy interfaces. Nemo is not just a reskinned nanoMuse UI: the project adds and maintains its own application, browser, orchestration, context, attachment, security, and user-interface layers, including:
+Nemo uses **nanoMuse** (`nanomuse==1.0.9`, GNU GPL-3.0-or-later) as an upstream runtime dependency for core agent/runtime components, message and schema types, tool integration, LLM connectivity, and Sentinel policy interfaces. Nemo is not just a reskinned nanoMuse UI: the project adds and maintains its own application, browser, orchestration, context, attachment, security, and user-interface layers, including:
 
 - the lightweight CDP browser engine in `app/tools/browser_cdp.py`, including iframe-aware operations, plus native WebDriver BiDi for Firefox/Tor Browser in `app/tools/browser_bidi.py`;
 - the Split-Screen browser preview and Take Control / Return Control workflow, with a separate app-window UI and working browser context;

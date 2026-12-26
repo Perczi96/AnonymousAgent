@@ -81,7 +81,7 @@ def test_web_search_normalizes_polish_region_and_uses_a_supported_ddgs_backend(m
         def text(self, query, **kwargs):
             calls.append({"query": query, **kwargs})
             assert kwargs["backend"] == "yahoo"
-            return [{"title": "Cennik", "href": "https://example.test/cennik", "body": "Ceny usług."}]
+            return [{"title": "Cennik sprzątania w Polsce", "href": "https://example.test/cennik", "body": "Ceny usług sprzątania w Polsce."}]
     ddgs_mod = types.ModuleType("ddgs"); ddgs_mod.DDGS = FakeDDGS
     engines_mod = types.ModuleType("ddgs.engines")
     engines_mod.ENGINES = {"text": {"duckduckgo": object(), "brave": object(), "mojeek": object(), "startpage": object(), "yahoo": object(), "wikipedia": object()}}
@@ -126,8 +126,8 @@ def test_clean_final_closes_active_plan_and_schema_stays_stable():
     from app.plan import PlanUpdateTool
 
     plan = [{"id": "1", "text": "Utwórz pliki", "status": "pending"}]
-    assert auto_complete_plan_on_clean_final(plan, "Gotowe.")
-    assert plan[0]["status"] == "done"
+    assert auto_complete_plan_on_clean_final(plan, "Gotowe.") is False
+    assert plan[0]["status"] == "pending"
 
     session = object.__new__(NemoSession)
     session.system_prompt_enabled = True
@@ -136,7 +136,11 @@ def test_clean_final_closes_active_plan_and_schema_stays_stable():
     session.lang = "pl"
     session.workspace = tmp_path = Path("/tmp/nemo-kv-cache-test")
     session.root = Path("/tmp/nemo-kv-cache-root")
-    prompt = build_nemo_system_prompt("", "workspace", "pl", tmp_path, session.root)
+    prompt = build_nemo_system_prompt("", "workspace", "pl", tmp_path, session.root) + (
+        "\n\nHIERARCHIA INSTRUKCJI (od najwyższego priorytetu): "
+        "1. Zasady systemowe i ochrona danych > 2. Bieżąca instrukcja użytkownika > "
+        "3. Aktywny Skill > 4. Zatwierdzone zasady (Wnioski i zasady)."
+    )
     session.messages = [Message.system(prompt)]
     first = session.messages[0]
     session._ensure_system_prompt()

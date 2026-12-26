@@ -199,14 +199,11 @@ def test_bidi_fast_stream_deduplicates_and_never_resizes_viewport(monkeypatch):
 def test_websocket_live_stream_rejects_lan_without_pin(monkeypatch):
     monkeypatch.setattr(server.settings_store, "data", {"app_network": {"pin_hash": ""}})
     monkeypatch.setattr(server, "LAN_PIN_TRIES", {})
-    client = TestClient(server.create_app(), client=("192.168.1.80", 5050))
-    with client.websocket_connect("/api/browser/live-stream") as websocket:
-        rejection = websocket.receive_json()
-        assert rejection["code"] == 4403
-        assert "PIN" in rejection["message"]
-        with pytest.raises(WebSocketDisconnect) as exc:
-            websocket.receive_text()
-        assert exc.value.code == 4403
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765", client=("192.168.1.80", 5050))
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/api/browser/live-stream", headers={"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765"}):
+            pass
+    assert exc.value.code == 4403
 
 
 def test_websocket_live_stream_accepts_loopback_and_calls_stream(monkeypatch):
@@ -216,8 +213,8 @@ def test_websocket_live_stream_accepts_loopback_and_calls_stream(monkeypatch):
         calls.append("started")
         await websocket.send_json({"type": "status", "ok": True, "engine": "cdp"})
     monkeypatch.setattr(engine, "browser_live_stream", fake_stream)
-    client = TestClient(server.create_app(), client=("127.0.0.1", 5050))
-    with client.websocket_connect("/api/browser/live-stream") as websocket:
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 5050), headers={"Host": "127.0.0.1:8765"})
+    with client.websocket_connect("/api/browser/live-stream", headers={"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765"}) as websocket:
         message = websocket.receive_json()
         assert message["engine"] == "cdp"
     assert calls == ["started"]
@@ -229,7 +226,7 @@ def test_explicit_focus_endpoint_remains_available(monkeypatch):
         calls.append("explicit")
         return {"ok": True, "url": "https://example.test"}
     monkeypatch.setattr(engine, "browser_focus_active_tab_engine", focus)
-    client = TestClient(server.create_app(), client=("127.0.0.1", 5050))
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 5050), headers={"Host": "127.0.0.1:8765"})
     response = client.post("/api/browser/focus-active-tab")
     assert response.status_code == 200
     assert response.json()["ok"] is True

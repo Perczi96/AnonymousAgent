@@ -112,7 +112,7 @@ def test_summarizer_timeout_falls_back_to_mechanical_summary(monkeypatch):
     assert all(h in state for h in (
         "## Cel główny zadania",
         "## Ustalenia i ograniczenia użytkownika",
-        "## Co już zrobiono i zweryfikowano",
+        "## Zarejestrowane ślady (status wymaga weryfikacji)",
         "## Gdzie jesteśmy teraz / następny krok",
     ))
 
@@ -152,7 +152,7 @@ def test_manual_summarizer_timeout_falls_back_to_mechanical_summary(monkeypatch)
     assert all(h in state for h in (
         "## Cel główny zadania",
         "## Ustalenia i ograniczenia użytkownika",
-        "## Co już zrobiono i zweryfikowano",
+        "## Zarejestrowane ślady (status wymaga weryfikacji)",
         "## Gdzie jesteśmy teraz / następny krok",
     ))
     assert len(state) <= 10000
@@ -166,7 +166,7 @@ def test_mechanical_summary_keeps_all_four_headings_under_small_cap():
     assert all(header in summary for header in (
         "## Cel główny zadania",
         "## Ustalenia i ograniczenia użytkownika",
-        "## Co już zrobiono i zweryfikowano",
+        "## Zarejestrowane ślady (status wymaga weryfikacji)",
         "## Gdzie jesteśmy teraz / następny krok",
     ))
 

@@ -62,7 +62,7 @@ def test_task_state_fallback_has_fixed_four_sections_and_preserves_original_goal
     prior = "## Cel główny zadania\nDokończyć wdrożenie Nemo v1.3.0 bez modyfikacji backendu unrestricted."
     old = [SimpleNamespace(role="user", content="Nie zmieniaj VERSION i nie ruszaj danych."), SimpleNamespace(role="assistant", content="Zweryfikowano testy.")]
     result = _mechanical_summary(old, "pl", prior_state=prior)
-    headings = ["## Cel główny zadania", "## Ustalenia i ograniczenia użytkownika", "## Co już zrobiono i zweryfikowano", "## Gdzie jesteśmy teraz / następny krok"]
+    headings = ["## Cel główny zadania", "## Ustalenia i ograniczenia użytkownika", "## Zarejestrowane ślady (status wymaga weryfikacji)", "## Gdzie jesteśmy teraz / następny krok"]
     assert all(h in result for h in headings)
     assert "Dokończyć wdrożenie Nemo v1.3.0" in result
     assert result.index(headings[0]) < result.index(headings[1]) < result.index(headings[2]) < result.index(headings[3])

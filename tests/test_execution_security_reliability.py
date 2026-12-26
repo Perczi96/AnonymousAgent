@@ -232,6 +232,7 @@ def test_subagent_profiles_have_exact_allowlists(tmp_path, monkeypatch, mode, ex
         async def ask(self, messages, **kwargs):
             observed["names"] = {x["function"]["name"] for x in kwargs["tools"]}
             observed["schemas"] = {x["function"]["name"]: x["function"]["parameters"] for x in kwargs["tools"]}
+            observed["descriptions"] = {x["function"]["name"]: x["function"].get("description", "") for x in kwargs["tools"]}
             return Response()
 
     monkeypatch.setattr(session_module, "create_llm", lambda *_a, **_kw: FakeLLM())
@@ -248,7 +249,12 @@ def test_subagent_profiles_have_exact_allowlists(tmp_path, monkeypatch, mode, ex
     session._llm_settings = lambda: SimpleNamespace(model="mock-model")
     session.save = lambda **_kwargs: True
 
-    assert asyncio.run(session._run_subagent("allowlist", "test", mode)) == "ok"
+    subagent_result = asyncio.run(session._run_subagent("allowlist", "test", mode))
+    if mode == "research":
+        assert subagent_result.startswith("ok\n[NEMO_RESEARCH_META:")
+        assert '"mode":"research"' in subagent_result
+    else:
+        assert subagent_result == "ok"
     assert observed["names"] == expected
     assert "subagent_run" not in observed["names"]
     assert "shell" not in observed["names"]

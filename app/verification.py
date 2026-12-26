@@ -61,28 +61,40 @@ def verify_plan_complete(plan: list[dict[str, Any]]) -> VerificationResult:
     return VerificationResult(True, f"Wszystkie {len(plan)} kroki planu zakończone")
 
 
+def evaluate_research_gate(research_state: Any, active_skills: list[dict[str, Any]] | None, user_instruction: str = "") -> dict[str, Any]:
+    """Pure deterministic skill research-floor evaluation (no LLM calls)."""
+    from app.research_state import evaluate_research_gate as _evaluate
+    return _evaluate(research_state, active_skills, user_instruction)
+
+
 def verify_tool_results_for_task(task_description: str, tool_calls: list[dict], tool_results: list[dict]) -> VerificationResult:
-    """Prosta heurystyka: czy użyto narzędzi zgodnie z opisem zadania.
-    
-    To jest tylko szybka kontrola deterministyczna - nie zastępuje Verifiera.
-    """
-    # Liczba wywołań narzędzi
+    """A failed attempt is recoverable when a later successful fallback serves the same task domain."""
     if not tool_calls:
         return VerificationResult(False, "Nie wywołano żadnych narzędzi", ["Zadanie mogło wymagać użycia narzędzi"])
-    
-    # Sprawdź czy były błędy
-    failed = [r for r in tool_results if not r.get("ok", True)]
-    if failed:
-        return VerificationResult(
-            False, 
-            f"{len(failed)} z {len(tool_results)} wywołań narzędzi zakończyło się błędem",
-            [f"  - {f.get('name')}: {f.get('error', '')[:80]}" for f in failed[:3]]
+    def category(name: str) -> str:
+        if name in {"web_search", "web_fetch", "browser_read_page", "document_read"}:
+            return "research"
+        if name in {"files", "file_edit", "document_write"}:
+            return "files"
+        return name
+    failed = []
+    for index, result in enumerate(tool_results):
+        if result.get("ok", True):
+            continue
+        name = str(result.get("name") or "?")
+        domain = category(name)
+        later_success = any(
+            later.get("ok", True) and category(str(later.get("name") or "")) == domain
+            for later in tool_results[index + 1:]
         )
-    
-    return VerificationResult(True, f"Wszystkie {len(tool_calls)} wywołania narzędzi zakończone sukcesem")
+        if later_success:
+            continue
+        failed.append(result)
+    if failed:
+        return VerificationResult(False, f"{len(failed)} nierozwiązanych wywołań narzędzi zakończyło się błędem",
+                                  [f"  - {f.get('name')}: {str(f.get('error', '') or f.get('output', ''))[:80]}" for f in failed[:3]])
+    return VerificationResult(True, f"Narzędzia wykonano lub zastosowano udany fallback ({len(tool_calls)} wywołań)")
 
-
-# --- Optional Verifier (LLM-based, only when exact_mode enabled) ---
 
 VERIFIER_PROMPT = """Jesteś Weryfikatorem zadań. Twoim zadaniem jest porównać WYMAGANIA UŻYTKOWNIKA z RZECZYWISTYMI WYNIKAMI narzędzi i ocenić czy zadanie zostało wykonane poprawnie.
 

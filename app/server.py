@@ -346,7 +346,11 @@ def _serialize_history_messages(sess: Any) -> list[dict[str, Any]]:
     for idx,m in enumerate(messages):
         role=getattr(m,"role",None);role=role.value if hasattr(role,"value") else str(role or "")
         if idx in terminate_summary_suppressions and role=="assistant":continue
-        if role=="system":continue
+        if role=="system":
+            system_text=str(getattr(m,"content","") or "")
+            if system_text.startswith(("[NEMO INTERNAL RESEARCH-GATE]", "[NEMO INTERNAL SELF-HEALING]")):
+                out.append({"idx":None,"role":"internal","content":system_text})
+            continue
         archived_idx = idx < len(archived)
         if role=="user":
             meta=getattr(m,"meta",None) or {};refs=meta.get("attachment_refs",[]) if isinstance(meta,dict) else []
@@ -538,6 +542,277 @@ def _local_ips() -> list[str]:
     except Exception: pass
     return sorted(ips)
 
+
+# Cached network snapshot used by the shared HTTP/WebSocket security boundary.
+_LOCAL_IP_CACHE: dict[str, Any] = {"expires": 0.0, "values": []}
+_LOCAL_IP_CACHE_LOCK = threading.Lock()
+_LOCAL_IP_CACHE_TTL = 45.0
+
+
+def _cached_local_ips() -> list[str]:
+    now = time.monotonic()
+    cached = _LOCAL_IP_CACHE
+    if float(cached.get("expires") or 0) > now:
+        return list(cached.get("values") or [])
+    with _LOCAL_IP_CACHE_LOCK:
+        if float(_LOCAL_IP_CACHE.get("expires") or 0) > now:
+            return list(_LOCAL_IP_CACHE.get("values") or [])
+        values = _local_ips()
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6, socket.SOCK_STREAM):
+                address = str(info[4][0]).split("%", 1)[0]
+                import ipaddress
+                ip = ipaddress.ip_address(address)
+                if not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified):
+                    values.append(ip.compressed)
+        except Exception:
+            pass
+        try:
+            output = os.popen("tailscale ip -6 2>/dev/null").read().split()
+            for address in output:
+                try:
+                    import ipaddress
+                    ip = ipaddress.ip_address(address.split("%", 1)[0])
+                    if not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified):
+                        values.append(ip.compressed)
+                except ValueError:
+                    continue
+        except Exception:
+            pass
+        values = sorted(set(str(x).split("%", 1)[0] for x in values if x))
+        _LOCAL_IP_CACHE.update({"expires": now + _LOCAL_IP_CACHE_TTL, "values": values})
+        return list(values)
+
+
+def _normalize_authority(value: str) -> tuple[str, int | None] | None:
+    """Normalize an HTTP authority without trusting forwarding headers."""
+    raw = str(value or "").strip()
+    if not raw or any(ch in raw for ch in "\r\n\t /\\@"):
+        return None
+    try:
+        parsed = urlsplit("//" + raw)
+        host = parsed.hostname
+        port = parsed.port
+    except (ValueError, TypeError):
+        return None
+    if not host or parsed.username or parsed.password:
+        return None
+    host = host.rstrip(".").lower()
+    try:
+        import ipaddress
+        ip = ipaddress.ip_address(host)
+        host = f"[{ip.compressed}]" if ip.version == 6 else ip.compressed
+    except ValueError:
+        if not re.fullmatch(r"[a-z0-9.-]+", host) or ".." in host:
+            return None
+    return host, port
+
+
+def _security_host_snapshot() -> tuple[set[str], set[int]]:
+    hosts = {"127.0.0.1", "localhost", "[::1]"}
+    for address in _cached_local_ips():
+        normalized = _normalize_authority(address)
+        if normalized:
+            hosts.add(normalized[0])
+    network = settings_store.data.get("app_network") or {}
+    try:
+        primary_port = int(os.environ.get("ANONYMOUS_AGENT_PORT") or network.get("port") or 8765)
+    except (TypeError, ValueError):
+        primary_port = 8765
+    ports = {primary_port}
+    if network.get("lan_enabled", False) and primary_port < 65535:
+        ports.add(primary_port + 1)
+    try:
+        runtime = json.loads(RUNTIME_FILE.read_text(encoding="utf-8")) if RUNTIME_FILE.exists() else {}
+        for key in ("port", "local_port", "https_port"):
+            if runtime.get(key):
+                ports.add(int(runtime[key]))
+        for key in ("lan_url", "url"):
+            parsed = urlsplit(str(runtime.get(key) or ""))
+            if parsed.hostname:
+                normalized = _normalize_authority(parsed.netloc)
+                if normalized:
+                    hosts.add(normalized[0])
+                if parsed.port:
+                    ports.add(parsed.port)
+    except Exception:
+        pass
+    return hosts, {p for p in ports if 1 <= p <= 65535}
+
+
+def _authority_is_allowed(value: str, hosts: set[str], ports: set[int]) -> bool:
+    normalized = _normalize_authority(value)
+    if not normalized:
+        return False
+    host, port = normalized
+    return host in hosts and (port is None or port in ports)
+
+
+def _same_origin(scope: dict[str, Any], authority: str, scheme: str) -> bool:
+    request_scheme = str(scope.get("scheme") or "http").lower()
+    if request_scheme == "ws":
+        request_scheme = "http"
+    elif request_scheme == "wss":
+        request_scheme = "https"
+    if scheme.lower() != request_scheme:
+        return False
+    request_authority = ""
+    for key, value in scope.get("headers", []):
+        if key.lower() == b"host":
+            request_authority = value.decode("latin-1", "replace")
+            break
+    left = _normalize_authority(request_authority)
+    right = _normalize_authority(authority)
+    if not left or not right or left[0] != right[0]:
+        return False
+    default = 443 if request_scheme == "https" else 80
+    return (left[1] or default) == (right[1] or default)
+
+
+def _scope_header(scope: dict[str, Any], name: bytes) -> str:
+    for key, value in scope.get("headers", []):
+        if key.lower() == name:
+            return value.decode("latin-1", "replace").strip()
+    return ""
+
+
+def _scope_has_header(scope: dict[str, Any], name: bytes) -> bool:
+    return any(key.lower() == name for key, _ in scope.get("headers", []))
+
+
+def _origin_or_referer_allowed(scope: dict[str, Any]) -> bool:
+    origin = _scope_header(scope, b"origin")
+    referer = _scope_header(scope, b"referer")
+    if _scope_has_header(scope, b"origin"):
+        if not origin:
+            return False
+        if origin.lower() == "null":
+            return False
+        try:
+            parsed = urlsplit(origin)
+            if not parsed.scheme or not parsed.netloc or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+                return False
+            return _same_origin(scope, parsed.netloc, parsed.scheme)
+        except Exception:
+            return False
+    if referer:
+        try:
+            parsed = urlsplit(referer)
+            if not parsed.scheme or not parsed.netloc:
+                return False
+            return _same_origin(scope, parsed.netloc, parsed.scheme)
+        except Exception:
+            return False
+    return True
+
+
+def _scope_client_host(scope: dict[str, Any]) -> str:
+    client = scope.get("client")
+    return str(client[0]) if isinstance(client, (tuple, list)) and client else ""
+
+
+def _scope_is_local_client(scope: dict[str, Any]) -> bool:
+    # Starlette's explicit TestClient peer is a test-only loopback substitute.
+    client = _scope_client_host(scope)
+    return client == "testclient" or _is_local_host(client)
+
+
+class NemoApiSecurityMiddleware:
+    """One Host/CSRF/PIN boundary for every HTTP and WebSocket /api route."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def _http_reject(self, send, status: int, payload: dict[str, Any]):
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json; charset=utf-8"),
+                                (b"content-length", str(len(body)).encode("ascii")),
+                                (b"cache-control", b"no-store")]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def _html_reject(self, send):
+        body = ("<!doctype html><html lang='pl'><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>Nemo — wymagany PIN</title>"
+                "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;"
+                "background:#101318;color:#e8edf4;font:16px system-ui;padding:24px;box-sizing:border-box}"
+                "main{max-width:520px;padding:28px;border:1px solid #354354;border-radius:16px;"
+                "background:#171c23}h1{font-size:22px}p{line-height:1.6}</style><main>"
+                "<h1>🔒 Dostęp do Nemo wymaga kodu PIN</h1>"
+                "<p>Dostęp zdalny wymaga najpierw ustawienia PIN-u lokalnie na komputerze. "
+                "Otwórz Nemo na tym komputerze pod adresem <b>127.0.0.1</b>, "
+                "a następnie ustaw PIN w Ustawieniach → Sieć LAN.</p></main></html>").encode("utf-8")
+        await send({"type": "http.response.start", "status": 403,
+                    "headers": [(b"content-type", b"text/html; charset=utf-8"),
+                                (b"content-length", str(len(body)).encode("ascii")),
+                                (b"cache-control", b"no-store")]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        is_api = path == "/api" or path.startswith("/api/")
+        if not is_api:
+            if scope.get("type") == "http" and path == "/" and _scope_client_host(scope) and not _scope_is_local_client(scope):
+                network = settings_store.data.get("app_network") or {}
+                if not str(network.get("pin_hash") or ""):
+                    await self._html_reject(send)
+                    return
+            await self.app(scope, receive, send)
+            return
+
+        client_host = _scope_client_host(scope)
+        test_client = client_host == "testclient"
+        hosts, ports = _security_host_snapshot()
+        request_host = _scope_header(scope, b"host")
+        test_authority = _normalize_authority(request_host)
+        test_host_exception = test_client and bool(test_authority and test_authority[0] == "testserver")
+        if not test_host_exception and not _authority_is_allowed(request_host, hosts, ports):
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 4403, "reason": "Invalid Host"})
+            else:
+                await self._http_reject(send, 403, {"ok": False, "error": "Nieprawidłowy nagłówek Host."})
+            return
+
+        method = str(scope.get("method") or "GET").upper()
+        is_websocket = scope["type"] == "websocket"
+        fetch_site = _scope_header(scope, b"sec-fetch-site").lower()
+        if ((is_websocket or method in {"POST", "PUT", "PATCH", "DELETE"}) and
+                (not _origin_or_referer_allowed(scope) or fetch_site == "cross-site")):
+            if is_websocket:
+                await send({"type": "websocket.close", "code": 4403, "reason": "Cross-site request denied"})
+            else:
+                await self._http_reject(send, 403, {"ok": False, "error": "Żądanie cross-site zostało zablokowane."})
+            return
+
+        network = settings_store.data.get("app_network") or {}
+        pin_hash = str(network.get("pin_hash") or "")
+        is_local = _scope_is_local_client(scope)
+        if not is_local and not pin_hash:
+            if is_websocket:
+                await send({"type": "websocket.close", "code": 4403, "reason": "LAN PIN required"})
+            else:
+                await self._http_reject(send, 403, {"ok": False,
+                    "error": "Dostęp zdalny wymaga najpierw ustawienia PIN-u lokalnie na komputerze (127.0.0.1)."})
+            return
+
+        if is_websocket and not is_local and pin_hash:
+            cookie_header = _scope_header(scope, b"cookie")
+            supplied = ""
+            for part in cookie_header.split(";"):
+                key, sep, value = part.strip().partition("=")
+                if sep and key == "nemo_lan_auth":
+                    supplied = value
+                    break
+            expected = _pin_cookie_value()
+            if not expected or not hmac.compare_digest(supplied, expected):
+                await send({"type": "websocket.close", "code": 4401, "reason": "LAN PIN authentication required"})
+                return
+        await self.app(scope, receive, send)
+
 def _qr_svg(url: str) -> str:
     try:
         import qrcode
@@ -571,8 +846,34 @@ def _desktop_config_write(value: dict[str, Any]) -> None:
     tmp=_DESKTOP_CONFIG_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding="utf-8"); os.replace(tmp,_DESKTOP_CONFIG_PATH)
 
+_HTTP_ERROR_LOG_LOCK = threading.Lock()
+
+
+def _log_http_exception(request: Request | str, exc: BaseException) -> None:
+    """Append a sanitized traceback without request headers, body, cookies or query values."""
+    import traceback
+    from app.error_utils import sanitize_error
+    endpoint = request if isinstance(request, str) else f"{request.method} {request.url.path}"
+    trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    safe = sanitize_error(f"HTTP 500 endpoint={endpoint} exception={type(exc).__name__}\n{trace}", 12000)
+    try:
+        log_path = ROOT / "data" / "app.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with _HTTP_ERROR_LOG_LOCK:
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(safe.rstrip() + "\n")
+    except Exception:
+        # Diagnostics must never turn an API error into a second failure.
+        pass
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Anonymous Agent")
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        _log_http_exception(request, exc)
+        return JSONResponse({"ok": False, "error": "internal_server_error"}, status_code=500)
 
     @app.middleware("http")
     async def lan_pin_guard(request: Request, call_next):
@@ -665,7 +966,7 @@ def create_app() -> FastAPI:
             runtime=json.loads((ROOT/"data"/"runtime.json").read_text(encoding="utf-8"))
             port=int(runtime.get("port") or port)
         except Exception: pass
-        ips=_local_ips()
+        ips=_cached_local_ips()
         runtime={}
         try:runtime=json.loads((ROOT/"data"/"runtime.json").read_text(encoding="utf-8"))
         except Exception:pass
@@ -781,6 +1082,11 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
         if isinstance(body, dict):
             network_patch=body.get("app_network") if isinstance(body.get("app_network"),dict) else None
+            request_client = req.client.host if req.client else ""
+            pin_fields = {"pin", "pin_hash", "pin_salt", "pin_hash_algo", "pin_iterations"}
+            has_pin_change = bool(pin_fields.intersection(body)) or bool(network_patch and pin_fields.intersection(network_patch))
+            if has_pin_change and not _is_local_host(request_client) and request_client != "testclient":
+                return JSONResponse({"ok": False, "error": "PIN można ustawiać, zmieniać i usuwać wyłącznie lokalnie na komputerze."}, status_code=403)
             if network_patch is not None:
                 oldnw=settings_store.data.get("app_network") or {}
                 mergednw={**oldnw, **network_patch}
@@ -829,6 +1135,7 @@ def create_app() -> FastAPI:
                 return JSONResponse({"ok":False,"error":"Nieprawidłowy tryb subagentów."},status_code=400)
             if "subagent_model" in body and len(str(body["subagent_model"] or "")) > 200:
                 return JSONResponse({"ok":False,"error":"Nazwa modelu subagenta jest za długa."},status_code=400)
+            # Unknown legacy settings keys are deliberately ignored.
             for k in ("ui_language", "ui_theme", "custom_system_prompt", "reinject_every", "default_access_mode", "default_thinking_level", "max_tool_calls_per_task", "browser", "browser_engine", "browser_bidi_browser", "browser_bidi_port", "tor_browser_path", "system_prompt_enabled", "ask_before_risky", "app_network", "auto_update_check", "mcp_mode", "vision_mode", "vision_models", "subagents_enabled", "subagent_max_concurrency", "subagent_max_steps", "subagent_default_mode", "subagent_model"):
                 if k in body:
                     settings_store.data[k] = body[k]
@@ -1124,7 +1431,8 @@ def create_app() -> FastAPI:
         try:
             analytics_store.reset()
             return {"ok": True}
-        except Exception:
+        except Exception as exc:
+            _log_http_exception("POST /api/analytics/reset", exc)
             return JSONResponse({"ok": False, "error": "analytics_reset_failed"}, status_code=500)
 
     @app.get("/api/sessions")
@@ -1139,6 +1447,7 @@ def create_app() -> FastAPI:
         try:
             return {"ok": True, "recipes": RecipeStore(ROOT).list()}
         except Exception as exc:
+            _log_http_exception("GET /api/recipes", exc)
             return JSONResponse({"ok": False, "error": type(exc).__name__}, status_code=500)
 
     @app.get("/api/recipes/{recipe_id}")
@@ -1221,6 +1530,43 @@ def create_app() -> FastAPI:
             "interrupted": bool(INTERRUPTED_SESSIONS.get(sid) or getattr(sess, "interrupted", False)),
         }
 
+    @app.get("/api/sessions/{session_id}/skills")
+    async def get_session_skills(session_id: str):
+        data = session_persist.load_session_data(ROOT, session_id)
+        if not data:
+            return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+        _, sess = get_or_create_session(session_id)
+        return {"ok": True, "active_skills": copy.deepcopy(getattr(sess, "active_skills", []) or []),
+                "warnings": list(getattr(sess, "skill_warnings", []) or [])}
+
+    async def _disable_session_skills(session_id: str, names: list[str] | None = None):
+        active = ACTIVE_CHATS.get(session_id)
+        if active and active.get("task") and not active["task"].done():
+            return JSONResponse({"ok": False, "error": "task_active"}, status_code=409)
+        data = session_persist.load_session_data(ROOT, session_id)
+        if not data:
+            return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+        _, sess = get_or_create_session(session_id)
+        removed = sess._deactivate_skills(names)
+        from nanomuse.schema import Message
+        for name in removed:
+            sess.messages.append(Message.system(
+                f"[Skill /{name} wyłączony przez użytkownika — ignoruj wcześniejsze instrukcje tego skilla]"
+            ))
+        sess._emit_active_skills_updated()
+        if not await asyncio.to_thread(sess.save, touch=True):
+            return JSONResponse({"ok": False, "error": "session_save_failed"}, status_code=500)
+        return {"ok": True, "disabled": removed, "active_skills": copy.deepcopy(sess.active_skills),
+                "warnings": list(getattr(sess, "skill_warnings", []) or [])}
+
+    @app.delete("/api/sessions/{session_id}/skills/{name}")
+    async def delete_session_skill(session_id: str, name: str):
+        return await _disable_session_skills(session_id, [name])
+
+    @app.delete("/api/sessions/{session_id}/skills")
+    async def delete_all_session_skills(session_id: str):
+        return await _disable_session_skills(session_id, None)
+
     @app.post("/api/sessions/{session_id}/branch")
     async def branch_session(session_id: str, req: Request):
         body=await req.json() if (await req.body()) else {}
@@ -1250,9 +1596,17 @@ def create_app() -> FastAPI:
                 normalized.append(parsed)
             else:normalized.append(item)
         child.messages=normalized;child.archived_messages=[];child.user_msg_count=sum(1 for m in sliced if getattr(m,"role",None)=="user" or (isinstance(m,dict) and m.get("role")=="user"))
-        child.plan=copy.deepcopy(getattr(parent,"plan",[]) or []);child._plan_title=getattr(parent,"_plan_title","Plan");child.pending_plan=copy.deepcopy(getattr(parent,"pending_plan",None));child.plan_first=bool(getattr(parent,"plan_first",False));child.exact_mode=bool(getattr(parent,"exact_mode",False))
+        from app.branching import inherit_branch_state
+        inherit_branch_state(parent, child)
         child.attachments=copy.deepcopy(getattr(parent,"attachments",[]) or [])
+        child.active_skills=copy.deepcopy(getattr(parent,"active_skills",[]) or [])
         _rebind_branch_attachment_owners(child.messages,child.attachments,new_id)
+        ensure_prompt = getattr(child, "_ensure_system_prompt", None)
+        reconcile_skills = getattr(child, "_reconcile_skill_context_after_rebuild", None)
+        if callable(ensure_prompt):
+            ensure_prompt()
+        if callable(reconcile_skills):
+            reconcile_skills()
         parent_title=str(getattr(parent,"title","") or "Rozmowa")
         child.title=(str(body.get("title") or ("🌿 "+parent_title+" (gałąź)")))[:80]
         source_ws=Path(parent.workspace).resolve()
@@ -1327,6 +1681,7 @@ def create_app() -> FastAPI:
                 applied = set_session_thinking_level(str(sid), level)
             return {"ok": True, "default_thinking_level": level, "thinking_level": applied or level}
         except Exception as exc:
+            _log_http_exception("POST /api/session/thinking", exc)
             settings_store.data["default_thinking_level"] = previous
             try:
                 settings_store.save()
@@ -1497,7 +1852,8 @@ def create_app() -> FastAPI:
                 m["content"] = "" if content is None else str(content)
             else:
                 return JSONResponse({"ok": False, "error": "unsupported_message"}, status_code=400)
-        except Exception:
+        except Exception as exc:
+            _log_http_exception("POST /api/session/message/edit", exc)
             return JSONResponse({"ok": False, "error": "edit_failed"}, status_code=500)
         if not sess.save(touch=True):
             if hasattr(m, "content"): m.content = old_content
@@ -1527,7 +1883,8 @@ def create_app() -> FastAPI:
             if not sess.save(touch=True):
                 sess.messages = backup
                 return JSONResponse({"ok": False, "error": "save_failed"}, status_code=500)
-        except Exception:
+        except Exception as exc:
+            _log_http_exception("POST /api/session/message/delete", exc)
             sess.messages = backup
             return JSONResponse({"ok": False, "error": "delete_failed"}, status_code=500)
         return {"ok": True}
@@ -1979,6 +2336,7 @@ def create_app() -> FastAPI:
                 q = sess._inject_queue
             q.append(text)
         except Exception as e:
+            _log_http_exception("POST /api/session/inject", e)
             return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=500)
         return {"ok": True}
 
@@ -2070,6 +2428,7 @@ def create_app() -> FastAPI:
             app_port = _runtime_local_app_port()
             return await browser_new_tab_engine(url=url, app_port=app_port)
         except Exception as e:
+            _log_http_exception("POST /api/browser/new_tab", e)
             return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
 
     @app.post("/api/browser/focus-active-tab")
@@ -2081,6 +2440,7 @@ def create_app() -> FastAPI:
             result = await browser_focus_active_tab_engine(app_port=app_port)
             return JSONResponse(result, status_code=200 if result.get("ok") else 409)
         except Exception as exc:
+            _log_http_exception("POST /api/browser/focus-active-tab", exc)
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
     @app.get("/api/browser/screenshot")
@@ -2194,6 +2554,7 @@ def create_app() -> FastAPI:
             return result
         except Exception as exc:
             # Intentionally do not log or echo the request body (it may contain a password/2FA code).
+            _log_http_exception("POST /api/browser/remote/action", exc)
             return JSONResponse({"ok": False, "error": f"Akcja zdalna nie powiodła się ({type(exc).__name__})."}, status_code=500)
 
     @app.get("/api/nuclei/settings")
@@ -2419,7 +2780,9 @@ def create_app() -> FastAPI:
             n=max(1,min(int(lines),500))
             text=rec["log"].read_text(encoding="utf-8",errors="replace").splitlines()[-n:]
             return {"ok":True,"text":"\n".join(text)}
-        except Exception as e: return JSONResponse({"ok":False,"error":str(e)},status_code=500)
+        except Exception as e:
+            _log_http_exception("GET /api/background/processes/{process_id}/logs", e)
+            return JSONResponse({"ok":False,"error":str(e)},status_code=500)
 
     @app.post("/api/background/processes/{process_id}/stop")
     async def background_process_stop(process_id: str):
@@ -2444,7 +2807,9 @@ def create_app() -> FastAPI:
                 except Exception: pass
             rec["state"]="stopped"
             return {"ok":True,"state":"stopped"}
-        except Exception as e: return JSONResponse({"ok":False,"error":str(e)},status_code=500)
+        except Exception as e:
+            _log_http_exception("POST /api/background/processes/{process_id}/stop", e)
+            return JSONResponse({"ok":False,"error":str(e)},status_code=500)
 
     @app.get("/api/update/version")
     def update_version():
@@ -2499,7 +2864,7 @@ def create_app() -> FastAPI:
     async def health():
         return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo"}
 
-    # --- Feature pack: addons API (moduły: reasoning_config, presets, skills, approvals, context_compress) ---
+    # --- Feature pack: addons API (moduły: reasoning_config, skills, approvals, context_compress) ---
 
     @app.get("/api/model/capabilities")
     async def model_capabilities(provider: str = "", model: str = ""):
@@ -2514,55 +2879,6 @@ def create_app() -> FastAPI:
                 "context_window": effective_cw,
                 "default_context_window": default_cw,
                 "context_window_override": override}
-
-    @app.get("/api/presets")
-    async def presets_list():
-        from app.presets import load_presets
-        ps = load_presets(ROOT, settings_store.data.get("llm") or {})
-        return {"ok": True, "presets": [{k: v for k, v in p.items() if k != "content"} for p in ps]}
-
-    @app.post("/api/presets")
-    async def presets_save(req: Request):
-        try:
-            body = await req.json() if (await req.body()) else {}
-        except Exception:
-            return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
-        try:
-            from app.presets import upsert_preset
-            p = upsert_preset(ROOT, body or {})
-            return {"ok": True, "preset": {k: v for k, v in p.items() if k != "content"}}
-        except Exception as e:
-            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
-
-    @app.delete("/api/presets/{name}")
-    async def presets_delete(name: str):
-        from app.presets import delete_preset
-        ok = delete_preset(ROOT, name)
-        return {"ok": ok}
-
-    @app.post("/api/presets/apply")
-    async def presets_apply(req: Request):
-        try:
-            body = await req.json() if (await req.body()) else {}
-        except Exception:
-            return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
-        name = (body or {}).get("name") or ""
-        from app.presets import load_presets, preset_to_settings
-        ps = load_presets(ROOT, settings_store.data.get("llm") or {})
-        preset = next((p for p in ps if p.get("name") == name), None)
-        if not preset:
-            return JSONResponse({"ok": False, "error": "Nie znaleziono presetu"}, status_code=404)
-        new_settings = preset_to_settings(preset, settings_store.data)
-        settings_store.data.clear()
-        settings_store.data.update(new_settings)
-        settings_store.save()
-        with SESSION_LOCK:
-            for s in SESSIONS.values():
-                try:
-                    s.update_settings(settings_store.data, touch=False)
-                except Exception:
-                    pass
-        return {"ok": True, "applied": name, "settings": settings_store.data}
 
     @app.get("/api/skills")
     async def skills_list():
@@ -2585,10 +2901,14 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
         name = (body or {}).get("name") or ""
         content = (body or {}).get("content") or ""
+        description = (body or {}).get("description") if "description" in (body or {}) else None
         if not name or not content:
             return JSONResponse({"ok": False, "error": "name i content wymagane"}, status_code=400)
         from app.skills import save_skill
-        sk = save_skill(ROOT, name, content)
+        try:
+            sk = save_skill(ROOT, name, content, description=description)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         return {"ok": True, "skill": sk}
 
     @app.delete("/api/skills/{name}")
@@ -2661,7 +2981,7 @@ def create_app() -> FastAPI:
                 "subagent_cards":getattr(sess,"subagent_cards",[]) or []}
 
     @app.post("/api/session/{session_id}/compress")
-    async def session_compress(session_id: str):
+    async def session_compress(session_id: str, req: Request):
         # load_existing=True in get_or_create_session rehydrates sessions evicted from
         # the in-memory LRU directly from disk; never rely on SESSIONS membership.
         data = session_persist.load_session_data(ROOT, session_id)
@@ -2692,7 +3012,9 @@ def create_app() -> FastAPI:
             compression_started = time.perf_counter()
             archived = messages_to_archive_manual(original, keep_turns=2)
             compacted = await compress_history(getattr(sess, "llm", None), original,
-                                               lang=getattr(sess, "lang", "pl"), manual=True)
+                                               lang=getattr(sess, "lang", "pl"), manual=True,
+                                               research_state=getattr(sess, "research_state", {}),
+                                               plan=getattr(sess, "plan", []))
             compacted, full_user_payloads_pruned = prune_large_user_payloads(compacted)
             from app.context_compress import normalize_system_messages
             compacted = normalize_system_messages(compacted)
@@ -2728,6 +3050,17 @@ def create_app() -> FastAPI:
                 "duration_seconds":round(time.perf_counter()-compression_started,3),
                 "boundary_reason":"kompresja ręczna","compressed_at":time.time()} if summary_text else getattr(sess,"last_compression_summary",{})
             sess.messages = compacted
+            reconcile_skills = getattr(sess, "_reconcile_skill_context_after_rebuild", None)
+            if callable(reconcile_skills):
+                reconcile_skills()
+            after_parts = estimate_payload(sess.messages, tools)
+            after_total = int(after_parts["total"]["tokens"])
+            after_history = int(after_parts["history"]["tokens"])
+            if getattr(sess, "last_compression_summary", None):
+                sess.last_compression_summary["after_tokens"] = after_total
+                sess.last_compression_summary["post_compress_tokens"] = after_total
+                sess.last_compression_summary["history_after_tokens"] = after_history
+                sess.last_compression_summary["recompress_after_tokens"] = after_total + max(8000, int(threshold * 0.25))
             # The last provider usage describes the old prompt; invalidate calibration.
             sess.last_usage = {}
             sess.last_prompt_estimate = 0
@@ -2741,6 +3074,7 @@ def create_app() -> FastAPI:
                     "estimated_tokens": after_total, "boundary_reason":"kompresja ręczna",
                     "reason": "Historia została skrócona; pełne usunięte wyniki zachowano w archiwum sesji."}
         except Exception as e:
+            _log_http_exception(req, e)
             return JSONResponse({"ok": False, "error": f"Nie udało się skompresować historii: {type(e).__name__}"}, status_code=500)
 
     @app.get("/api/session/{session_id}/plan")
@@ -2911,4 +3245,5 @@ def create_app() -> FastAPI:
     async def _stop_local_automation_scheduler():
         await automation_scheduler.stop()
 
+    app.add_middleware(NemoApiSecurityMiddleware)
     return app

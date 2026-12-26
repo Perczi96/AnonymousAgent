@@ -347,8 +347,8 @@ def prune_tool_outputs(messages: list[Any], recent_results: int=6, max_chars: in
         except Exception:pass
     return sanitize_text_tree(copied)
 
-COMPRESS_PROMPT_PL=("Zaktualizuj istniejący Stan zadania, scalając go z nowymi faktami — NIGDY nie zastępuj wcześniejszego celu ogólnikiem. Zwróć ZAWSZE dokładnie te cztery sekcje i w tej kolejności:\n## Cel główny zadania (1–2 zdania)\n## Ustalenia i ograniczenia użytkownika\n## Co już zrobiono i zweryfikowano\n## Gdzie jesteśmy teraz / następny krok\nZachowaj dosłownie istotne ścieżki plików, URL-e, nazwy, komendy, parametry, decyzje, zakazy, wyniki testów i błędy. Odróżniaj wykonane od planowanego. Nie zgaduj. Nie pomijaj celu pierwotnego. Nie kopiuj dużych wyników narzędzi. Polski, konkretnie, limit 2500 tokenów.\n\n")
-COMPRESS_PROMPT_EN=("Update and merge the existing Task State with new facts; NEVER replace the original goal with generic wording. Always return exactly these four sections in order:\n## Main task goal (1–2 sentences)\n## User decisions and constraints\n## Completed and verified\n## Current position / next step\nPreserve exact paths, URLs, names, commands, parameters, decisions, prohibitions, test results and errors. Separate completed from planned. Do not invent or omit the original goal. Avoid copying large tool outputs. Limit 2500 tokens.\n\n")
+COMPRESS_PROMPT_PL=("Zaktualizuj istniejący Stan zadania, scalając go z nowymi faktami — NIGDY nie zastępuj wcześniejszego celu ogólnikiem. Zwróć ZAWSZE dokładnie te cztery sekcje i w tej kolejności:\n## Cel główny zadania (1–2 zdania)\n## Ustalenia i ograniczenia użytkownika\n## Zarejestrowane ślady (status wymaga weryfikacji)\n## Gdzie jesteśmy teraz / następny krok\nZachowaj dosłownie istotne ścieżki plików, URL-e, nazwy, komendy, parametry, decyzje, zakazy, wyniki testów i błędy. Odróżniaj wykonane od planowanego. Nie zgaduj. Nie pomijaj celu pierwotnego. Nie kopiuj dużych wyników narzędzi. Polski, konkretnie, limit 2500 tokenów.\n\n")
+COMPRESS_PROMPT_EN=("Update and merge the existing Task State with new facts; NEVER replace the original goal with generic wording. Always return exactly these four sections in order:\n## Main task goal (1–2 sentences)\n## User decisions and constraints\n## Recorded traces (verification status)\n## Current position / next step\nPreserve exact paths, URLs, names, commands, parameters, decisions, prohibitions, test results and errors. Separate completed from planned. Do not invent or omit the original goal. Avoid copying large tool outputs. Limit 2500 tokens.\n\n")
 
 def full_tool_outputs_pruned(original: list[Any], compacted: list[Any]) -> list[Any]:
     """Return original tool messages whose matching compacted result was shortened."""
@@ -405,7 +405,11 @@ def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000, prior_state
             if match and match.group(1).strip():
                 goal = match.group(1).strip()[:900]
         constraints = rows(users[1:] if len(users) > 1 else users, 5, 300)
-        completed_values = (['Narzędzia: ' + '; '.join(calls[-8:])] if calls else []) + assistants[-3:] + tools[-3:]
+        completed_values = (
+            (["Zarejestrowane wywołania (same w sobie nie potwierdzają wykonania): " + '; '.join(calls[-8:])] if calls else [])
+            + ["Wiadomość asystenta — niezweryfikowana: " + x for x in assistants[-3:]]
+            + ["Wynik narzędzia — wymaga niezależnej weryfikacji: " + x for x in tools[-3:]]
+        )
         completed = rows(completed_values, 6, 360)
         current = ('Ostatnia instrukcja użytkownika: ' + users[-1][:520] if users else 'Brak nowej instrukcji użytkownika.')
         if assistants:
@@ -413,7 +417,7 @@ def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000, prior_state
         sections = [
             ('## Cel główny zadania', goal),
             ('## Ustalenia i ograniczenia użytkownika', constraints),
-            ('## Co już zrobiono i zweryfikowano', completed),
+            ('## Zarejestrowane ślady (status wymaga weryfikacji)', completed),
             ('## Gdzie jesteśmy teraz / następny krok', current),
         ]
     else:
@@ -423,13 +427,17 @@ def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000, prior_state
             if match and match.group(1).strip():
                 goal = match.group(1).strip()[:900]
         constraints = rows(users[1:] if len(users) > 1 else users, 5, 300)
-        completed_values = assistants[-3:] + tools[-3:] + calls[-8:]
+        completed_values = (
+            ["Assistant message — not independently verified: " + x for x in assistants[-3:]]
+            + ["Tool output — independent verification required: " + x for x in tools[-3:]]
+            + ["Recorded tool call (not proof of execution): " + x for x in calls[-8:]]
+        )
         completed = rows(completed_values, 6, 360)
         current = users[-1][:520] if users else 'No recent user instruction.'
         sections = [
             ('## Main task goal', goal),
             ('## User decisions and constraints', constraints),
-            ('## Completed and verified', completed),
+            ('## Recorded traces (verification status)', completed),
             ('## Current position / next step', current),
         ]
 
@@ -457,14 +465,60 @@ def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000, prior_state
         result = '\n\n'.join(rendered)
     return result
 
-async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_last: int=DEFAULT_KEEP_LAST, manual: bool=False) -> list[Any]:
+
+
+def inject_research_state_block(messages: list[Any], research_state: Any = None, plan: list[dict[str, Any]] | None = None) -> list[Any]:
+    """Upsert one deterministic backend state block after the frozen system prefix."""
+    from nanomuse.schema import Message
+    from app.research_state import normalize_research_state
+    state = normalize_research_state(research_state)
+    prefix = "[RESEARCH STATE — BACKEND]"
+    kept = []
+    for index, message in enumerate(messages or []):
+        content = str(getattr(message, "content", "") or "")
+        if index >= 2 and _role(message) == "system" and content.startswith(prefix):
+            continue
+        kept.append(message)
+    if not state["phase_search_calls"] and not state["phase_sources"] and not state.get("contradictions") and not (plan or []):
+        return kept
+    lines = [
+        prefix,
+        f"phase_search_calls={state['phase_search_calls']} (main={state['phase_main_search_calls']}, subagents={state['phase_subagent_search_calls']}); "
+        f"phase_sources={len(state['phase_sources'])} (main={state['phase_main_sources']}, subagents={state['phase_subagent_sources']}); "
+        f"phase_minimum_met={str(state['phase_minimum_met']).lower()}",
+        "Sources are backend-counted only when a nonempty, unblocked page body was read:",
+    ]
+    for source in state["phase_sources"][-12:]:
+        lines.append(f"- {source['url']} | date={source['date']} | status={source['status']} | origin={source['origin']}")
+    if state.get("contradictions"):
+        lines.append("Contradictions:")
+        for contradiction in state["contradictions"][:8]:
+            lines.append(f"- {contradiction}")
+    evidence_steps = []
+    for step in (plan or [])[:12]:
+        if not isinstance(step, dict) or not step.get("evidence"):
+            continue
+        evidence = step.get("evidence")
+        if isinstance(evidence, list):
+            evidence = "; ".join(str(x) for x in evidence[:8])
+        evidence_steps.append(f"- {str(step.get('id') or '')}: {str(step.get('text') or '')[:120]} | evidence: {str(evidence)[:500]}")
+    if evidence_steps:
+        lines.append("Plan evidence:")
+        lines.extend(evidence_steps)
+    block = Message.system("\n".join(lines)[:5000])
+    # messages[0] and messages[1] are the frozen system prefix (base prompt + v1.5.0 dynamic block).
+    kept.insert(min(2, len(kept)), block)
+    return kept
+
+
+async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_last: int=DEFAULT_KEEP_LAST, manual: bool=False, research_state: Any = None, plan: list[dict[str, Any]] | None = None) -> list[Any]:
     from nanomuse.schema import Message
     messages = sanitize_text_tree(messages or [])
     if not messages:
         return messages
     if manual:
         compacted, _archived = await compress_history_manual(llm, messages, lang=lang, keep_turns=2)
-        return compacted
+        return inject_research_state_block(compacted, research_state, plan)
     cut = _recent_cut(messages, keep_last)
     first_system = next((m for m in messages if _role(m) == 'system'), None)
     prior_state_msgs = [m for m in messages if _role(m) == 'system' and re.search(r'##\s*(?:Cel główny zadania|Main task goal)', str(getattr(m, 'content', '') or ''), re.I)]
@@ -475,7 +529,7 @@ async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_l
         # shrink only their tool payloads, leaving the newest three turns untouched.
         pruned = prune_tool_outputs_by_turn(messages, keep_turns=3, max_chars=1600)
         if estimate_messages_tokens(pruned) >= estimate_messages_tokens(messages):
-            return messages
+            return inject_research_state_block(messages, research_state, plan)
         turn = 0
         old_turns = []
         for message in messages:
@@ -494,7 +548,7 @@ async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_l
                     response = await asyncio.wait_for(llm.ask(ask, tools=None, tool_choice='none'), timeout=SUMMARIZER_TIMEOUT_SECONDS)
                     result = response.to_message() if hasattr(response, 'to_message') else response
                     candidate = _strip_think(str(getattr(result, 'content', '') or ''))
-                    required = ('## Cel główny zadania', '## Ustalenia i ograniczenia użytkownika', '## Co już zrobiono i zweryfikowano', '## Gdzie jesteśmy teraz / następny krok') if lang == 'pl' else ('## Main task goal', '## User decisions and constraints', '## Completed and verified', '## Current position / next step')
+                    required = ('## Cel główny zadania', '## Ustalenia i ograniczenia użytkownika', '## Zarejestrowane ślady (status wymaga weryfikacji)', '## Gdzie jesteśmy teraz / następny krok') if lang == 'pl' else ('## Main task goal', '## User decisions and constraints', '## Recorded traces (verification status)', '## Current position / next step')
                     if candidate and all(h in candidate for h in required):
                         summary = candidate[:TASK_STATE_MAX_CHARS]
                 except Exception:
@@ -506,8 +560,8 @@ async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_l
             out = ([first_system] if first_system is not None else []) + non_state_systems + [Message.system(summary)]
             out.extend(m for m in pruned if _role(m) != 'system')
             if estimate_messages_tokens(out) < estimate_messages_tokens(messages):
-                return sanitize_text_tree(normalize_system_messages(out))
-        return sanitize_text_tree(normalize_system_messages(pruned))
+                return inject_research_state_block(sanitize_text_tree(normalize_system_messages(out)), research_state, plan)
+        return inject_research_state_block(sanitize_text_tree(normalize_system_messages(pruned)), research_state, plan)
     old = [m for m in messages[:cut] if _role(m) != 'system']
     recent = messages[cut:]
     old_compact = _manual_shrink_tool_results(old, 1600)
@@ -521,7 +575,7 @@ async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_l
             resp = await asyncio.wait_for(llm.ask(ask_messages, tools=None, tool_choice='none'), timeout=SUMMARIZER_TIMEOUT_SECONDS)
             msg = resp.to_message() if hasattr(resp, 'to_message') else resp
             summary = _strip_think(str(getattr(msg, 'content', '') or ''))
-            required = ('## Cel główny zadania', '## Ustalenia i ograniczenia użytkownika', '## Co już zrobiono i zweryfikowano', '## Gdzie jesteśmy teraz / następny krok') if lang == 'pl' else ('## Main task goal', '## User decisions and constraints', '## Completed and verified', '## Current position / next step')
+            required = ('## Cel główny zadania', '## Ustalenia i ograniczenia użytkownika', '## Zarejestrowane ślady (status wymaga weryfikacji)', '## Gdzie jesteśmy teraz / następny krok') if lang == 'pl' else ('## Main task goal', '## User decisions and constraints', '## Recorded traces (verification status)', '## Current position / next step')
             if not summary or any(h not in summary for h in required):
                 summary = ''
             else:
@@ -542,7 +596,7 @@ async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_l
         summary = _mechanical_summary(old_compact, lang, limit_chars=1500, prior_state=prior_state)
         out = ([first_system] if first_system is not None else []) + other_systems + [Message.system(summary)]
         out.extend(prune_tool_outputs_by_turn(recent, keep_turns=3, max_chars=900))
-    return sanitize_text_tree(normalize_system_messages(out))
+    return inject_research_state_block(sanitize_text_tree(normalize_system_messages(out)), research_state, plan)
 
 
 def _manual_recent_cut(messages: list[Any], keep_turns: int = 2) -> int:
@@ -621,7 +675,7 @@ async def compress_history_manual(llm: Any, messages: list[Any], lang: str = "pl
                 response = await asyncio.wait_for(llm.ask(ask_messages, tools=None, tool_choice="none"), timeout=SUMMARIZER_TIMEOUT_SECONDS)
                 result = response.to_message() if hasattr(response, "to_message") else response
                 summary = _strip_think(str(getattr(result, "content", "") or ""))
-                required = ("## Cel główny zadania", "## Ustalenia i ograniczenia użytkownika", "## Co już zrobiono i zweryfikowano", "## Gdzie jesteśmy teraz / następny krok") if lang == "pl" else ("## Main task goal", "## User decisions and constraints", "## Completed and verified", "## Current position / next step")
+                required = ("## Cel główny zadania", "## Ustalenia i ograniczenia użytkownika", "## Zarejestrowane ślady (status wymaga weryfikacji)", "## Gdzie jesteśmy teraz / następny krok") if lang == "pl" else ("## Main task goal", "## User decisions and constraints", "## Recorded traces (verification status)", "## Current position / next step")
                 if not summary or any(h not in summary for h in required):
                     summary = ""
                 else:

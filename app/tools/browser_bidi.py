@@ -533,7 +533,7 @@ class BrowserBiDiManager:
         self.context_id = tabs[idx]["id"]
         return tabs[idx]
 
-    async def new_tab(self, url: str = "about:blank") -> dict[str, Any]:
+    async def new_tab(self, url: str = "https://www.google.com") -> dict[str, Any]:
         """Create and navigate a background tab without activating the OS window."""
         c = await self.connect()
         previous_active = active_x11_window() if _PROCESS_PROFILE else None
@@ -1157,8 +1157,24 @@ function(s){
                 tabs = await mgr.refresh_contexts()
                 return ToolResult(output="\n".join([f"Liczba kart roboczych: {len(tabs)}"]+[f"[{i}] {t.get('title')}\n    {t.get('url')}" for i,t in enumerate(tabs)]) or "Brak kart roboczych.")
             if tool_name == "browser_open_tab":
-                target = await mgr.new_tab(str(kw.get("url") or "about:blank"))
-                return ToolResult(output=f"Otwarto kartę roboczą w tle.\ntab_index: {target.get('tab_index')}\nURL: {target.get('url','')}")
+                target = await mgr.new_tab(str(kw.get("url") or "https://www.google.com"))
+                cur = str(target.get("url") or "")
+                title = str(target.get("title") or "")
+                body_text = ""
+                try:
+                    client = await mgr.connect()
+                    page_meta = await client.call_function(str(target.get("id") or ""), "function(){return {title:document.title||'',url:location.href||'',body_text:(document.body?.innerText||'').slice(0,500)}}", timeout=4)
+                    title = str((page_meta or {}).get("title") or title)
+                    cur = str((page_meta or {}).get("url") or cur)
+                    body_text = str((page_meta or {}).get("body_text") or "")
+                except Exception:
+                    pass
+                warning = ""
+                if cur.lower().startswith(("chrome-error://", "about:neterror", "about:certerror", "about:blank")) or not cur:
+                    warning = "\nOSTRZEŻENIE: treść strony nie załadowała się; nie traktuj tego jako przeczytanego źródła."
+                elif not title.strip() and not body_text.strip():
+                    warning = "\nOSTRZEŻENIE: strona nie zwróciła tytułu ani treści; odczyt źródła nie został potwierdzony."
+                return ToolResult(output=f"Otwarto kartę roboczą w tle.\ntab_index: {target.get('tab_index')}\nTytuł: {title or '(bez tytułu)'}\nURL: {cur}{warning}")
             if tool_name == "browser_close_tab":
                 target = await mgr.close_tab(int(kw.get("tab_index")))
                 return ToolResult(output=f"Zamknięto kartę: {target.get('url','')}")
@@ -1401,6 +1417,16 @@ class BrowserEngineProxy(BaseTool):
             result = await self._delegate.execute(**kwargs)
         else:
             result = await BiDiDispatcher(self._root, self._workspace, self._app_port).execute(self.name, **kwargs)
+        if self.name == "browser_read_page" and result.ok:
+            try:
+                import re
+                raw = str(result.output or "")
+                url_match = re.search(r"(?im)^URL:\s*(https?://\S+)", raw)
+                url = url_match.group(1).rstrip("|") if url_match else "unknown"
+                from app.research_state import content_read_output
+                result.output = content_read_output(url, raw)
+            except Exception:
+                pass
         try:
             from app.tools.browser_engine import signal_browser_live_stream
             signal_browser_live_stream()

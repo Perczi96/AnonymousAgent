@@ -10,7 +10,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 
 @dataclass
@@ -40,6 +40,10 @@ class SelfHealingState:
     recurring_error_counts: dict[str, int] = field(default_factory=dict)
     macro_warnings: set[str] = field(default_factory=set)
     macro_stopped: set[str] = field(default_factory=set)
+    # web_fetch authorization failures are session-scoped, URL/domain-scoped.
+    web_fetch_blocked_urls: set[str] = field(default_factory=set)
+    web_fetch_auth_urls_by_host: dict[str, set[str]] = field(default_factory=dict)
+    web_fetch_blocked_hosts: set[str] = field(default_factory=set)
     MAX_RETRIES: int = 3
 
 
@@ -219,9 +223,14 @@ def get_healing_state(session: Any) -> SelfHealingState:
 
 
 def reset_healing_state(session: Any) -> None:
-    """Resetuje stan self-healing na początku nowej tury."""
-    if hasattr(session, "_healing_state"):
-        session._healing_state = SelfHealingState()
+    """Reset turn-local loop counters but preserve per-session web_fetch 401/403 blocks."""
+    previous = getattr(session, "_healing_state", None)
+    fresh = SelfHealingState()
+    if isinstance(previous, SelfHealingState):
+        fresh.web_fetch_blocked_urls = set(previous.web_fetch_blocked_urls)
+        fresh.web_fetch_auth_urls_by_host = {host: set(urls) for host, urls in previous.web_fetch_auth_urls_by_host.items()}
+        fresh.web_fetch_blocked_hosts = set(previous.web_fetch_blocked_hosts)
+    session._healing_state = fresh
 
 
 def reset_stale_element_errors(session: Any) -> None:
@@ -236,10 +245,71 @@ def reset_stale_element_errors(session: Any) -> None:
     state.error_sequence[:] = [key for key in state.error_sequence if key not in stale_keys]
 
 
+def normalize_web_fetch_url(value: str) -> str:
+    """Normalize a public HTTP URL for exact per-session web_fetch blocking."""
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if scheme not in {"http", "https"} or not host:
+            return ""
+        port = parsed.port
+        if port and not ((scheme == "https" and port == 443) or (scheme == "http" and port == 80)):
+            host = f"{host}:{port}"
+        path = parsed.path or "/"
+        return urlunsplit((scheme, host, path, parsed.query, ""))
+    except Exception:
+        return ""
+
+
+def record_web_fetch_auth_failure(session: Any, url: str, status: int) -> None:
+    if int(status or 0) not in {401, 403}:
+        return
+    normalized = normalize_web_fetch_url(url)
+    if not normalized:
+        return
+    state = get_healing_state(session)
+    parsed = urlsplit(normalized)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return
+    url_key = hashlib.sha256(normalized.encode("utf-8", "replace")).hexdigest()
+    state.web_fetch_blocked_urls.add(url_key)
+    urls = state.web_fetch_auth_urls_by_host.setdefault(host, set())
+    urls.add(url_key)
+    if len(urls) >= 3:
+        state.web_fetch_blocked_hosts.add(host)
+
+
+def web_fetch_block_reason(session: Any, url: str) -> str | None:
+    normalized = normalize_web_fetch_url(url)
+    if not normalized:
+        return None
+    state = get_healing_state(session)
+    host = (urlsplit(normalized).hostname or "").lower()
+    if host in state.web_fetch_blocked_hosts:
+        return (f"Domena {host} odrzuciła web_fetch (401/403) na co najmniej 3 różnych URL-ach. "
+                "Nie ponawiaj web_fetch dla tej domeny; użyj browser_open_tab + browser_read_page albo innego źródła.")
+    url_key = hashlib.sha256(normalized.encode("utf-8", "replace")).hexdigest()
+    if url_key in state.web_fetch_blocked_urls:
+        return ("Ten dokładny URL zwrócił HTTP 401/403. Nie ponawiaj tego adresu; "
+                "użyj browser_open_tab + browser_read_page albo innego źródła.")
+    return None
+
+
 def record_tool_error(session: Any, tool_name: str, args: dict[str, Any], error_message: str) -> ToolErrorInfo:
     """Rejestruje błąd narzędzia i zwraca info z podpowiedzią."""
     state = get_healing_state(session)
     error_type, hint = classify_error(error_message)
+    if tool_name == "web_fetch" and error_type == "http_auth_required":
+        status_match = re.search(r"\b(401|403)\b", str(error_message or ""))
+        if status_match:
+            status = int(status_match.group(1))
+            record_web_fetch_auth_failure(session, str((args or {}).get("url") or ""), status)
+            if status == 403:
+                hint = ("Serwer odrzucił web_fetch (HTTP 403 / WAF). Użyj przeglądarki "
+                        "browser_open_tab + browser_read_page albo innego źródła; o «Przejmij kontrolę» "
+                        "proś tylko, jeśli strona faktycznie wymaga logowania użytkownika.")
     key = make_error_key(tool_name, args)
 
     # Zwiększ licznik prób
@@ -265,6 +335,8 @@ def record_tool_error(session: Any, tool_name: str, args: dict[str, Any], error_
 def is_loop_detected(session: Any, tool_name: str, args: dict[str, Any]) -> bool:
     """Sprawdza czy agent próbuje powtórzyć to samo błędne wywołanie."""
     state = get_healing_state(session)
+    if tool_name == "web_fetch" and web_fetch_block_reason(session, str((args or {}).get("url") or "")):
+        return True
     key = make_error_key(tool_name, args)
     stale_id = args.get("element_id") if tool_name.startswith("browser_") else None
     if key in state.error_history or (stale_id is not None and any(
@@ -272,6 +344,7 @@ def is_loop_detected(session: Any, tool_name: str, args: dict[str, Any]) -> bool
         for info in state.error_history.values()
     )) or any(
         info.tool_name == tool_name and info.error_type in ("missing_dependency", "search_backends_unavailable", "browser_session_secret_blocked", "http_not_found", "http_auth_required")
+        and not (tool_name == "web_fetch" and info.error_type in {"http_not_found", "http_auth_required"})
         for info in state.error_history.values()
     ):
         return True
@@ -298,6 +371,10 @@ def should_allow_retry(session: Any, tool_name: str, args: dict[str, Any]) -> tu
         (allow, reason_if_blocked)
     """
     state = get_healing_state(session)
+    if tool_name == "web_fetch":
+        block_reason = web_fetch_block_reason(session, str((args or {}).get("url") or ""))
+        if block_reason:
+            return False, block_reason
     key = make_error_key(tool_name, args)
     count = state.retry_counts.get(key, 0)
     previous = state.error_history.get(key)
@@ -310,7 +387,8 @@ def should_allow_retry(session: Any, tool_name: str, args: dict[str, Any]) -> tu
     if stale_previous:
         return False, stale_previous.hint
     permanent = next((info for info in state.error_history.values()
-                      if info.tool_name == tool_name and info.error_type in ("missing_dependency", "search_backends_unavailable", "browser_session_secret_blocked", "http_not_found", "http_auth_required")), None)
+                      if info.tool_name == tool_name and info.error_type in ("missing_dependency", "search_backends_unavailable", "browser_session_secret_blocked", "http_not_found", "http_auth_required")
+                      and not (tool_name == "web_fetch" and info.error_type in {"http_not_found", "http_auth_required"})), None)
     if permanent:
         return False, permanent.hint
     if (previous and previous.error_type == "missing_dependency") or any(info.tool_name == tool_name and info.error_type == "missing_dependency" for info in state.error_history.values()):
@@ -344,6 +422,8 @@ def build_healing_feedback(info: ToolErrorInfo, blocked: bool = False) -> str:
         lines.append("   🛑 BLOKADA OPSEC: nie próbuj odczytywać ani wyciągać cookies, localStorage lub tokenów inną metodą. Poproś użytkownika o «Przejmij kontrolę».")
     elif info.error_type == "http_not_found":
         lines.append("   🛑 BŁĄD TRWAŁY DLA TEGO URL: nie ponawiaj tego adresu ani nie zmieniaj modelu. Znajdź inny URL lub zapytaj użytkownika.")
+    elif info.error_type == "http_auth_required" and info.tool_name == "web_fetch" and re.search(r"\b403\b", info.error_message):
+        lines.append("   🛑 Serwer odrzucił web_fetch (HTTP 403 / WAF). Użyj browser_open_tab + browser_read_page albo innego źródła; o «Przejmij kontrolę» proś tylko, jeśli strona faktycznie wymaga logowania użytkownika.")
     elif info.error_type == "http_auth_required":
         lines.append("   🛑 BŁĄD TRWAŁY DLA TEGO ZASOBU: nie pobieraj cookies/tokenów. Poproś użytkownika o zalogowanie przez «Przejmij kontrolę».")
     elif info.error_type == "missing_dependency":

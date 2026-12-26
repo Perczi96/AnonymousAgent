@@ -91,7 +91,7 @@ def test_restore_background_endpoint_requires_lan_pin_and_accepts_authenticated_
     monkeypatch.setattr(server, "_pin_cookie_value", lambda: "valid-cookie")
     monkeypatch.setattr(engine, "restore_browser_window_background", lambda app_port=None: asyncio.sleep(0, result={"ok": True, "restored": True}))
     app=server.create_app()
-    remote=TestClient(app, client=("192.168.1.80", 5050))
+    remote=TestClient(app, base_url="http://127.0.0.1:8765", client=("192.168.1.80", 5050))
     denied=remote.post("/api/browser/remote/restore-background", json={})
     assert denied.status_code == 401
     remote.cookies.set("nemo_lan_auth", "valid-cookie")

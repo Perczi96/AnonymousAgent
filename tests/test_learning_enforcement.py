@@ -21,7 +21,7 @@ def _seed_rule_file(root: Path, enabled: bool = True) -> Path:
         "rules": [{
             "id": "test-rule-01",
             "type": "failure_pattern",
-            "scope": "shell_execution",
+            "scope": "global",
             "rule": "Przy długich zadaniach shell ustawiaj timeout 300 sekund i nie ponawiaj z krótszym limitem.",
             "enabled": enabled,
             "created_at": 100,
@@ -68,13 +68,15 @@ def test_custom_prompt_toggle_normalizes_existing_history_without_losing_turns(t
     session.system_prompt_enabled = True
     session.custom_prompt = "CUSTOM PROMPT TESTOWY"
     NemoSession._ensure_system_prompt(session)
-    assert "CUSTOM PROMPT TESTOWY" in session.messages[0].content
-    assert session.messages[1] is user and session.messages[2] is assistant
-    assert len(session.messages) == 3
+    NemoSession._refresh_learning_rules(session)
+    assert "CUSTOM PROMPT TESTOWY" not in session.messages[0].content
+    assert "CUSTOM PROMPT TESTOWY" in session.messages[1].content
+    assert session.messages[2] is user and session.messages[3] is assistant
+    assert len(session.messages) == 4
 
     NemoSession._ensure_system_prompt(session)
-    assert len(session.messages) == 3
-    assert sum(1 for m in session.messages if getattr(m, "role", None) == Role.SYSTEM) == 1
+    assert len(session.messages) == 4
+    assert sum(1 for m in session.messages if getattr(m, "role", None) == Role.SYSTEM) == 2
 
 
 def test_learning_rule_refresh_approve_toggle_delete_is_immediate_at_index_one(tmp_path):
@@ -88,6 +90,7 @@ def test_learning_rule_refresh_approve_toggle_delete_is_immediate_at_index_one(t
 
     assert NemoSession._refresh_learning_rules(session) == ""
     assert len(session.messages) == 2
+    assert session.messages[1] is user
 
     approved = store.approve(proposal["id"])
     assert approved and approved["enabled"] is True
@@ -98,19 +101,24 @@ def test_learning_rule_refresh_approve_toggle_delete_is_immediate_at_index_one(t
     assert "timeoutach" in context
     assert "nie rozszerzają dostępu" in context
     assert session.messages[0] is base
-    assert session.messages[1].role == Role.SYSTEM and session.messages[1].content == context
+    assert session.messages[1].role == Role.SYSTEM and context in session.messages[1].content
+    assert "=== DOSTĘPNE SKILLE ===" not in session.messages[1].content
     assert session.messages[2] is user
 
     store.update_rule(approved["id"], {"enabled": False})
     assert NemoSession._refresh_learning_rules(session) == ""
-    assert session.messages == [base, user]
+    assert session.messages[0] is base
+    assert len(session.messages) == 2
+    assert session.messages[1] is user
 
     store.update_rule(approved["id"], {"enabled": True})
     NemoSession._refresh_learning_rules(session)
     assert len([m for m in session.messages if m.role == Role.SYSTEM and "OBOWIĄZKOWE, ZATWIERDZONE" in m.content]) == 1
     store.delete_rule(approved["id"])
     assert NemoSession._refresh_learning_rules(session) == ""
-    assert session.messages == [base, user]
+    assert session.messages[0] is base
+    assert len(session.messages) == 2
+    assert session.messages[1] is user
 
 
 def test_learning_refresh_replaces_legacy_block_and_never_duplicates(tmp_path):
@@ -123,7 +131,8 @@ def test_learning_refresh_replaces_legacy_block_and_never_duplicates(tmp_path):
     session.messages = [base, user, old]
     context = NemoSession._refresh_learning_rules(session)
     assert session.messages[0] is base
-    assert session.messages[1].content == context
+    assert context in session.messages[1].content
+    assert "=== DOSTĘPNE SKILLE ===" not in session.messages[1].content
     assert session.messages[2] is user
     assert len([m for m in session.messages if m.role == Role.SYSTEM and "ZATWIERDZONE ZASADY" in m.content]) == 1
 
@@ -188,7 +197,14 @@ def test_all_subagent_profiles_receive_rules_after_own_system_prompt(tmp_path, m
     session.save = lambda **_kwargs: True
 
     result = asyncio.run(session._run_subagent("Test", "Wykonaj bezpieczne sprawdzenie.", mode))
-    assert result == "Wynik testowy."
+    if mode == "research":
+        assert result.startswith("Wynik testowy." + chr(10) + "[NEMO_RESEARCH_META:")
+        assert '"mode":"research"' in result
+        assert '"summary"' in result
+        assert '"contradictions"' in result
+
+    else:
+        assert result == "Wynik testowy."
     msgs = captured["messages"]
     assert msgs[0].role == Role.SYSTEM and "izolowanym subagentem" in msgs[0].content
     assert msgs[1].role == Role.SYSTEM and "OBOWIĄZKOWE, ZATWIERDZONE" in msgs[1].content
@@ -243,10 +259,39 @@ def test_exactly_36_tools_and_kv_prefix_bytes_are_stable_with_dynamic_rules(tmp_
     tool_params = session._get_kv_tool_params()
     assert len(tool_params) == 36
     assert len({item["function"]["name"] for item in tool_params}) == 36
+    NemoSession._refresh_learning_rules(session)
     before = session._get_kv_prefix_bytes()
+    prefix_before = json.dumps(
+        [session.messages[0].content, session.messages[1].content, tool_params],
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
     base_prompt = session.messages[0].content
+    dynamic_block = session.messages[1]
+    from app.skills import save_skill
+    save_skill(tmp_path, "nieaktywny-nowy", "Instrukcja nieaktywowanego skilla.")
+    NemoSession._refresh_learning_rules(session)
+    prefix_after_inactive_skill = json.dumps(
+        [session.messages[0].content, session.messages[1].content, tool_params],
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    assert session.messages[1] is dynamic_block
+    assert prefix_before == prefix_after_inactive_skill
+    session.active_skills = [{"name": "audyt", "version": 1, "sha256": "0" * 64}]
     NemoSession._refresh_learning_rules(session)
     after = session._get_kv_prefix_bytes()
+    prefix_after_activation = json.dumps(
+        [session.messages[0].content, session.messages[1].content, tool_params],
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    session.active_skills = []
+    NemoSession._refresh_learning_rules(session)
+    prefix_after_deactivation = json.dumps(
+        [session.messages[0].content, session.messages[1].content, tool_params],
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
     assert session.messages[0].content == base_prompt
+    assert session.messages[1] is dynamic_block
     assert session.messages[1].role == Role.SYSTEM
     assert before == after
+    assert prefix_before == prefix_after_activation == prefix_after_deactivation
+    assert len(tool_params) == 36

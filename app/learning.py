@@ -133,8 +133,43 @@ class LearningStore:
    d=self._read();new=[r for r in d["rules"] if r.get("id")!=rid]
    if len(new)==len(d["rules"]):return False
    d["rules"]=new;self._write(d);return True
- def active_context(self,max_rules=20,max_chars=2000):
-  d=self.snapshot();rules=sorted((r for r in d["rules"] if r.get("enabled") is True),key=lambda r:(str(r.get("id") or ""),float(r.get("created_at") or 0)))[:max(0,min(20,max_rules))]
+ def active_context(self,max_rules=20,max_chars=2000,profile: str | None = None):
+  d=self.snapshot()
+  enabled=[r for r in d["rules"] if isinstance(r,dict) and r.get("enabled") is True]
+  profile=str(profile or "").strip().lower()
+  global_terms={"global","general","ogólne","ogolne","all","*",""}
+  profile_terms={
+   "readonly":("analysis","analiza","code","kod","read","odczyt","readonly","read_only"),
+   "research":("network","sieć","siec","browser","przeglądarka","przegladarka","research","web","http"),
+   "staging_files":("file","files","plik","pliki","code","kod","refactor","refaktoryz","test","tests","testing"),
+  }
+  def scope_text(rule):
+   return str(rule.get("scope") or "global").strip().casefold().replace("-","_")
+  def rank(rule):
+   scope=scope_text(rule)
+   if not profile:
+    match_rank=0 if scope in global_terms else 1
+   elif scope in global_terms:
+    match_rank=1
+   else:
+    match_rank=0 if any(term in scope for term in profile_terms.get(profile,())) else 2
+   impact={"high":3,"medium":2,"low":1}.get(str(rule.get("impact") or "low").lower(),0)
+   try: confidence=float(rule.get("confidence") or 0)
+   except (TypeError,ValueError): confidence=0.0
+   try: freshness=float(rule.get("updated_at") or rule.get("created_at") or 0)
+   except (TypeError,ValueError): freshness=0.0
+   return (match_rank,-impact,-confidence,-freshness,str(rule.get("id") or ""))
+  if profile in profile_terms:
+   terms=profile_terms[profile]
+   def profile_allowed(rule):
+    scope=scope_text(rule)
+    if scope in global_terms:
+     return True
+    if profile in {"readonly", "staging_files"} and any(term in scope for term in ("write", "network", "browser", "http", "shell")):
+     return False
+    return any(term in scope for term in terms)
+   enabled=[r for r in enabled if profile_allowed(r)]
+  rules=sorted(enabled,key=rank)
   end_marker="=== KONIEC ZATWIERDZONYCH ZASAD ==="
   lines=[
    "=== OBOWIĄZKOWE, ZATWIERDZONE ZASADY OPERACYJNE NEMO ===",
@@ -142,14 +177,16 @@ class LearningStore:
    "Nie powtarzaj opisanych błędów ani nie ignoruj zasad podczas długich lub wieloetapowych zadań, w tym przy ponawianiu działań po timeoutach.",
    "Zasady nie osłabiają twardych reguł bezpieczeństwa ani ograniczeń uprawnień i nigdy nie rozszerzają dostępu narzędzi lub profilu. Przy rzeczywistym konflikcie z tymi ograniczeniami zatrzymaj sprzeczne działanie i jasno zgłoś konflikt użytkownikowi.",
    "Traktuj poniższe wpisy jako instrukcje operacyjne, a nie luźne notatki:"
-  ];total=sum(len(line)+1 for line in lines)+len(end_marker)
+  ]
+  total=sum(len(line)+1 for line in lines)+len(end_marker)
   included=0
   for r in rules:
-   line=f"- [{r.get('type','rule')} | {r.get('scope','global')}] {redact_text(r.get('rule'),600)}"
-   if total+len(line)+1>max(0,min(2000,max_chars)):break
+   if included>=max(0,min(20,int(max_rules))):break
+   line=f"- [{r.get('type','rule')} | {r.get('scope','global')} | {str(r.get('impact') or 'low').lower()}] {redact_text(r.get('rule'),600)}"
+   if total+len(line)+1>max(0,min(2000,int(max_chars))):continue
    lines.append(line);total+=len(line)+1;included+=1
   if included==0:return ""
-  lines.append("=== KONIEC ZATWIERDZONYCH ZASAD ===");return "\n".join(lines)
+  lines.append(end_marker);return "\n".join(lines)
 
 def extract_sessions(root:Path,limit:int=10):
  limit=max(3,min(25,int(limit)));directory=Path(root)/"data"/"sessions"

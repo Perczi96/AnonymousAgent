@@ -25,8 +25,9 @@ def test_all_ddgs_engines_failing_uses_bing_and_seznam_http_fallback(monkeypatch
     monkeypatch.setattr(NemoWebSearch, "_settings_search_config", staticmethod(lambda: {
         "tavily_api_key": "", "brave_search_api_key": "", "searxng_url": "", "searxng_api_key": ""
     }))
-    rss = '<?xml version="1.0"?><rss><channel><item><title>NBP - cena złota</title><link>https://nbp.pl/statystyka/cena-zlota/</link><description>Oficjalna cena jednego grama złota w NBP.</description></item></channel></rss>'
-    html = '<html><body><div class="result"><h3><a href="https://example.test/wuko">Czyszczenie hydrodynamiczne WUKO</a></h3><div>example.test / uslugi</div><p>Opis usługi i orientacyjne ceny rynkowe w Polsce.</p></div></body></html>'
+    rss = '<?xml version="1.0"?><rss><channel><item><title>NBP - stopy procentowe</title><link>https://nbp.pl/stopy-procentowe/</link><description>Decyzje Rady Polityki Pieniężnej.</description></item></channel></rss>'
+    html = '<html><body><div class="result"><h3><a href="https://example.test/remont">Cena remontu domu 2026</a></h3><div>example.test / uslugi</div><p>Opis usługi i orientacyjne ceny remontu domu w Polsce.</p></div></body></html>'
+    http_calls = []
     class FakeResponse:
         status_code = 200
         def __init__(self, text): self.text = text
@@ -36,21 +37,25 @@ def test_all_ddgs_engines_failing_uses_bing_and_seznam_http_fallback(monkeypatch
         async def __aenter__(self): return self
         async def __aexit__(self, *args): return False
         async def get(self, url, params=None, headers=None):
-            if "bing.com/search" in url: return FakeResponse(rss)
-            if "search.seznam.cz" in url: return FakeResponse(html)
+            if "bing.com/search" in url:
+                http_calls.append("bing")
+                return FakeResponse(rss)
+            if "search.seznam.cz" in url:
+                http_calls.append("seznam")
+                return FakeResponse(html)
             raise AssertionError(f"Unexpected HTTP search endpoint: {url}")
     import httpx
     monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
-    result = asyncio.run(NemoWebSearch().execute(query="cena złota NBP", max_results=6))
+    result = asyncio.run(NemoWebSearch().execute(query="cena remontu domu", max_results=6))
     assert result.ok
     assert calls == ["yahoo", "duckduckgo", "brave"]
-    assert "Backend: HTTP fallback (Bing RSS + Seznam HTML)" in result.output
-    assert "NBP - cena złota" in result.output
-    assert "https://nbp.pl/statystyka/cena-zlota/" in result.output
-    assert "Oficjalna cena jednego grama złota" in result.output
-    assert "Czyszczenie hydrodynamiczne WUKO" in result.output
-    assert "https://example.test/wuko" in result.output
+    assert http_calls == ["bing", "seznam"]  # Bing is tried first; Seznam only after irrelevant Bing results.
+    assert "Backend: HTTP fallback (Seznam HTML)" in result.output
+    assert "Cena remontu domu 2026" in result.output
+    assert "https://example.test/remont" in result.output
     assert "Opis usługi" in result.output
+    assert "SNIPPETS ONLY — NOT READ SOURCES" in result.output
+    assert "NBP - stopy procentowe" not in result.output
     assert "wikipedia" not in result.output.lower()
 
 

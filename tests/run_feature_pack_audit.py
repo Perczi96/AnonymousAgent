@@ -46,7 +46,7 @@ def test_py_compile() -> None:
     files = [
         "app/server.py", "app/nemo_session.py", "app/reasoning_config.py",
         "app/fallback.py", "app/context_compress.py", "app/approvals.py",
-        "app/presets.py", "app/skills.py", "app/plan.py",
+        "app/skills.py", "app/plan.py",
         "app/session_persist.py", "app/settings_store.py",
     ]
     for f in files:
@@ -238,58 +238,51 @@ def test_plan() -> None:
 
 
 # ============================================================
-# 5. PRESETS CRUD
-# ============================================================
-def test_presets() -> None:
-    section("5. PRESETY CRUD")
-    from app.presets import load_presets, upsert_preset, delete_preset, preset_to_settings
-    audit_root = Path(tempfile.mkdtemp(prefix="nemo-presets-audit-"))
-    presets = load_presets(audit_root, {})
-    names = [p["name"] for p in presets]
-    if {"Szybki czat", "Research / Przeglądarka", "Koder"}.issubset(set(names)):
-        ok("3 presetów startowych utworzone")
+# 5. SYSTEM PROMPT PIPELINE
+def test_instruction_pipeline() -> None:
+    section("5. SYSTEM PROMPT")
+    from app.nemo_session import NemoSession
+    audit_root = Path(tempfile.mkdtemp(prefix="nemo-instruction-audit-"))
+    cfg = {"llm": {"provider": "openai", "model": "gpt-4o-mini"},
+           "custom_system_prompt": "AUDIT GLOBAL PROMPT", "system_prompt_enabled": True,
+           "reinject_every": 4, "active_preset_instruction": "MUST BE IGNORED"}
+    session = NemoSession(audit_root, cfg, "instruction-audit", "workspace", load_existing=False)
+    if "AUDIT GLOBAL PROMPT" in session.messages[1].content and "MUST BE IGNORED" not in session.messages[1].content:
+        ok("globalny System Prompt trafia do kontekstu; legacy preset ignorowany")
     else:
-        bad(f"presety startowe: {names}")
-    # wszystkie pola presetów
-    for p in presets:
-        for f in ("provider", "model", "reasoning_level", "temperature", "max_tokens",
-                  "timeout", "system_instruction", "instruction_repeat_every",
-                  "access_level", "ask_before_risky", "fallback_models"):
-            if f not in p:
-                bad(f"preset {p['name']} brak pola {f}")
-                break
-        else:
-            continue
-        break
+        bad("nieprawidłowa zawartość dynamicznego kontekstu")
+    if session.reinject_every == 4 and session.system_prompt_enabled:
+        ok("ustawienia System Prompt zachowane")
     else:
-        ok("wszystkie pola presetów obecne")
-    # upsert + delete testowego
-    test_preset = {
-        "name": "TEST_AUDIT_PRESET", "provider": "openai", "model": "test-model",
-        "reasoning_level": "auto", "temperature": 0.5, "max_tokens": 1024,
-        "timeout": 60, "system_instruction": "", "instruction_repeat_every": 3,
-        "access_level": "workspace", "ask_before_risky": True, "fallback_models": [],
-    }
-    up = upsert_preset(audit_root, test_preset)
-    if up["name"] == "TEST_AUDIT_PRESET":
-        ok("upsert preset testowy")
+        bad("ustawienia System Prompt nie zostały załadowane")
+    session.user_msg_count = 4
+    if session._should_reinject():
+        ok("przypominanie działa zgodnie z reinject_every")
     else:
-        bad(f"upsert -> {up}")
-    if delete_preset(audit_root, "TEST_AUDIT_PRESET"):
-        ok("delete preset testowy")
+        bad("przypominanie nie uruchomiło się na granicy interwału")
+    session.user_msg_count = 3
+    if not session._should_reinject():
+        ok("przypominanie nie uruchamia się przed interwałem")
     else:
-        bad("delete preset testowy")
-    # preset_to_settings mapuje pola
-    cur = {"llm": {"provider": "x"}, "default_thinking_level": "off"}
-    mapped = preset_to_settings(test_preset, cur)
-    if mapped["llm"]["provider"] == "openai" and mapped["default_thinking_level"] == "auto":
-        ok("preset_to_settings mapuje pola")
+        bad("przypominanie uruchomiło się przed interwałem")
+    session.update_settings({**cfg, "system_prompt_enabled": False}, touch=False)
+    if "AUDIT GLOBAL PROMPT" not in "\n".join(m.content for m in session.messages) and not session._should_reinject():
+        ok("wyłączenie System Prompt usuwa instrukcję i przypominanie")
     else:
-        bad(f"preset_to_settings -> {mapped}")
+        bad("wyłączenie System Prompt nie zadziałało")
+    from app.server import create_app
+    audit_app = create_app()
+    if not any("preset" in route.path.lower() for route in audit_app.routes):
+        ok("endpointy presetów usunięte z API")
+    else:
+        bad("pozostały endpointy presetów")
+    if not (ROOT / "app" / "presets.py").exists():
+        ok("moduł presetów usunięty")
+    else:
+        bad("moduł presetów nadal istnieje")
     shutil.rmtree(audit_root, ignore_errors=True)
 
 
-# ============================================================
 # 6. SKILLS CRUD + /komenda
 # ============================================================
 def test_skills() -> None:
@@ -365,7 +358,7 @@ def main() -> None:
     test_reasoning_config()
     test_approvals()
     test_plan()
-    test_presets()
+    test_instruction_pipeline()
     test_skills()
     test_context_compress_shape()
     RESULTS.append("")

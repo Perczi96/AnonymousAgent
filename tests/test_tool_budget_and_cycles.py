@@ -5,7 +5,11 @@ from app.self_healing import record_tool_error, is_loop_detected, should_allow_r
 
 def test_tool_budget_clamps_config_and_stops_at_limit():
     budget = new_task_tool_budget({'max_tool_calls_per_task': 12})
-    assert budget == { 'tool_calls': 0, 'max_tool_calls': 12, 'recent_tools': [] }
+    assert {k: budget[k] for k in ('tool_calls', 'max_tool_calls', 'recent_tools')} == { 'tool_calls': 0, 'max_tool_calls': 12, 'recent_tools': [] }
+    ledger = budget['task_ledger']
+    assert ledger['tools'] == {} and ledger['sources'] == []
+    assert ledger['workspace_files'] == {'read': [], 'written': []}
+    assert ledger['subagents'] == {'tools': {}, 'sources': [], 'source_keys': set(), 'search_calls': 0}
     assert all(consume_task_tool_budget(budget) for _ in range(12))
     assert not consume_task_tool_budget(budget)
     assert budget['tool_calls'] == 12

@@ -241,7 +241,7 @@ async def test_all_automation_routes_require_lan_pin(tmp_path, monkeypatch):
     monkeypatch.setenv("NEMO_DISABLE_AUTOMATION_SCHEDULER", "1")
     app = server.create_app()
     transport = httpx.ASGITransport(app=app, client=("192.168.50.20", 44000))
-    async with httpx.AsyncClient(transport=transport, base_url="http://nemo") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
         calls = [
             ("GET","/api/automations",None),
             ("GET","/api/automations/nope",None),

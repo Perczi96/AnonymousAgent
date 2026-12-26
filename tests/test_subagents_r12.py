@@ -265,7 +265,11 @@ def test_research_profile_has_web_tools_but_no_browser_tools(tmp_path, monkeypat
     session.staging_manager=StagingManager(workspace,tmp_path/"staging");session.subagent_cards=[];session._current_emit=None
     session._llm_settings=lambda:SimpleNamespace(model="mock-model");session.save=lambda **_kwargs:True
     result=asyncio.run(session._run_subagent("Research","Znajdź źródła.","research"))
-    assert result=="Research complete."
+    assert result.startswith("Research complete." + chr(10) + "[NEMO_RESEARCH_META:")
+    assert '"mode":"research"' in result
+    assert '"summary"' in result
+    assert '"contradictions"' in result
+
     assert set(seen["names"]) == {"files", "document_read", "web_search", "web_fetch"}
 
 

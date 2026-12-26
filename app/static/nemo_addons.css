@@ -21,7 +21,6 @@
 .plan-bar .st-skipped{opacity:.4;text-decoration:line-through;}
 .plan-bar .p-x{margin-left:auto;cursor:pointer;background:none;border:none;color:var(--danger);}
 
-/* addons injectowane dynamicznie (plan, kontekst, zgody, presety, skille) */
 .nemo-plan{position:sticky;top:0;z-index:5;margin:0 12px 8px;padding:6px 10px;background:var(--panel);border:1px solid var(--border);border-radius:8px;font-size:12px;}
 .nemo-plan-head{display:flex;align-items:center;gap:8px;}
 .nemo-plan-title{font-weight:600;}
@@ -41,8 +40,6 @@
 .nemo-ctx-row{display:flex;align-items:center;gap:8px;}
 .nemo-ctx-hint{color:var(--warn);}
 
-.nemo-presets-bar{display:flex;align-items:center;margin-left:10px;border-left:1px solid var(--border);padding-left:8px;}
-.nemo-presets-bar select{font-size:11px;max-width:150px;}
 
 .nemo-approval{margin:8px 12px;padding:10px 12px;background:var(--panel2);border:1px solid var(--danger);border-radius:8px;font-size:13px;}
 .nemo-approval-kind{font-weight:700;color:var(--danger);margin-bottom:4px;text-transform:uppercase;font-size:11px;}
@@ -106,8 +103,6 @@ body{font-family:Inter,"Segoe UI",system-ui,sans-serif;font-size:14px}
 #serverStatus,#browserStatus{font-size:10px;white-space:nowrap;padding:4px 7px}
 #agentActivity{max-width:170px;overflow:hidden;text-overflow:ellipsis}
 #browserConnectBtn,#browserNewTabBtn,#browserPreviewBtn{white-space:nowrap;flex:0 0 auto}
-.nemo-presets-bar{margin:0;padding:0;border:0;flex:0 0 auto}
-.nemo-presets-bar select{width:125px;max-width:125px;height:30px}
 .browser-preview-panel{flex:0 0 auto;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border);max-height:230px;overflow:hidden}
 .browser-preview-panel>div:first-child{margin-bottom:6px!important}
 .browser-preview-frame{max-height:170px;max-width:720px;margin:auto;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--bg)}
@@ -192,9 +187,14 @@ button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus)}
 .fallback-card label{margin-bottom:8px}
 .fallback-card input{width:100%;min-width:0}
 #customPrompt{min-height:210px;width:100%}
-#tab-instr #presetManageSelect{width:100%;margin-bottom:8px}
 #tab-instr button{margin:4px 4px 4px 0}
 #tab-skills #nemo-skill-name{flex:1;min-width:0}
+#tab-skills .nemo-skill-description-label{display:block;margin:8px 0 4px;font-size:11px;color:var(--muted)}
+#tab-skills #nemo-skill-description{width:100%;min-width:0;min-height:34px}
+#tab-skills .nemo-skill-list-item{gap:10px;min-width:0}
+#tab-skills .nemo-skill-list-details{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+#tab-skills .nemo-skill-load{width:max-content;max-width:100%;padding:0;border:0;background:transparent;color:var(--text);font:inherit;text-align:left;overflow-wrap:anywhere}
+#tab-skills .nemo-skill-list-description{color:var(--muted);font-size:10px;line-height:1.35;overflow-wrap:anywhere}
 #tab-skills #nemo-skill-content{width:100%;min-height:180px;margin-top:8px}
 .mcp-item{padding:13px;margin:0 0 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)}
 .mcp-item label{margin:8px 0 5px}
@@ -208,7 +208,7 @@ button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus)}
 #saveBtn{min-width:170px}
 .hint{color:var(--muted);font-size:12px;line-height:1.45}
 .toast,.nemo-toast{background:var(--panel);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow)}
-@media(max-width:1100px){.topbar{gap:5px;padding:6px}.topbar select{max-width:150px}.nemo-presets-bar select{width:110px;max-width:110px}.topbar .status{gap:4px}#sessionInfo{display:none}}
+@media(max-width:1100px){.topbar{gap:5px;padding:6px}.topbar select{max-width:150px}.topbar .status{gap:4px}#sessionInfo{display:none}}
 @media(max-width:900px){.sidebar{flex-basis:235px;width:235px;min-width:235px}.topbar #thinkingLevel{max-width:120px}.topbar #accessMode{max-width:150px}.browser-preview-panel{max-height:190px}.browser-preview-frame{max-height:135px}}
 @media(max-width:700px){.sidebar{flex-basis:0;width:0;min-width:0;padding:0;border:0;overflow:hidden}.sidebar-collapsed .sidebar{flex-basis:0}.topbar{flex-wrap:wrap;min-height:auto}.topbar .status{flex-basis:100%;justify-content:flex-start}.welcome-grid{grid-template-columns:1fr}.composer-inner>div:last-child{width:90px!important;flex-basis:90px}.modal{height:92vh;max-height:92vh}.modal-tabs{padding-left:4px}.modal-tab{padding:8px 10px}.modal-tab-panel{padding:14px}.fallback-grid{grid-template-columns:1fr}}
 @media(max-height:700px){.composer{padding:6px 10px}.chat{padding-top:10px;padding-bottom:12px}#input{height:64px;min-height:64px}.browser-preview-panel{max-height:175px}.browser-preview-frame{max-height:125px}.modal{height:94vh;max-height:94vh}}
@@ -230,8 +230,6 @@ body{margin:0!important;padding:0;width:100vw;height:100vh;overflow:hidden}
 /* Modal overlay is independent of document flow and remains viewport-centered. */
 .modal-overlay{position:fixed!important;inset:0!important;z-index:2000;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(8,12,18,.58)}
 .modal-overlay.open{display:flex!important}
-/* Topbar hierarchy: preset first, browser connection controls on the far edge. */
-.nemo-presets-bar{order:-3}
 #statusText{order:-2}
 #serverStatus{order:0}
 #browserStatus{order:1;margin-left:0}
@@ -517,10 +515,7 @@ html,body{overflow-x:hidden}
 .modal-tab-panel h3,.modal-tab-panel h4{background:transparent!important;}
 .modal-tab-panel input,.modal-tab-panel select,.modal-tab-panel textarea{background:var(--control-bg)!important;border-color:var(--control-border)!important;}
 
-/* Keep preset selector compact inside the status flex row. */
-.topbar .nemo-presets-bar{flex:0 1 104px;min-width:0;margin-left:3px;padding-left:4px;}
-.topbar .nemo-presets-bar select{width:100%;min-width:0;max-width:104px;overflow:hidden;text-overflow:ellipsis;}
-@media(max-width:1200px){.topbar .nemo-presets-bar{flex-basis:84px;max-width:84px;padding-left:3px;margin-left:2px;}.topbar .nemo-presets-bar select{max-width:84px;}}
+@media(max-width:1200px){.topbar .topbar }
 
 .takeover-notice,.takeover-activity-banner{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:10px;padding:9px 12px;border:1px solid var(--warn);border-radius:9px;background:rgba(245,158,11,.12);color:var(--warn);font-weight:600}
 .takeover-activity-banner{margin-left:8px}
@@ -685,32 +680,28 @@ html,body{overflow-x:hidden}
 .nemo-ctx-bar{margin:0 0 0 auto!important;flex:0 1 auto!important;min-width:0!important}
 .topbar .status{min-width:0!important;flex:1 1 0!important}
 #taskTimer{position:static!important;flex:0 0 auto!important;margin-left:4px!important}
-.nemo-presets-bar{flex:0 1 140px!important;min-width:115px!important}
-.nemo-presets-bar select{width:100%!important;max-width:140px!important;min-width:115px!important}
 @media(max-width:640px){
  .topbar{display:flex!important;flex-wrap:nowrap!important;gap:5px!important;overflow:visible!important;padding:5px 7px!important}
  .topbar #sidebarToggleTop{display:inline-flex!important;flex:0 0 34px!important}
  .topbar #mobileOptionsBtn{display:inline-flex!important;flex:0 0 auto!important}
- .topbar #accessMode,.topbar .exact-mode-toggle,.topbar .nemo-presets-bar,.topbar #sessionInfo,.topbar #serverStatus,.topbar #browserStatus,.topbar #taskTimer,.topbar #takeoverInlineBtn,.topbar #browserConnectBtn,.topbar #browserNewTabBtn{display:none!important}
+.topbar #accessMode,.topbar .exact-mode-toggle,.topbar #sessionInfo,.topbar #serverStatus,.topbar #browserStatus,.topbar #taskTimer,.topbar #takeoverInlineBtn,.topbar #browserConnectBtn,.topbar #browserNewTabBtn{display:none!important}
  .topbar .status{display:contents!important}
  .topbar #statusText{display:none!important}
  .topbar #quickModelSelect{display:block!important;flex:1 1 80px!important;width:80px!important;min-width:60px!important;max-width:none!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .topbar #browserPreviewBtn{display:inline-flex!important;flex:0 0 40px!important;width:40px!important;height:40px!important;margin-left:0!important}
  .topbar.mobile-options-open{flex-wrap:wrap!important}
- .topbar.mobile-options-open #accessMode,.topbar.mobile-options-open .nemo-presets-bar,.topbar.mobile-options-open #browserConnectBtn,.topbar.mobile-options-open #browserNewTabBtn,.topbar.mobile-options-open #serverStatus,.topbar.mobile-options-open #browserStatus{display:flex!important;flex:1 1 45%!important;min-width:0!important;max-width:none!important}
+.topbar.mobile-options-open #accessMode,.topbar.mobile-options-open #browserConnectBtn,.topbar.mobile-options-open #browserNewTabBtn,.topbar.mobile-options-open #serverStatus,.topbar.mobile-options-open #browserStatus{display:flex!important;flex:1 1 45%!important;min-width:0!important;max-width:none!important}
  .topbar.mobile-options-open .status{display:flex!important;flex:1 1 100%!important;flex-wrap:wrap!important}
  .topbar.mobile-options-open #statusText{display:inline-flex!important}
  .composer-tools-row{gap:5px;padding:4px 6px}
  .nemo-ctx-bar{margin-left:0!important;flex:1 1 100%!important}
  .thinking-quick-wrap{flex:0 1 auto}
 }
-@media(min-width:641px) and (max-width:1400px){.topbar{gap:5px!important}.topbar .connection-status-cluster{flex:0 0 auto!important}.topbar #browserNewTabBtn{flex:0 0 auto!important}.topbar #taskTimer{max-width:90px!important}.nemo-presets-bar{min-width:112px!important;flex-basis:125px!important}.nemo-presets-bar select{min-width:112px!important;max-width:125px!important}}
+@media(min-width:641px) and (max-width:1400px){.topbar{gap:5px!important}.topbar .connection-status-cluster{flex:0 0 auto!important}.topbar #browserNewTabBtn{flex:0 0 auto!important}.topbar #taskTimer{max-width:90px!important}}
 @media(min-width:641px) and (max-width:1200px){
  .topbar{flex-wrap:wrap!important;overflow:visible!important;row-gap:5px!important}
  .topbar .status{flex:1 1 100%!important;min-width:0!important;flex-wrap:wrap!important;overflow:visible!important}
  .topbar #browserNewTabBtn{display:inline-flex!important}
- .topbar .nemo-presets-bar{flex:0 1 145px!important;min-width:120px!important}
- .topbar .nemo-presets-bar select{min-width:120px!important;max-width:145px!important}
 }
 
 /* UX pack 06: keep the complete composer toolbar in normal flow. */
@@ -981,13 +972,8 @@ button:focus-visible{outline:2px solid #14F1D9;outline-offset:2px}
  .composer{padding-top:4px!important;padding-bottom:5px!important}
 }
 
-/* Preset selector belongs to the context/model group. */
-.nemo-presets-bar{display:flex;align-items:center;gap:5px;flex:0 1 150px!important;min-width:100px!important;margin:0!important;padding:0!important;border:0!important}
-.nemo-presets-bar .preset-icon{display:inline-flex;flex:0 0 16px;color:#94A3B8}
-.nemo-presets-bar .preset-icon svg{width:16px;height:16px}
-.nemo-presets-bar select{width:100%!important;min-width:0!important;max-width:150px!important;height:34px!important;font-size:11px!important}
-@media(max-width:1150px) and (min-width:701px){.nemo-presets-bar{flex-basis:120px!important;min-width:90px!important}.nemo-presets-bar select{max-width:120px!important}}
-@media(max-width:700px){.nemo-presets-bar{display:none!important}}
+@media(max-width:1150px) and (min-width:701px){}
+@media(max-width:700px){}
 
 /* Small local icon and helper refinements. */
 .topbar-model-group{display:flex;align-items:center;gap:7px;min-width:0;flex:1 1 230px}
@@ -1019,7 +1005,6 @@ button:focus-visible{outline:2px solid #14F1D9;outline-offset:2px}
 
 /* Stable topbar ordering and a genuinely compact shared action slot. */
 .topbar-left>.topbar-select-label{order:1}
-.topbar-left>.nemo-presets-bar{order:2}
 .topbar-left>.topbar-model-group{order:3}
 .composer-inner>div.composer-action-slot:last-child{width:92px!important;min-width:92px!important;flex:0 0 92px!important}
 @media(max-width:700px){.composer-inner>div.composer-action-slot:last-child{width:76px!important;min-width:76px!important;flex-basis:76px!important}}
@@ -2274,3 +2259,24 @@ html{scrollbar-color:#23385C #080B10;scrollbar-width:thin}
 #nemo-preview-subagents-pane,#nemo-preview-thoughts-pane{height:100%;min-height:0;max-height:100%;overflow:auto}
 .browser-preview-panel>#nemo-preview-subagents-pane:not([hidden]){display:flex;flex:1 1 auto;flex-direction:column;min-height:0;max-height:none;height:auto;overflow:auto}
 #nemo-preview-subagents-pane[hidden],#nemo-preview-thoughts-pane[hidden]{display:none!important}
+
+/* Persistent skill chips and safe session warnings — v1.5.0 UI */
+.nemo-active-skills{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;margin:0;padding:0 2px;max-width:100%}
+.nemo-active-skills[hidden],.nemo-skill-warnings[hidden]{display:none!important}
+.nemo-active-skill-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 6px 3px 9px;border:1px solid rgba(20,241,217,.42);border-radius:999px;background:#10243D;color:#8EF4E9;font:600 11px/1.3 system-ui,sans-serif}
+.nemo-active-skill-remove,.nemo-skill-warning-close{display:inline-flex;align-items:center;justify-content:center;min-width:26px;min-height:26px;padding:0 5px;border:0;border-radius:50%;background:transparent;color:inherit;font-size:18px;line-height:1;cursor:pointer;touch-action:manipulation}
+.nemo-active-skill-remove:focus-visible,.nemo-skills-disable-all:focus-visible,.nemo-skill-warning-close:focus-visible{outline:2px solid #14F1D9;outline-offset:2px}
+.nemo-skills-disable-all{min-height:28px;padding:3px 9px;border:1px solid #31516D;border-radius:999px;background:#10243D;color:#B9CAD9;font-size:10px;cursor:pointer}
+.nemo-skill-warnings{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0;padding:0 2px}
+.nemo-skill-warning-row{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 8px;border:1px solid #8B6B2B;border-radius:8px;background:#302817;color:#F5D58B;font-size:11px}
+.nemo-skill-warning-row>span{min-width:0;overflow-wrap:anywhere}
+.nemo-skill-warning-close{flex:0 0 28px}
+.nemo-skills-menu{position:fixed!important;z-index:1900!important;max-width:calc(100vw - 16px);overflow-x:hidden;overflow-y:auto;box-sizing:border-box}
+.nemo-skill-item{display:flex;flex-direction:column;gap:2px;min-width:0;padding:7px 10px}
+.nemo-skill-item-name{font-size:12px;color:#8EF4E9;white-space:nowrap}
+.nemo-skill-item-description{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#A9BBD0;font-size:10px}
+@media(max-width:480px){.nemo-active-skills{gap:4px}.nemo-active-skill-chip{font-size:10px}.nemo-skill-item-description{max-width:calc(100vw - 64px)}}
+
+#settingsModal .modal-tabs{display:flex!important;flex-wrap:wrap!important;overflow:visible!important;white-space:normal!important;gap:6px!important}
+#settingsModal .modal-tab{flex:0 1 auto!important;min-width:0!important;white-space:nowrap!important}
+@media(max-width:700px){#settingsModal .modal-tabs{flex-wrap:wrap!important;overflow:visible!important}#settingsModal .modal-tab{flex:1 1 auto!important;text-align:center;padding:7px 8px!important}}

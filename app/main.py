@@ -320,7 +320,7 @@ def _cleanup_stale_nemo_listener(port: int) -> bool:
         for local_port in range(port+1,min(port+32,65536)):
             if _is_healthy(f"http://127.0.0.1:{local_port}/",timeout=0.6):
                 local_ok=True;break
-        if local_ok and _is_healthy(lan_url,timeout=0.8):
+        if local_ok and _is_healthy(lan_url,timeout=0.8,allow_auth_required=_lan_pin_enabled_from_settings()):
             log(f"Port {port} zajmuje działający Nemo (PID {pid}, local HTTP {local_port}); pozostawiam proces bez zmian.")
             continue
         log(f"Port {port} zajmuje nieodpowiadający stary Nemo (PID {pid}); kończę bezpiecznie. CMD={cmd[:180]}")
@@ -412,6 +412,7 @@ def collect_windows_diagnostics() -> dict:
         "mem_load_pct": None,
     }
     if os.name != "nt":
+        info["os"] = "linux"
         # Linux: realne wartości z /proc/meminfo (MemAvailable/MemTotal/SwapFree)
         try:
             vals = {}
@@ -426,6 +427,7 @@ def collect_windows_diagnostics() -> dict:
             info["avail_ram_mb"] = avail // (1024 * 1024)
             info["total_ram_mb"] = total // (1024 * 1024)
             info["swap_free_mb"] = swap_free // (1024 * 1024)
+            # Backward-compatible numeric field; startup logging labels Linux as swap.
             info["avail_commit_mb"] = swap_free // (1024 * 1024)
             info["mem_load_pct"] = int(round(100.0 * (total - avail) / total)) if total else None
             info["os"] = "linux"
@@ -789,7 +791,15 @@ def _read_runtime_url() -> str | None:
     return None
 
 
-def _is_healthy(url: str, timeout: float = 2.0) -> bool:
+def _lan_pin_enabled_from_settings() -> bool:
+    try:
+        data=json.loads((ROOT/"data"/"app_settings.json").read_text(encoding="utf-8"))
+        return bool((data.get("app_network") or {}).get("pin_hash"))
+    except Exception:
+        return False
+
+
+def _is_healthy(url: str, timeout: float = 2.0, allow_auth_required: bool = False) -> bool:
     try:
         req = urllib.request.Request(url.rstrip("/") + "/api/health", headers={"Accept": "application/json"})
         context = None
@@ -798,6 +808,14 @@ def _is_healthy(url: str, timeout: float = 2.0) -> bool:
             context = ssl._create_unverified_context()
         with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
             return 200 <= getattr(resp, "status", 200) < 300
+    except urllib.error.HTTPError as exc:
+        if allow_auth_required and exc.code == 401:
+            try:
+                body = exc.read(2048)
+                return b'"error":"lan_pin_required"' in body or b'"error": "lan_pin_required"' in body
+            except Exception:
+                return False
+        return False
     except Exception:
         return False
 
@@ -834,7 +852,7 @@ def _healthy_runtime_url(retries: int = 3, delay: float = 0.4) -> str | None:
         # TIME_WAIT. Probe a short contiguous range; don't spawn a duplicate.
         for local_port in range(port+1,min(port+32,65536)):
             candidate_local=f"http://127.0.0.1:{local_port}/"
-            if _is_healthy(candidate_local,timeout=0.6) and _is_healthy(candidate_lan,timeout=1.2):
+            if _is_healthy(candidate_local,timeout=0.6) and _is_healthy(candidate_lan,timeout=1.2,allow_auth_required=_lan_pin_enabled_from_settings()):
                 _write_runtime(candidate_local,port,lan_url=candidate_lan)
                 log(f"Brak runtime.json, ale wykryto kompletną, zdrową instancję Nemo (local + LAN HTTPS): {candidate_local}")
                 return candidate_local
@@ -843,7 +861,7 @@ def _healthy_runtime_url(retries: int = 3, delay: float = 0.4) -> str | None:
         return None
     for i in range(max(1, retries)):
         local_ok=_is_healthy(url)
-        lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5))
+        lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5,allow_auth_required=_lan_pin_enabled_from_settings()))
         if local_ok and lan_ok:
             return url
         if local_ok and lan_enabled and not lan_ok:
@@ -1384,7 +1402,13 @@ def main() -> None:
         rotate_log_if_needed(ROOT / "data" / "audit.jsonl", max_bytes=5 * 1024 * 1024, backups=1)
         try:
             d = collect_windows_diagnostics()
-            log(f"Diag startup: wolny_RAM={d.get('avail_ram_mb')}MB wolny_commit={d.get('avail_commit_mb')}MB load={d.get('mem_load_pct')}% in_job={d.get('in_job')} admin={d.get('is_admin')}")
+            if d.get("os") == "linux":
+                log(f"Diag startup: wolny_RAM={d.get('avail_ram_mb')}MB wolny_swap={d.get('swap_free_mb')}MB load={d.get('mem_load_pct')}%")
+            else:
+                log(f"Diag startup: wolny_RAM={d.get('avail_ram_mb')}MB wolny_commit={d.get('avail_commit_mb')}MB load={d.get('mem_load_pct')}% in_job={d.get('in_job')} admin={d.get('is_admin')}")
+            if d.get("diag_error"):
+                from app.error_utils import sanitize_error
+                log("Diag startup diag_error: " + sanitize_error(d.get("diag_error"), 500))
         except Exception as e:
             log(f"Diag startup failed: {e}")
         launcher_opens_browser = os.environ.get("ANONYMOUS_AGENT_LAUNCHER_OPENS_BROWSER") == "1"
@@ -1450,7 +1474,7 @@ def main() -> None:
             deadline = time.time() + 35.0
             while time.time() < deadline and t.is_alive():
                 local_ok=_is_healthy(url,timeout=1.5)
-                lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5))
+                lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5,allow_auth_required=bool(((cfg.get("app_network") or {}).get("pin_hash")))))
                 server_started=bool(SERVER_INSTANCE and SERVER_INSTANCE.started)
                 if local_ok and lan_ok and server_started:
                     ready=True
@@ -1459,12 +1483,12 @@ def main() -> None:
                     log(f"Start serwera przerwany: {SERVER_START_ERROR}")
                     break
                 time.sleep(0.5)
-            log(f"Serwer gotowy: {ready} (local={_is_healthy(url,timeout=0.5)}, lan={_is_healthy(lan_url,timeout=0.5) if lan_url else 'n/a'}, uvicorn_started={bool(SERVER_INSTANCE and SERVER_INSTANCE.started)}, thread={t.is_alive()})")
+            log(f"Serwer gotowy: {ready} (local={_is_healthy(url,timeout=0.5)}, lan={_is_healthy(lan_url,timeout=0.5,allow_auth_required=bool(((cfg.get("app_network") or {}).get("pin_hash")))) if lan_url else 'n/a'}, uvicorn_started={bool(SERVER_INSTANCE and SERVER_INSTANCE.started)}, thread={t.is_alive()})")
             if not ready and t.is_alive() and not SERVER_START_ERROR:
                 deadline = time.time() + 10.0
                 while time.time() < deadline and t.is_alive():
                     local_ok=_is_healthy(url,timeout=1.5)
-                    lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5))
+                    lan_ok=(not lan_enabled) or bool(lan_url and _is_healthy(lan_url,timeout=1.5,allow_auth_required=bool(((cfg.get("app_network") or {}).get("pin_hash")))))
                     if local_ok and lan_ok and SERVER_INSTANCE and SERVER_INSTANCE.started:
                         ready=True
                         break

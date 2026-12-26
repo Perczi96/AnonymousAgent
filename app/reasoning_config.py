@@ -102,6 +102,24 @@ def model_supports_xhigh(model: str) -> bool:
     return any(k in m for k in ("gpt-5", "o4", "o3-pro"))
 
 
+def effective_thinking_level(level: Any, model: str, provider: str = "") -> str:
+    requested = normalize_level(level)
+    family = model_family(model, provider)
+    if family == "nvidia_nemotron_35_super_vl" and requested == "medium":
+        return "low"
+    if requested == "max" and family == "nvidia_nemotron_35_super_vl":
+        return "high"
+    return requested
+
+
+def resolve_thinking_with_metadata(level: Any, model: str, provider: str = "", max_tokens: int = 4096) -> dict[str, Any]:
+    requested = normalize_level(level)
+    effective = effective_thinking_level(requested, model, provider)
+    return {"requested": requested, "effective": effective,
+            "family": model_family(model, provider),
+            "extra_body": resolve_thinking(effective, model, provider, max_tokens=max_tokens)}
+
+
 def resolve_thinking(level: Any, model: str, provider: str = "", max_tokens: int = 4096) -> dict[str, Any]:
     """Zwraca extra_body do wstrzyknięcia w request LLM dla danego poziomu+modelu.
 

@@ -8,7 +8,9 @@ _SECRET_PATTERNS = (
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
     re.compile(r"(?i)Bearer\s+[^\s,;]+"),
-    re.compile(r"(?i)Authorization\s*[:=]\s*[^\s,;]+"),
+    re.compile(r"(?i)Authorization\s*[:=]\s*[^\r\n]+"),
+    re.compile(r"(?i)(?:Cookie|Set-Cookie)\s*[:=]\s*[^\r\n]+"),
+    re.compile(r"(?i)\bPIN\s*[:=]\s*[^\s,;]+"),
     re.compile(r"(?i)(api[_-]?key|access[_-]?token|token|secret)\s*[:=]\s*[^\s,;]+"),
 )
 

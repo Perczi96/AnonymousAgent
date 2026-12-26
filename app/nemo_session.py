@@ -226,13 +226,15 @@ MINIMAL_AGENT_SYSTEM_PROMPT = (
     "workspace-relative paths, and content; use python_execute or shell for binary file copies. "
     "For workspace file listing, reading, writing, or verification, use the files tool only; do not use shell for file I/O or repeat a files listing with shell. "
     "Use shell only for running system commands, diagnostics, or tests when those are actually needed. "
-    "For web research, use a small number of targeted web_search queries, do not repeat equivalent searches, "
-    "and move on to the requested deliverable once enough evidence is available. "
+    "For web research, follow the evidence depth and query coverage required by the user or active skill; avoid only genuinely redundant searches. "
     "Verify created files with files read/list before claiming success. Keep all file access inside the current session workspace. "
     "Never mark a plan step done until its deliverable exists and has been verified by reading it or checking the actual action result; otherwise leave it in_progress/retry/failed. "
     "Never end with a promise of the next step: if a tool is needed to complete the task, call it in the same turn; give a final answer only after doing the work or when user input is genuinely required. "
     "For every file or script over ~120–150 lines or 4–5 KB (Python, JS, HTML, CSS, Bash, documents), never send the whole body in one files write: write the first logical chunk, then append ~100–150-line chunks (or split into modules); verify the finished file. Treat existing uploads as source assets: use their exact paths and never recreate or overwrite an uploaded logo/image. "
     "If a tool fails, change approach instead of repeating the same failed call."
+    "\n\nHIERARCHIA INSTRUKCJI (od najwyższego priorytetu): "
+    "1. Zasady systemowe i ochrona danych > 2. Bieżąca instrukcja użytkownika > "
+    "3. Aktywny Skill > 4. Zatwierdzone zasady (Wnioski i zasady)."
 )
 
 
@@ -382,18 +384,8 @@ def auto_complete_plan_on_clean_final(
     stopped: bool = False,
     error: bool = False,
 ) -> bool:
-    """Close unfinished checklist steps only on a clean, non-stopped task completion."""
-    if interrupted or stopped or error or not str(final_text or "").strip() or not isinstance(plan, list):
-        return False
-    changed = False
-    for step in plan:
-        if not isinstance(step, dict):
-            continue
-        status = str(step.get("status") or "pending").strip().lower()
-        if status in {"pending", "in_progress", "retry"}:
-            step["status"] = "done"
-            changed = True
-    return changed
+    """Legacy compatibility hook: plan steps are never auto-completed without evidence."""
+    return False
 
 
 def _read_runtime_app_port(root: Path) -> int | None:
@@ -428,7 +420,342 @@ def new_task_tool_budget(app_settings: dict[str, Any] | None = None) -> dict[str
         limit = max(10, min(200, int((app_settings or {}).get("max_tool_calls_per_task", 30) or 30)))
     except Exception:
         limit = 30
-    return {"tool_calls": 0, "max_tool_calls": limit, "recent_tools": []}
+    return {"tool_calls": 0, "max_tool_calls": limit, "recent_tools": [], "phase_state": None, "task_ledger": {
+        "tools": {}, "sources": [], "source_keys": set(), "search_calls": 0,
+        "workspace_files": {"read": [], "written": []},
+        "subagents": {"tools": {}, "sources": [], "source_keys": set(), "search_calls": 0},
+    }}
+
+
+def set_task_research_baseline(budget: dict[str, Any], phase_state: dict[str, Any] | None) -> None:
+    """Capture the cumulative research phase at the start of this user task.
+
+    This is deliberately task-local: a completed phase must not make a clean
+    follow-up look like it performed new reads, while terminate finalization can
+    still recover work recorded in phase state if the transient ledger is sparse.
+    """
+    if not isinstance(budget, dict) or isinstance(budget.get("phase_baseline"), dict):
+        return
+    state = phase_state if isinstance(phase_state, dict) else {}
+    try:
+        searches = max(0, int(state.get("phase_search_calls", 0) or 0))
+    except (TypeError, ValueError):
+        searches = 0
+    try:
+        from app.research_state import normalize_source_url
+        source_keys = {
+            normalize_source_url(str(item.get("url") or item.get("key") or ""))
+            for item in (state.get("phase_sources") or []) if isinstance(item, dict)
+        }
+        source_keys.discard("")
+    except Exception:
+        source_keys = set()
+    budget["phase_baseline"] = {"search_calls": searches, "source_keys": source_keys}
+
+
+def _phase_research_delta(budget: dict[str, Any]) -> tuple[int, int]:
+    baseline = budget.get("phase_baseline") if isinstance(budget, dict) else None
+    state = budget.get("phase_state") if isinstance(budget, dict) else None
+    if not isinstance(baseline, dict) or not isinstance(state, dict):
+        return 0, 0
+    try:
+        searches = max(0, int(state.get("phase_search_calls", 0) or 0) - int(baseline.get("search_calls", 0) or 0))
+    except (TypeError, ValueError):
+        searches = 0
+    try:
+        from app.research_state import normalize_source_url
+        current = {
+            normalize_source_url(str(item.get("url") or item.get("key") or ""))
+            for item in (state.get("phase_sources") or []) if isinstance(item, dict)
+        }
+        current.discard("")
+        sources = len(current - set(baseline.get("source_keys") or set()))
+    except Exception:
+        sources = 0
+    return searches, max(0, sources)
+
+
+def should_apply_research_audit(
+    active_skills: list[dict[str, Any]] | None,
+    phase_state: dict[str, Any] | None,
+    gate: dict[str, Any] | None,
+    budget: dict[str, Any],
+) -> bool:
+    """Only research skills/active research phases own the backend audit footer."""
+    active_skill = any(
+        isinstance(item, dict) and (
+            str(item.get("kind") or "").lower() == "research"
+            or "research" in str(item.get("name") or "").lower()
+            or int(item.get("min_search_calls") or 0) > 0
+            or int(item.get("min_sources_opened") or 0) > 0
+        )
+        for item in (active_skills or [])
+    )
+    # Phase counters and the gate describe research history/requirements, not
+    # ownership. Only a research skill active for this turn may emit the footer.
+    # The task ledger + phase delta remain turn-local and include gate corrections.
+    detail = task_research_audit_detail(budget)
+    return active_skill and bool(detail["search_calls"] or detail["sources_opened"])
+
+
+def _ledger_tool(budget: dict[str, Any], name: str) -> dict[str, int]:
+    ledger = budget.setdefault("task_ledger", {})
+    tools = ledger.setdefault("tools", {})
+    return tools.setdefault(str(name or "tool"), {"attempted": 0, "executed": 0, "succeeded": 0, "failed": 0, "blocked": 0})
+
+
+def record_task_tool_attempt(budget: dict[str, Any], name: str) -> None:
+    _ledger_tool(budget, name)["attempted"] += 1
+
+
+def record_task_tool_execution(budget: dict[str, Any], name: str) -> None:
+    _ledger_tool(budget, name)["executed"] += 1
+
+
+def _normalize_source_key(value: str) -> str:
+    from app.research_state import normalize_source_url
+    return normalize_source_url(value)
+
+
+def _phase_add_source(budget: dict[str, Any], source: dict[str, Any], origin: str = "main") -> None:
+    state = budget.get("phase_state")
+    if not isinstance(state, dict):
+        return
+    from app.research_state import normalize_research_state
+    normalized = normalize_research_state(state)
+    url = _normalize_source_key(str(source.get("url") or source.get("key") or ""))
+    if not url or any(x.get("url") == url for x in normalized["phase_sources"]):
+        return
+    normalized["phase_sources"].append({"url": url, "date": str(source.get("date") or "unknown"), "status": str(source.get("status") or "read"), "origin": "subagents" if origin == "subagents" else "main"})
+    if origin == "subagents":
+        normalized["phase_subagent_sources"] = int(normalized.get("phase_subagent_sources", 0)) + 1
+    else:
+        normalized["phase_main_sources"] = int(normalized.get("phase_main_sources", 0)) + 1
+    state.clear()
+    state.update(normalized)
+
+
+def _remember_task_source(budget: dict[str, Any], value: str, kind: str, date: str = "unknown") -> None:
+    key = _normalize_source_key(value)
+    if not key and kind == "document_read" and str(value or "").strip():
+        key = "document:" + str(value).replace("\\", "/").strip().lower()
+    if not key:
+        return
+    ledger = budget.setdefault("task_ledger", {})
+    keys = ledger.setdefault("source_keys", set())
+    if key in keys:
+        return
+    keys.add(key)
+    source = {"key": key, "kind": kind, "date": str(date or "unknown"), "status": "read"}
+    ledger.setdefault("sources", []).append(source)
+    _phase_add_source(budget, {"url": key, "date": source["date"], "status": "read"})
+
+
+def record_subagent_ledger(
+    budget: dict[str, Any],
+    tool_counts: dict[str, dict[str, int]] | None = None,
+    source_urls: list[str] | None = None,
+    search_calls: int = 0,
+    sources: list[dict[str, Any]] | None = None,
+) -> None:
+    """Merge only structured, backend-confirmed research counters from a subagent."""
+    ledger = budget.setdefault("task_ledger", {})
+    sub = ledger.setdefault("subagents", {"tools": {}, "sources": [], "source_keys": set(), "search_calls": 0})
+    for name, counts in (tool_counts or {}).items():
+        target = sub.setdefault("tools", {}).setdefault(name, {"attempted": 0, "executed": 0, "succeeded": 0, "failed": 0, "blocked": 0})
+        for key in ("attempted", "executed", "succeeded", "failed", "blocked"):
+            target[key] += max(0, int((counts or {}).get(key, 0)))
+    try:
+        added_searches = max(0, int(search_calls or 0))
+    except (TypeError, ValueError):
+        added_searches = 0
+    sub["search_calls"] = int(sub.get("search_calls", 0)) + added_searches
+    ledger["research_subagents_used"] = int(ledger.get("research_subagents_used", 0)) + 1
+    ledger["search_calls"] = int(ledger.get("search_calls", 0))
+    state = budget.get("phase_state")
+    if isinstance(state, dict):
+        try:
+            state["phase_search_calls"] = max(0, int(state.get("phase_search_calls", 0) or 0)) + added_searches
+            state["phase_subagent_search_calls"] = max(0, int(state.get("phase_subagent_search_calls", 0) or 0)) + added_searches
+        except (TypeError, ValueError):
+            state["phase_search_calls"] = added_searches
+    incoming = list(sources or [])
+    incoming.extend({"url": x} for x in (source_urls or []))
+    global_keys = ledger.setdefault("source_keys", set())
+    sub_keys = sub.setdefault("source_keys", set())
+    for item in incoming:
+        if isinstance(item, str):
+            item = {"url": item}
+        if not isinstance(item, dict):
+            continue
+        key = _normalize_source_key(str(item.get("url") or item.get("key") or ""))
+        if not key or key in global_keys:
+            continue
+        global_keys.add(key)
+        sub_keys.add(key)
+        source = {"key": key, "kind": "subagent", "date": str(item.get("date") or "unknown"), "status": str(item.get("status") or "read")}
+        sub.setdefault("sources", []).append(source)
+        _phase_add_source(budget, {"url": key, "date": source["date"], "status": source["status"]}, origin="subagents")
+
+
+def record_task_tool_result(budget: dict[str, Any], name: str, ok: bool, output: str = "", args: dict[str, Any] | None = None, blocked: bool = False) -> None:
+    rows = budget.setdefault("recent_tools", [])
+    if not isinstance(rows, list):
+        rows = []
+        budget["recent_tools"] = rows
+    rows.append({"name": str(name or "tool")[:64], "ok": bool(ok)})
+    del rows[:-5]
+    counts = _ledger_tool(budget, name)
+    text = str(output or "").strip()
+    if blocked:
+        counts["blocked"] += 1
+    succeeded = bool(ok and text and not blocked)
+    if succeeded:
+        counts["succeeded"] += 1
+        args = args if isinstance(args, dict) else {}
+        if name == "web_search":
+            ledger = budget.setdefault("task_ledger", {})
+            ledger["search_calls"] = int(ledger.get("search_calls", 0)) + 1
+            state = budget.get("phase_state")
+            if isinstance(state, dict):
+                state["phase_search_calls"] = int(state.get("phase_search_calls", 0)) + 1
+                state["phase_main_search_calls"] = int(state.get("phase_main_search_calls", 0)) + 1
+        elif name in {"web_fetch", "browser_read_page"}:
+            if text.startswith("CONTENT READ:") and not text.startswith("CONTENT BLOCKED / EMPTY:"):
+                from app.research_state import classify_content_read
+                match = re.search(r"(?m)^CONTENT READ:\s*(https?://\S+)", text)
+                source = match.group(1).rstrip("|") if match else str(args.get("url") or "")
+                read_info = classify_content_read(source, text)
+                date_match = re.search(r"(?i)\bdate:\s*([^|\n]+)", text.splitlines()[0] if text else "")
+                if not read_info.get("reason") and read_info.get("chars", 0) >= 120:
+                    _remember_task_source(budget, source, name, date_match.group(1).strip() if date_match else "unknown")
+        elif name == "document_read":
+            _remember_task_source(budget, str(args.get("path") or ""), name)
+        if name in {"files", "document_read"}:
+            action = str(args.get("action") or "read") if name == "files" else "read"
+            if action in {"read", "write", "append"}:
+                group = "read" if action == "read" else "written"
+                path = str(args.get("path") or "")
+                if path:
+                    items = budget.setdefault("task_ledger", {}).setdefault("workspace_files", {}).setdefault(group, [])
+                    if path not in items:
+                        items.append(path)
+        if name == "subagent_run":
+            marker = re.search(r"(?s)\[NEMO_RESEARCH_META:(\{.*?\})\]\s*$", text)
+            if marker:
+                try:
+                    metadata = json.loads(marker.group(1))
+                    if metadata.get("mode") == "research":
+                        record_subagent_ledger(
+                            budget,
+                            tool_counts=metadata.get("tools") if isinstance(metadata.get("tools"), dict) else {},
+                            search_calls=metadata.get("search_calls", 0),
+                            sources=metadata.get("sources_opened") if isinstance(metadata.get("sources_opened"), list) else [],
+                        )
+                except Exception:
+                    pass
+    elif not blocked:
+        counts["failed"] += 1
+
+
+def task_research_audit_detail(budget: dict[str, Any]) -> dict[str, int]:
+    ledger = budget.get("task_ledger") or {}
+    sub = ledger.get("subagents") or {}
+    main_search = max(0, int(ledger.get("search_calls", 0) or 0))
+    sub_search = max(0, int(sub.get("search_calls", 0) or 0))
+    main_sources = len(ledger.get("sources") or [])
+    sub_sources = len(sub.get("sources") or [])
+    tool_counts = ledger.get("tools") or {}
+    research_subagent_runs = int(ledger.get("research_subagents_used", 0) or 0)
+    subagent_runs = int((tool_counts.get("subagent_run") or {}).get("executed", 0) or 0)
+    phase_search_delta, phase_source_delta = _phase_research_delta(budget)
+    # The task ledger is authoritative when populated. Phase deltas are a safety
+    # net for tool/terminate paths where the transient ledger was not carried
+    # through, without counting work completed before this user turn.
+    search_total = max(main_search + sub_search, phase_search_delta)
+    source_total = max(main_sources + sub_sources, phase_source_delta)
+    main_search = max(main_search, search_total - sub_search)
+    main_sources = max(main_sources, source_total - sub_sources)
+    return {
+        "search_calls": search_total,
+        "sources_opened": source_total,
+        "main_search_calls": main_search,
+        "subagent_search_calls": sub_search,
+        "main_sources_opened": main_sources,
+        "subagent_sources_opened": sub_sources,
+        "subagents_used": subagent_runs > 0 or research_subagent_runs > 0 or sub_search > 0 or sub_sources > 0,
+    }
+
+
+def task_research_audit(budget: dict[str, Any]) -> tuple[int, int]:
+    detail = task_research_audit_detail(budget)
+    return detail["search_calls"], detail["sources_opened"]
+
+
+def strip_research_audit_line(text: str) -> str:
+    """Remove model-authored research counters before persistence or backend replacement."""
+    return re.sub(r"(?im)^\s*Research audit[^\n]*$", "", str(text or ""), flags=re.MULTILINE).rstrip()
+
+
+def apply_research_audit(
+    text: str,
+    budget: dict[str, Any],
+    allow_append: bool = False,
+    minimum_not_met: bool = False,
+    skip_zero_followup: bool = False,
+) -> str:
+    detail = task_research_audit_detail(budget)
+    if detail["search_calls"] == 0 and detail["sources_opened"] == 0:
+        return strip_research_audit_line(text)
+    if detail["subagents_used"]:
+        audit = (
+            f"Research audit (backend): SEARCH_CALLS={detail['search_calls']} (main: {detail['main_search_calls']}, subagents: {detail['subagent_search_calls']}) "
+            f"| SOURCES_OPENED={detail['sources_opened']} (main: {detail['main_sources_opened']}, subagents: {detail['subagent_sources_opened']})"
+        )
+    else:
+        audit = f"Research audit (backend): SEARCH_CALLS={detail['search_calls']} | SOURCES_OPENED={detail['sources_opened']}"
+    if minimum_not_met:
+        audit += " | MINIMUM NIEOSIĄGNIĘTE"
+    value = strip_research_audit_line(text)
+    if allow_append:
+        return value + "\n\n" + audit if value.strip() else audit
+    return value
+
+def should_defer_research_stream(gate: dict[str, Any] | None) -> bool:
+    """Keep active-skill finals buffered until the backend has applied its audit/gate."""
+    return bool(isinstance(gate, dict) and gate.get("required"))
+
+
+def should_skip_zero_followup_audit(budget: dict[str, Any], gate: dict[str, Any] | None) -> bool:
+    """Avoid a misleading per-turn 0|0 footer after the phase is complete or overridden."""
+    detail = task_research_audit_detail(budget)
+    if detail["search_calls"] or detail["sources_opened"]:
+        return False
+    return True
+
+
+def research_gate_retry_system_message(instruction: str) -> Message:
+    """Keep gate corrections internal; system messages are omitted from chat history UI."""
+    return Message.system("[NEMO INTERNAL RESEARCH-GATE]\n" + str(instruction or "").strip())
+
+
+def final_assistant_reasoning(previous_message: Any, streamed_reasoning: Any = None) -> str:
+    """Recover the final turn's reasoning before replacing its assistant message."""
+    existing = str(getattr(previous_message, "reasoning", "") or "").strip()
+    if existing:
+        return existing
+    if isinstance(streamed_reasoning, (list, tuple)):
+        return "".join(str(part or "") for part in streamed_reasoning).strip()
+    return str(streamed_reasoning or "").strip()
+
+
+def strip_subagent_research_metadata(output: str) -> str:
+    """Remove the private backend metadata trailer before showing subagent text to the model."""
+    return re.sub(
+        r"(?s)\n?\[NEMO_RESEARCH_META:\{.*?\}\]\s*$",
+        "",
+        str(output or ""),
+    ).rstrip()
 
 
 def consume_task_tool_budget(budget: dict[str, Any]) -> bool:
@@ -529,12 +856,6 @@ async def execute_parallel_subagents(tool_calls: list[Any], tools: Any) -> dict[
         out[id(call)]=result
     return out
 
-
-def record_task_tool_result(budget: dict[str, Any], name: str, ok: bool) -> None:
-    rows=budget.setdefault("recent_tools", [])
-    if not isinstance(rows,list): rows=[];budget["recent_tools"]=rows
-    rows.append({"name":str(name or "tool")[:64],"ok":bool(ok)})
-    del rows[:-5]
 
 
 class EventUI:
@@ -1257,10 +1578,15 @@ class NemoSession:
         self.last_usage: dict = {}
         self.last_prompt_estimate: int = 0
         self.plan: list = []
+        self.plan_history: list[dict[str, Any]] = []
+        from app.research_state import empty_research_state
+        self.research_state: dict[str, Any] = empty_research_state()
         self.plan_first: bool = False
         self.pending_plan: Optional[dict[str, Any]] = None
         self.attachments: list[dict[str, Any]] = []
         self.branch_meta: Optional[dict[str, Any]] = None
+        self.active_skills: list[dict[str, Any]] = []
+        self.skill_warnings: list[str] = []
         self._plan_execution_instruction: str = ""
         self.interrupted: bool = False
         self.tools: Optional[ToolCollection] = None
@@ -1295,11 +1621,16 @@ class NemoSession:
                 self.thinking_level = data.get("thinking_level") or self.thinking_level
                 if isinstance(data.get("plan"), list):
                     self.plan = data.get("plan")
+                self.plan_history = copy.deepcopy(data.get("plan_history", [])) if isinstance(data.get("plan_history"), list) else []
+                from app.research_state import normalize_research_state
+                self.research_state = normalize_research_state(data.get("research_state"))
                 self.plan_first = bool(data.get("plan_first", False))
                 self.pending_plan = data.get("pending_plan") if isinstance(data.get("pending_plan"), dict) else None
                 self.exact_mode = bool(data.get("exact_mode", self.exact_mode))
                 self.attachments = data.get("attachments") if isinstance(data.get("attachments"), list) else []
                 self.branch_meta = data.get("branch_meta") if isinstance(data.get("branch_meta"), dict) else None
+                raw_active_skills = data.get("active_skills", [])
+                self.active_skills = copy.deepcopy(raw_active_skills) if isinstance(raw_active_skills, list) else []
                 self.interrupted = bool(data.get("interrupted", False))
                 if isinstance(data.get("last_usage"), dict):
                     self.last_usage = data.get("last_usage")
@@ -1323,13 +1654,18 @@ class NemoSession:
         self.staging_manager.cleanup_expired()
         self.subagent_semaphore = SubagentSemaphore(app_settings.get("subagent_max_concurrency", 2))
         self.subagent_cards: list[dict[str, Any]] = list(data.get("subagent_cards") or []) if loaded and isinstance(data.get("subagent_cards"), list) else []
+        if loaded:
+            self._restore_active_skill_messages()
         self.last_compression_summary: dict[str, Any] = dict(data.get("last_compression_summary") or {}) if loaded and isinstance(data.get("last_compression_summary"), dict) else {}
         self._build(restore=len(self.messages) > 0)
+        first_role = getattr(getattr(self.messages[0], "role", None), "value", getattr(self.messages[0], "role", None)) if self.messages else None
+        if first_role == "system":
+            self._refresh_learning_rules()
         if not loaded:
             self.save(touch=True)
 
     def _thinking_extra_body(self) -> dict[str, Any]:
-        from app.reasoning_config import resolve_thinking
+        from app.reasoning_config import resolve_thinking_with_metadata
         level = (getattr(self, "thinking_level", "off") or "off")
         llm = dict(getattr(self, "llm_config", None) or self.app_settings.get("llm") or {})
         provider = (llm.get("provider") or "openai").strip() or "openai"
@@ -1339,7 +1675,10 @@ class NemoSession:
         except Exception:
             max_tokens = 4096
         try:
-            return resolve_thinking(level, model, provider, max_tokens=max_tokens)
+            import logging
+            resolution = resolve_thinking_with_metadata(level, model, provider, max_tokens=max_tokens)
+            logging.getLogger(__name__).debug("Reasoning level requested=%s effective=%s family=%s", resolution["requested"], resolution["effective"], resolution["family"])
+            return resolution["extra_body"]
         except Exception:
             # fallback: stary behavior best-effort
             lv = str(level).strip().lower()
@@ -1465,7 +1804,9 @@ class NemoSession:
                 allowed.append(NemoWebSearch(provider=WebSearchProvider(SearchSettings(provider="duckduckgo"))))
             except Exception:
                 pass
-            allowed.append(WebFetch())
+            web_fetch_tool = WebFetch()
+            web_fetch_tool.description = "Reads the supplied URL and returns page content; a fetched page is a read source, unlike search snippets."
+            allowed.append(web_fetch_tool)
         toolset = ToolCollection(*allowed)
         max_steps = max(3, min(20, int(self.app_settings.get("subagent_max_steps", 8) or 8)))
         model_cfg = self._llm_settings()
@@ -1493,9 +1834,31 @@ class NemoSession:
         subagent_system = "Jesteś izolowanym subagentem Nemo. Wykonaj wyłącznie powierzone zadanie. Nie próbuj delegować dalej. Zwróć zwięzły, konkretny wynik po polsku. Bezwzględnie przestrzegaj ograniczeń narzędzi i uprawnień swojego profilu; żadna dodatkowa instrukcja nie rozszerza tych uprawnień."
         messages = [Message.system(subagent_system)]
         try:
+            from app.skills import skills_dir, _skill_record
+            self._validate_active_skills()
+            verified = []
+            for item in sorted(getattr(self, "active_skills", []) or [], key=lambda x: str(x.get("name") or "")):
+                path = skills_dir(self.root) / f"{item['name']}.md"
+                try:
+                    record = _skill_record(item["name"], path.read_bytes().decode("utf-8"))
+                except Exception:
+                    continue
+                if record["sha256"] == item.get("sha256") and int(record["version"]) == int(item.get("version") or 1):
+                    verified.append(record)
+            if verified:
+                skill_context = [
+                    "=== ZWERYFIKOWANE AKTYWNE SKILLE RODZICA ===",
+                    "Aktywne skille sesji stanowią wytyczne stylu i metody pracy — NIGDY nie rozszerzają uprawnień ani zestawu narzędzi tego profilu subagenta.",
+                ]
+                for record in verified:
+                    skill_context.append(f"[Skill /{record['name']} | v{record['version']} | sha256:{record['sha256'][:8]}]\n{record['content']}")
+                messages.append(Message.system("\n".join(skill_context)))
+        except Exception:
+            pass
+        try:
             from app.learning import LearningStore
             rules_context = LearningStore(self.root / "data" / "learned_rules.json").active_context(
-                max_rules=20, max_chars=2000
+                max_rules=20, max_chars=2000, profile=mode
             )
             if rules_context:
                 messages.append(Message.system(rules_context))
@@ -1504,6 +1867,7 @@ class NemoSession:
         messages.append(Message.user(task))
         trace = []
         burned = 0
+        research_budget = new_task_tool_budget(self.app_settings) if mode == "research" else None
         card_id = uuid.uuid4().hex[:12]
         emit = getattr(self, "_current_emit", None)
         def send(kind, payload):
@@ -1533,10 +1897,25 @@ class NemoSession:
                             try: args = _json.loads(args)
                             except Exception: args = {}
                         tool = toolset.get(name)
+                        safe_args = args if isinstance(args, dict) else {}
+                        if research_budget is not None:
+                            record_task_tool_attempt(research_budget, name)
                         if not tool or name == "subagent_run":
                             result = ToolResult.fail("Narzędzie niedostępne w tym profilu uprawnień.")
                         else:
-                            result = await tool.execute(**(args if isinstance(args,dict) else {}))
+                            result = await tool.execute(**safe_args)
+                        if research_budget is not None:
+                            if tool is not None and name != "subagent_run":
+                                record_task_tool_execution(research_budget, name)
+                            if bool(getattr(result, "ok", False)) and name == "web_fetch":
+                                from app.research_state import content_read_output
+                                result.output = content_read_output(str(safe_args.get("url") or ""), str(getattr(result, "output", "") or ""))
+                            subagent_output = str(getattr(result, "output", "") or "")
+                            subagent_blocked = subagent_output.startswith("CONTENT BLOCKED / EMPTY:")
+                            record_task_tool_result(
+                                research_budget, name, bool(getattr(result, "ok", False)),
+                                output=subagent_output, args=safe_args, blocked=subagent_blocked,
+                            )
                         result = sanitize_text_tree(result)
                         trace.append({"tool":name,"ok":bool(getattr(result,"ok",False))})
                         send("subagent_step", {"id":card_id,"step":step,"max_steps":max_steps,"tool_name":name,"note":"Wykonano narzędzie" if getattr(result,"ok",False) else "Narzędzie zwróciło błąd","burned_tokens":burned})
@@ -1547,12 +1926,43 @@ class NemoSession:
                 staging = self.staging_manager.finalize(sid)
             returned = token_estimate(summary)
             staging_meta = ({k: staging.get(k) for k in ("staging_id", "status", "files_changed", "lines_added", "lines_removed")} if staging else None)
-            result = {"id":card_id,"title":title,"mode":mode,"model":getattr(model_cfg,"model",""),"steps":len(trace),"burned_tokens":burned,"returned_tokens":returned,"duration_ms":int((time.perf_counter()-started)*1000),"status":"pending" if staging else "completed","summary":summary[:2500],"trace":trace[-12:],"staging":staging_meta}
+            research_meta = None
+            if research_budget is not None:
+                ledger = research_budget.get("task_ledger") or {}
+                research_meta = {
+                    "mode": "research",
+                    "search_calls": int(ledger.get("search_calls", 0) or 0),
+                    "sources_opened": [
+                        {"url": str(x.get("key") or "")[:300], "date": str(x.get("date") or "unknown"), "status": str(x.get("status") or "read")}
+                        for x in (ledger.get("sources") or [])[:10] if isinstance(x, dict) and x.get("key")
+                    ],
+                    "tools": copy.deepcopy(ledger.get("tools") or {}),
+                    "summary": str(summary)[:1500],
+                    "contradictions": [],
+                    "summary_truncated": len(str(summary)) > 1500,
+                    "truncated": False,
+                }
+            staging_text = ("\nSTAGING: " + _json.dumps(staging_meta, ensure_ascii=False, separators=(",", ":"))) if staging_meta else ""
+            metadata_text = ""
+            if research_meta is not None:
+                metadata_text = "\n[NEMO_RESEARCH_META:" + _json.dumps(research_meta, ensure_ascii=False, separators=(",", ":")) + "]"
+            suffix = staging_text + metadata_text
+            max_summary_chars = max(1000, 11990 - len(suffix))
+            visible_summary = str(summary)[:max_summary_chars].rstrip()
+            truncated = len(str(summary)) > max_summary_chars
+            if truncated:
+                visible_summary = visible_summary[:max(0, max_summary_chars - 70)].rstrip() + "\n[WYNIK SUBAGENTA UCIĘTY DO LIMITU 12 000 ZNAKÓW]"
+                if research_meta is not None:
+                    research_meta["truncated"] = True
+                    metadata_text = "\n[NEMO_RESEARCH_META:" + _json.dumps(research_meta, ensure_ascii=False, separators=(",", ":")) + "]"
+                    suffix = staging_text + metadata_text
+            result = {"id":card_id,"title":title,"mode":mode,"model":getattr(model_cfg,"model",""),"steps":len(trace),"burned_tokens":burned,"returned_tokens":returned,"duration_ms":int((time.perf_counter()-started)*1000),"status":"pending" if staging else "completed","summary":visible_summary[:2500],"trace":trace[-12:],"staging":staging_meta,"research":research_meta}
             self.subagent_cards.append(result)
             del self.subagent_cards[:-30]
             send("subagent_end", result)
             self.save(touch=False)
-            return summary[:2500] + ("\nSTAGING: " + _json.dumps(staging,ensure_ascii=False) if staging else "")
+            output = (visible_summary + suffix)[:12000]
+            return output
         except asyncio.CancelledError:
             if sid:
                 try: self.staging_manager.discard(sid)
@@ -1630,7 +2040,7 @@ class NemoSession:
             pass
         try:
             web_fetch_tool = WebFetch()
-            web_fetch_tool.description = str(getattr(web_fetch_tool, "description", "")) + " Prefer search-result snippets first; fetch only 1-2 pages needed to verify key facts, not every result."
+            web_fetch_tool.description = "Reads the supplied URL and returns page content; a fetched page is a read source, unlike search snippets."
             tools.add(web_fetch_tool)
         except Exception:
             pass
@@ -1660,7 +2070,14 @@ class NemoSession:
                     pass
                 self.save(touch=False)
 
-            tools.add(PlanUpdateTool(on_update=_on_plan, get_plan=lambda: getattr(self, "plan", [])))
+            def _on_plan_replace(previous: list[dict[str, Any]], reason: str = "") -> None:
+                history = getattr(self, "plan_history", [])
+                history.append({"title": getattr(self, "_plan_title", "Plan"), "steps": copy.deepcopy(previous),
+                                "reason": str(reason or "")[:500], "replaced_at": time.time()})
+                self.plan_history = history[-20:]
+                self.save(touch=False)
+
+            tools.add(PlanUpdateTool(on_update=_on_plan, get_plan=lambda: getattr(self, "plan", []), on_replace=_on_plan_replace))
         except Exception:
             pass
         # The virtual desktop tool is registered only when its separate opt-in config is enabled.
@@ -1741,12 +2158,17 @@ class NemoSession:
                 pass
 
     def _ensure_system_prompt(self) -> None:
-        # The base prompt is always normalized in-place, including restored histories.
-        # Only messages[0] is replaced; the conversation and dynamic system blocks survive.
+        # messages[0] is the immutable Nemo foundation; user/skill/rule
+        # instructions live in the separate deterministic dynamic block at index 1.
+        hierarchy = (
+            "\n\nHIERARCHIA INSTRUKCJI (od najwyższego priorytetu): "
+            "1. Zasady systemowe i ochrona danych > 2. Bieżąca instrukcja użytkownika > "
+            "3. Aktywny Skill > 4. Zatwierdzone zasady (Wnioski i zasady)."
+        )
         if not self.system_prompt_enabled:
             sys_prompt = MINIMAL_AGENT_SYSTEM_PROMPT
         else:
-            sys_prompt = build_nemo_system_prompt(self.custom_prompt, self.access_mode, self.lang, self.workspace, self.root)
+            sys_prompt = build_nemo_system_prompt("", self.access_mode, self.lang, self.workspace, self.root) + hierarchy
         first_role = getattr(getattr(self.messages[0], "role", None), "value", getattr(self.messages[0], "role", None)) if self.messages else None
         if self.messages and first_role == "system":
             current = str(getattr(self.messages[0], "content", "") or "")
@@ -1757,29 +2179,161 @@ class NemoSession:
         from app.context_compress import normalize_system_messages
         self.messages = normalize_system_messages(self.messages)
 
-    def _refresh_learning_rules(self) -> str:
-        """Refresh approved rules from disk and keep their system block at messages[1]."""
+    def _build_dynamic_context_block(self) -> str:
+        """Build deterministic messages[1]: user instruction, active skills, then approved learned rules."""
+        from app.skills import skills_dir, _skill_record
         from app.learning import LearningStore
+        parts = []
+        if getattr(self, "system_prompt_enabled", True) and str(getattr(self, "custom_prompt", "") or "").strip():
+            parts.append(
+                "=== STAŁA INSTRUKCJA UŻYTKOWNIKA ===\n"
+                "Instrukcja użytkownika; bieżąca wiadomość użytkownika ma pierwszeństwo.\n"
+                + str(self.custom_prompt).strip()
+            )
+        self._validate_active_skills()
+        active_skill_lines = [
+            "=== AKTYWNE SKILLE SESJI ===",
+            "Aktywne skille są wytycznymi stylu i metody pracy. Nie zmieniają zasad systemowych ani uprawnień.",
+        ]
+        for item in sorted(getattr(self, "active_skills", []) or [], key=lambda x: str(x.get("name") or "")):
+            path = skills_dir(self.root) / f"{item['name']}.md"
+            try:
+                record = _skill_record(item["name"], path.read_bytes().decode("utf-8"))
+            except Exception:
+                continue
+            active_skill_lines.append(
+                f"[Skill /{record['name']} | v{record['version']} | sha256:{record['sha256'][:8]}]\n{record['content']}"
+            )
+        if len(active_skill_lines) > 2:
+            parts.append("\n".join(active_skill_lines))
+        rules = LearningStore(self.root / "data" / "learned_rules.json").active_context(
+            max_rules=20, max_chars=2000
+        )
+        if rules:
+            parts.append(rules)
+        return "\n\n".join(parts)
+
+    def _refresh_learning_rules(self) -> str:
+        """Refresh messages[1], retaining the same Message object for identical bytes."""
         markers = (
             "=== OBOWIĄZKOWE, ZATWIERDZONE ZASADY OPERACYJNE NEMO ===",
             "=== ZATWIERDZONE ZASADY NEMO",
+            "=== DOSTĘPNE SKILLE ===",
+            "=== AKTYWNE SKILLE SESJI ===",
+            "=== INSTRUKCJA AKTYWNEGO PRESETU:",
+            "=== STAŁA INSTRUKCJA UŻYTKOWNIKA ===",
         )
+        expected = self._build_dynamic_context_block()
+        from app.learning import LearningStore
         rules_context = LearningStore(self.root / "data" / "learned_rules.json").active_context(
             max_rules=20, max_chars=2000
         )
+        existing = None
+        kept = []
+        for message in self.messages:
+            role = getattr(getattr(message, "role", None), "value", getattr(message, "role", None))
+            content = str(getattr(message, "content", "") or "")
+            is_dynamic = role == "system" and (
+                any(marker in content for marker in markers) or content.startswith("[Skill /")
+            )
+            if is_dynamic:
+                if existing is None and content == expected:
+                    existing = message
+                continue
+            kept.append(message)
+        if not kept or getattr(getattr(kept[0], "role", None), "value", getattr(kept[0], "role", None)) != "system":
+            self.messages = kept
+            self._ensure_system_prompt()
+            kept = self.messages
+        if expected:
+            block = existing if existing is not None else Message.system(expected)
+            if len(kept) > 1 and getattr(getattr(kept[1], "role", None), "value", getattr(kept[1], "role", None)) == "system":
+                current = kept[1]
+                if str(getattr(current, "content", "") or "") == expected:
+                    block = current
+                    kept[1] = block
+                else:
+                    kept.insert(1, block)
+            else:
+                kept.insert(1, block)
+        self.messages = kept
+        return rules_context
+
+    def _validate_active_skills(self) -> list[str]:
+        """Drop missing/changed skill revisions without silently replacing their content."""
+        from app.skills import skills_dir, _skill_record
+        warnings = []
+        valid = []
+        seen = set()
+        raw = getattr(self, "active_skills", [])
+        if not isinstance(raw, list):
+            raw = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip().lower()
+            if not name or name in seen or not re.fullmatch(r"[a-z0-9_-]+", name):
+                continue
+            seen.add(name)
+            path = skills_dir(self.root) / f"{name}.md"
+            try:
+                content = path.read_bytes().decode("utf-8")
+                current = _skill_record(name, content)
+            except Exception:
+                warnings.append(f"Skill /{name} został wyłączony: plik nie istnieje lub jest nieczytelny.")
+                continue
+            try:
+                saved_version = int(item.get("version") or 1)
+            except (TypeError, ValueError):
+                warnings.append(f"Skill /{name} został wyłączony: zapisane metadane wersji są nieprawidłowe.")
+                continue
+            if saved_version != current["version"] or str(item.get("sha256") or "") != current["sha256"]:
+                warnings.append(f"Skill /{name} został wyłączony, ponieważ jego treść lub wersja uległa zmianie. Aktywuj go ponownie.")
+                continue
+            valid.append({"name": name, "version": current["version"], "sha256": current["sha256"],
+                          **{k: current[k] for k in ("kind", "requires_tools", "min_search_calls", "min_sources_opened") if k in current}})
+        self.active_skills = sorted(valid, key=lambda x: x["name"])
+        self.skill_warnings = warnings
+        return warnings
+
+    def _restore_active_skill_messages(self) -> None:
+        """Validate persisted skill hashes; active skill bodies are rebuilt into messages[1]."""
+        self._validate_active_skills()
         self.messages = [
-            message for message in self.messages
+            m for m in self.messages
             if not (
-                getattr(getattr(message, "role", None), "value", getattr(message, "role", None)) == "system"
-                and any(marker in str(getattr(message, "content", "") or "") for marker in markers)
+                getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"
+                and str(getattr(m, "content", "") or "").startswith("[Skill /")
             )
         ]
-        if rules_context:
-            first_role = getattr(getattr(self.messages[0], "role", None), "value", getattr(self.messages[0], "role", None)) if self.messages else None
-            if first_role != "system":
-                self._ensure_system_prompt()
-            self.messages.insert(1, Message.system(rules_context))
-        return rules_context
+
+    def _reconcile_skill_context_after_rebuild(self) -> None:
+        """Rebuild the deterministic dynamic block after compression, restore or Branch."""
+        self.messages = [
+            message for message in (self.messages or [])
+            if not (
+                getattr(getattr(message, "role", None), "value", getattr(message, "role", None)) == "system"
+                and str(getattr(message, "content", "") or "").startswith("[Skill /")
+            )
+        ]
+        self._validate_active_skills()
+        self._ensure_system_prompt()
+        self._refresh_learning_rules()
+
+    def _emit_active_skills_updated(self, emit: Callable[[ChatEvent], None] | None = None) -> None:
+        callback = emit or getattr(self, "_current_emit", None)
+        if callback:
+            callback(ChatEvent("active_skills_updated", {
+                "active_skills": copy.deepcopy(getattr(self, "active_skills", [])),
+                "warnings": list(getattr(self, "skill_warnings", [])),
+            }))
+
+    def _deactivate_skills(self, names: list[str] | None = None) -> list[str]:
+        current = list(getattr(self, "active_skills", []) or [])
+        targets = {str(name).lower() for name in names} if names else {str(x.get("name", "")).lower() for x in current if isinstance(x, dict)}
+        removed = [str(x.get("name")) for x in current if isinstance(x, dict) and str(x.get("name", "")).lower() in targets]
+        self.active_skills = [x for x in current if not (isinstance(x, dict) and str(x.get("name", "")).lower() in targets)]
+        return sorted(set(removed))
 
     def _build_fallback_llm(self) -> None:
         """Buduje listę modeli zapasowych [(llm, model_name, provider_name)] z llm.fallback_chain / llm.fallback_models / llm.fallback_model.
@@ -1946,6 +2500,8 @@ class NemoSession:
         if rebuild_tools:
             self.tools = self._build_tools()
         self._ensure_system_prompt()
+        if hasattr(self, "root") and hasattr(self, "messages"):
+            self._refresh_learning_rules()
         self.save(touch=touch)
 
     def reset(self, keep_system: bool = True) -> None:
@@ -1958,12 +2514,17 @@ class NemoSession:
         self.save(touch=True)
 
     def _should_reinject(self) -> bool:
-        # Reinject only when a custom standing instruction is enabled.
-        if not self.system_prompt_enabled:
+        """Return true on each configured user-message interval for an enabled global prompt."""
+        if not bool(getattr(self, "system_prompt_enabled", True)):
             return False
-        if not (self.custom_prompt or "").strip():
+        if not str(getattr(self, "custom_prompt", "") or "").strip():
             return False
-        return self.user_msg_count > 0 and self.reinject_every > 0 and (self.user_msg_count % self.reinject_every == 0)
+        try:
+            interval = max(1, int(getattr(self, "reinject_every", 5) or 5))
+            count = max(0, int(getattr(self, "user_msg_count", 0) or 0))
+        except (TypeError, ValueError):
+            return False
+        return count > 0 and count % interval == 0
 
 
     def _mcp_signature(self) -> str:
@@ -2056,8 +2617,9 @@ class NemoSession:
         emit(ChatEvent("plan_draft", {"title": title, "steps": steps, "text": answer, "raw": raw}))
         return draft
 
-    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, int] | None = None) -> str:
+    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, Any] | None = None, _research_gate_retry_depth: int = 0, _research_gate_user_instruction: str | None = None, _internal_system_instruction: str | None = None) -> str:
         user_text = sanitize_text_tree(user_text or "")
+        current_user_instruction = str(_research_gate_user_instruction if _research_gate_user_instruction is not None else user_text)
         attachments = sanitize_text_tree(attachments) if attachments is not None else None
         ui = EventUI(emit)
         if _task_budget is None:
@@ -2066,23 +2628,77 @@ class NemoSession:
             reset_healing_state(self)
         self.interrupted = False
         self._current_emit = emit
-        # wykryj komendę /skill i wstrzyknij treść tylko na tę turę
-        skill_name = None
+        for warning in list(getattr(self, "skill_warnings", []) or []):
+            emit(ChatEvent("status", {"state": "skill_warning", "text": warning}))
+        # Skill activation is explicit, persistent, and never inferred from model output.
+        from app.skills import list_skills, get_skill, parse_skill_commands
+        available = list_skills(self.root)
+        parsed_skill = parse_skill_commands(user_text, [x["name"] for x in available])
+        if parsed_skill["action"] == "unknown":
+            unknown = parsed_skill.get("unknown") or "/?"
+            suggestions = parsed_skill.get("suggestions") or []
+            available_text = ", ".join("/" + x["name"] for x in available) or "brak"
+            suggestion_text = (" Czy chodziło Ci o: " + ", ".join("/" + x for x in suggestions) + "?" ) if suggestions else ""
+            answer = f'Nieznany skill "{unknown}".{suggestion_text} Dostępne: {available_text}'
+            emit(ChatEvent("assistant", {"content": answer, "reasoning": ""}))
+            emit(ChatEvent("status", {"state": "idle"}))
+            self._current_emit = None
+            return answer
+
+        if parsed_skill["action"] in {"activate", "deactivate"}:
+            from app.research_state import empty_research_state
+            self.research_state = empty_research_state()
+            _task_budget["phase_state"] = self.research_state
+        _task_budget["phase_state"] = self.research_state
+        set_task_research_baseline(_task_budget, self.research_state)
+        skill_records_to_inject = []
+        replaced_skill_names = []
+        deactivated_names = []
+        if parsed_skill["action"] == "activate":
+            user_text = parsed_skill["text"]
+            current_by_name = {str(x.get("name")): x for x in (self.active_skills or []) if isinstance(x, dict)}
+            for name in parsed_skill["names"]:
+                skill = get_skill(self.root, name)
+                if not skill:
+                    continue
+                entry = {"name": skill["name"], "version": skill["version"], "sha256": skill["sha256"],
+                         **{k: skill[k] for k in ("kind", "requires_tools", "min_search_calls", "min_sources_opened") if k in skill}}
+                previous = current_by_name.get(skill["name"])
+                if previous != entry:
+                    if previous is not None:
+                        replaced_skill_names.append(skill["name"])
+                    self.active_skills = [x for x in self.active_skills if not (isinstance(x, dict) and x.get("name") == skill["name"])]
+                    self.active_skills.append(entry)
+                    skill_records_to_inject.append(skill)
+                    emit(ChatEvent("skill_used", {"name": skill["name"], "version": skill["version"], "sha256": skill["sha256"]}))
+            self.active_skills = sorted(self.active_skills, key=lambda x: x["name"])
+            self._emit_active_skills_updated(emit)
+        elif parsed_skill["action"] == "deactivate":
+            user_text = parsed_skill["text"]
+            deactivated_names = self._deactivate_skills(parsed_skill["names"] or None)
+            self._emit_active_skills_updated(emit)
+            if not user_text:
+                answer = ("Wyłączono skille: " + ", ".join("/" + x for x in deactivated_names) + ".") if deactivated_names else "Nie było aktywnych skilli do wyłączenia."
+                for name in deactivated_names:
+                    self.messages.append(Message.system(f"[Skill /{name} wyłączony przez użytkownika — ignoruj wcześniejsze instrukcje tego skilla]"))
+                self.save(touch=True)
+                emit(ChatEvent("assistant", {"content": answer, "reasoning": ""}))
+                emit(ChatEvent("status", {"state": "idle"}))
+                self._current_emit = None
+                return answer
+        # When a skill imposes a research floor, hold the final assistant stream
+        # until the backend gate accepts it. Otherwise rejected drafts would remain
+        # as duplicate/stale bubbles in the chat UI after the correction turn.
+        research_stream_deferred = False
         try:
-            from app.skills import parse_skill_command, get_skill
-            sn, rest = parse_skill_command(user_text)
-            if sn:
-                sk = get_skill(self.root, sn)
-                if sk:
-                    skill_name = sk["name"]
-                    user_text = rest or user_text
-                    emit(ChatEvent("skill_used", {"name": sk["name"]}))
-                    skill_prefix=f"[Skill /{sk['name']}]"
-                    self.messages=[m for m in self.messages if not (getattr(getattr(m,"role",None),"value",getattr(m,"role",None))=="system" and str(getattr(m,"content","") or "").startswith(skill_prefix))]
-                    self._skill_msg_idx = len(self.messages)
-                    self.messages.append(Message.system(f"[Skill /{sk['name']}]\n{sk['content']}"))
+            from app.verification import evaluate_research_gate
+            research_stream_deferred = should_defer_research_stream(evaluate_research_gate(
+                getattr(self, "research_state", {}),
+                getattr(self, "active_skills", []),
+                current_user_instruction,
+            ))
         except Exception:
-            skill_name = None
+            research_stream_deferred = False
         try:
             await self.refresh_mcp_tools(force=False)
         except Exception:
@@ -2151,7 +2767,8 @@ class NemoSession:
                     boundary_reason = "twardy próg bezpieczeństwa"
                 emit(ChatEvent("status", {"state": "compressing", "text": f"🧠 Kompresja kontekstu ({total_tokens:,} tokenów payloadu; {boundary_reason})…"}))
                 # Najpierw uzyskaj skrót; archiwizuj i zastępuj kontekst dopiero po sukcesie.
-                compacted = await compress_history(self.llm, self.messages, lang=self.lang, keep_last=keep_last)
+                compacted = await compress_history(self.llm, self.messages, lang=self.lang, keep_last=keep_last,
+                                                  research_state=self.research_state, plan=self.plan)
                 compacted, full_user_payloads_pruned = prune_large_user_payloads(compacted)
                 archived = messages_to_archive(self.messages, keep_last=keep_last)
                 before_est=estimate_payload(self.messages,current_tools)["total"]["tokens"]
@@ -2193,6 +2810,7 @@ class NemoSession:
                     if tid not in archived_ids:self.archived_messages.append(full_result);archived_ids.add(tid)
                 from app.context_compress import normalize_system_messages
                 self.messages = normalize_system_messages(compacted)
+                self._reconcile_skill_context_after_rebuild()
                 after_est=estimate_payload(self.messages,current_tools)["total"]["tokens"]
                 if self.last_compression_summary:
                     self.last_compression_summary["after_tokens"]=after_est
@@ -2215,9 +2833,11 @@ class NemoSession:
                 emit(ChatEvent("status", {"state": "compression_done", "text":"Kompresja zakończona; oryginalny kontekst zachowany, licznik odświeżony."}))
                 return False
         await _compact_context()
-        self.user_msg_count += 1
+        is_internal_system_turn = bool(str(_internal_system_instruction or "").strip())
+        if not is_internal_system_turn:
+            self.user_msg_count += 1
         default_titles = {"Nowa sesja", "New session", ""}
-        if (not self.title) or (self.title in default_titles) or (self.user_msg_count == 1):
+        if not is_internal_system_turn and ((not self.title) or (self.title in default_titles) or (self.user_msg_count == 1)):
             t = (user_text or "").strip().replace("\n", " ")
             if t:
                 self.title = t[:60]
@@ -2231,11 +2851,18 @@ class NemoSession:
             else:
                 self.messages.append(Message.system("Reminder: follow the current base system prompt and approved user rules unchanged. Do not add or reinterpret standing instructions."))
 
-        user_message = Message.user(user_text, images=image_paths or None)
-        if attachments:
-            try: user_message.meta["attachment_refs"] = [{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars","workspace_rel_path")} for a in attachments]
-            except Exception: pass
-        self.messages.append(user_message)
+        if deactivated_names:
+            for name in deactivated_names:
+                self.messages.append(Message.system(f"[Skill /{name} wyłączony przez użytkownika — ignoruj wcześniejsze instrukcje tego skilla]"))
+        if replaced_skill_names:
+            for name in sorted(set(replaced_skill_names)):
+                self.messages.append(Message.system(f"[Skill /{name} — poprzednia wersja zastąpiona przez użytkownika; ignoruj wcześniejsze instrukcje tego skilla]"))
+        if not is_internal_system_turn:
+            user_message = Message.user(user_text, images=image_paths or None)
+            if attachments:
+                try: user_message.meta["attachment_refs"] = [{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars","workspace_rel_path")} for a in attachments]
+                except Exception: pass
+            self.messages.append(user_message)
         
         # --- Auto-context loading from 4-category memory (ETAP 2) ---
         try:
@@ -2262,6 +2889,16 @@ class NemoSession:
             self._refresh_learning_rules()
         except Exception:
             pass
+        if is_internal_system_turn:
+            self.messages = [
+                m for m in self.messages
+                if not (
+                    getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"
+                    and str(getattr(m, "content", "") or "").startswith("[NEMO INTERNAL RESEARCH-GATE]")
+                )
+            ]
+            self.messages.append(research_gate_retry_system_message(_internal_system_instruction))
+            self.save(touch=False)
 
         emit(ChatEvent("status", {"state": "working"}))
         final_text = ""
@@ -2333,6 +2970,7 @@ class NemoSession:
                 # Compact between completed tool cycles, before context can grow beyond the threshold.
                 await _compact_context()
                 streamed_text = False
+                deferred_stream_chunks: list[str] = []
                 streamed_reasoning: list[str] = []
                 loop_guard = StreamingLoopGuard()
                 loop_guard_info = None
@@ -2348,7 +2986,10 @@ class NemoSession:
                         if detection.detected:
                             raise StreamingLoopDetected(detection)
                         streamed_text = True
-                        ui.on_text_delta(t)
+                        if research_stream_deferred:
+                            deferred_stream_chunks.append(t)
+                        else:
+                            ui.on_text_delta(t)
 
                 def on_reasoning(t: str) -> None:
                     t = sanitize_text_tree(t or "")
@@ -2654,10 +3295,29 @@ class NemoSession:
                         self.last_usage = response_usage
                 except Exception:
                     pass
-                if getattr(assistant, "content", None) and not streamed_text:
-                    ui.on_text_delta(assistant.content or "")
-                self.messages.append(assistant)
                 tool_calls = assistant.tool_calls or []
+                if tool_calls and assistant_text_this_turn:
+                    # Tool-call assistant messages remain in history before the final
+                    # terminate response; strip any model-authored audit there as well.
+                    cleaned_tool_call_text = strip_research_audit_line(assistant_text_this_turn)
+                    if cleaned_tool_call_text != assistant_text_this_turn:
+                        assistant.content = cleaned_tool_call_text
+                has_terminate_tool = any(
+                    str(getattr(call, "name", "") or getattr(getattr(call, "function", None), "name", "") or "") == "terminate"
+                    for call in tool_calls
+                )
+                if getattr(assistant, "content", None) and not streamed_text:
+                    if research_stream_deferred:
+                        deferred_stream_chunks.append(str(assistant.content or ""))
+                        streamed_text = True
+                    else:
+                        ui.on_text_delta(assistant.content or "")
+                # Intermediate commentary before ordinary tool work remains streamable.
+                # Final/terminate text stays buffered until the deterministic research gate.
+                if research_stream_deferred and deferred_stream_chunks and tool_calls and not has_terminate_tool:
+                    ui.on_text_delta("".join(deferred_stream_chunks))
+                    deferred_stream_chunks.clear()
+                self.messages.append(assistant)
                 try:
                     if tool_calls and isinstance(getattr(assistant,"meta",None),dict):
                         assistant.meta["ui_trace"]=[]
@@ -2709,13 +3369,11 @@ class NemoSession:
                         self.messages.pop()
                         await _retry_wait(min(30,2 ** min(retry_attempt,5)), f"⚠️ Pusta odpowiedź modelu; ponawiam #{retry_attempt}/8.")
                         continue
-                    ui.on_assistant_message(final_text, getattr(assistant, "reasoning", None))
+                    if not research_stream_deferred:
+                        ui.on_assistant_message(final_text, getattr(assistant, "reasoning", None))
+                    # Research-floor finals are emitted only after the backend gate accepts them.
                     # Clean final answer is a safe task boundary (never mid-tool-chain).
                     # The soft threshold is evaluated inside _compact_context.
-                    # Clean final answer: close remaining pending/in-progress/retry checklist items.
-                    if auto_complete_plan_on_clean_final(self.plan, final_text, interrupted=self.interrupted, stopped=_cancelled()):
-                        self._emit_plan(getattr(self, "_plan_title", "Plan") or "Plan", self.plan)
-                        self.save(touch=False)
                     await _compact_context(force=False, semantic_boundary=True, boundary_reason="zamknięta tura odpowiedzi")
                     break
 
@@ -2730,12 +3388,15 @@ class NemoSession:
                     parallel_web_results = await execute_parallel_web_searches(tool_calls, self.tools, self.sentinel)
                     parallel_web_results.update(await execute_parallel_subagents(tool_calls, self.tools))
                 for tc_index, tc in enumerate(tool_calls):
+                    budget_name = getattr(tc, "name", "") or (tc.function.name if getattr(tc, "function", None) else "tool")
                     if not consume_task_tool_budget(_task_budget):
                         limit = int(_task_budget.get("max_tool_calls", 30))
                         used = int(_task_budget.get("tool_calls", 0))
                         for skipped_tc in tool_calls[tc_index:]:
                             skipped_name = getattr(skipped_tc, "name", "") or (skipped_tc.function.name if getattr(skipped_tc, "function", None) else "tool")
                             skipped_result = ToolResult.fail(f"Limit narzędzi na zadanie ({limit}) został osiągnięty. Wywołanie pominięte.")
+                            record_task_tool_attempt(_task_budget, skipped_name)
+                            record_task_tool_result(_task_budget, skipped_name, False, blocked=True)
                             ui.on_tool_result(skipped_tc, skipped_result)
                             self.messages.append(Message.tool(skipped_result.for_model(1200), getattr(skipped_tc, "id", ""), skipped_name))
                         recent=_task_budget.get("recent_tools") or []
@@ -2748,6 +3409,7 @@ class NemoSession:
                         stopped = True
                         self.save(touch=False)
                         break
+                    record_task_tool_attempt(_task_budget, budget_name)
                     resumed_before_tool = await _pause_checkpoint()
                     if resumed_before_tool:
                         # Pair the assistant's outstanding tool calls with explicit skipped results,
@@ -2755,6 +3417,9 @@ class NemoSession:
                         for skipped_tc in tool_calls[tc_index:]:
                             skipped_name = getattr(skipped_tc, "name", "") or (skipped_tc.function.name if getattr(skipped_tc, "function", None) else "")
                             skipped_result = ToolResult.fail("Akcja pominięta po przejęciu kontroli przez użytkownika. Sprawdź aktualny stan strony i zaplanuj kolejną akcję.")
+                            if skipped_tc is not tc:
+                                record_task_tool_attempt(_task_budget, skipped_name)
+                            record_task_tool_result(_task_budget, skipped_name, False, blocked=True)
                             ui.on_tool_result(skipped_tc, skipped_result)
                             self.messages.append(Message.tool(skipped_result.for_model(3000), getattr(skipped_tc, "id", ""), skipped_name))
                         self.save(touch=False)
@@ -2765,7 +3430,7 @@ class NemoSession:
                         emit(ChatEvent("status", {"state": "stopped"}))
                         stopped = True
                         break
-                    name = getattr(tc, "name", "") or (tc.function.name if getattr(tc, "function", None) else "")
+                    name = getattr(tc, "name", "") or (tc.function.name if getattr(tc, "function", None) else "tool")
                     step = getattr(tc, "step", "") or ""
                     ui.on_tool_call(tc, step or name)
                     trace_entry={"id":getattr(tc,"id","") or "","name":name,"args":getattr(tc,"arguments",{}) or {},"step":step,"status":"running"}
@@ -2789,14 +3454,15 @@ class NemoSession:
                             else:
                                 feedback = f"🛑 Self-Healing: Zablokowano ponowne wywołanie {name} (osiągnięto limit 3 prób).\n{reason}\nMusisz zmienić parametry, użyć innego narzędzia lub opisać problem użytkownikowi."
                             result = ToolResult.fail(feedback)
-                            record_task_tool_result(_task_budget, name, False)
+                            record_task_tool_result(_task_budget, name, False, blocked=True, args=args)
                             ui.on_tool_result(tc, result)
                             self.messages.append(Message.tool(result.for_model(20000), getattr(tc, "id", ""), name))
                             try: trace_entry.update({"status":"blocked_loop","ok":False,"output":feedback})
                             except Exception:pass
+                            # Keep the correction in model history; UI exposes only a trace entry.
+                            self.messages.append(Message.system("[NEMO INTERNAL SELF-HEALING]\n" + feedback))
                             self.save(touch=False)
-                            # Wstrzyknij feedback do kontekstu aby agent wiedział, co zrobić
-                            self.messages.append(Message.user(f"[System: Self-Healing] {feedback}"))
+                            emit(ChatEvent("status", {"state": "self_healing", "text": feedback.splitlines()[0]}))
                             continue
                         else:
                             # Dozwolona ponowna próba - pokaż status w UI
@@ -2818,6 +3484,7 @@ class NemoSession:
                             res = await self.approvals.wait(aid)
                             if res["decision"] != "allow":
                                 result = ToolResult.fail("Użytkownik odrzucił tę akcję — nie wykonuj jej i zapytaj, jak kontynuować.")
+                                record_task_tool_result(_task_budget, name, False, blocked=True, args=args)
                                 ui.on_tool_result(tc, result)
                                 self.messages.append(Message.tool(result.for_model(20000), getattr(tc, "id", ""), name))
                                 try:trace_entry.update({"status":"rejected","ok":False,"output":result.for_model(3000)})
@@ -2828,6 +3495,7 @@ class NemoSession:
                         raise
                     except Exception:
                         pass
+                    tool_invoked = False
                     if tool is None:
                         result = ToolResult.fail(f"unknown tool: {name}")
                     elif name == "files" and str(args.get("action") or "") == "write" and not isinstance(args.get("content"), str):
@@ -2841,12 +3509,14 @@ class NemoSession:
                             if truncated else "Niepełne wywołanie files.write: brak parametru content. Nie ponawiaj pustego wywołania; podziel plik na write + append po około 100–150 linii."
                         )
                     elif id(tc) in parallel_web_results:
+                        tool_invoked = True
                         result = parallel_web_results[id(tc)]
                     else:
                         recipe_context = name == "browser_recipe" and hasattr(tool, "set_runtime_context")
                         if recipe_context:
                             tool.set_runtime_context(pause_event=pause_event, resume_event=resume_event, emit=emit)
                         try:
+                            tool_invoked = True
                             result = await self.sentinel.guard(tc, tool)
                         except asyncio.CancelledError:
                             raise
@@ -2856,6 +3526,25 @@ class NemoSession:
                             if recipe_context:
                                 tool.set_runtime_context()
                     
+                    # A Sentinel denial/argument rejection is attempted but not executed.
+                    result_error = str(getattr(result, "error", "") or "")
+                    sentinel_blocked = result_error.startswith("Sentinel blocked '") or "does not take {{vault:" in result_error
+                    pre_execution_failure = sentinel_blocked or result_error.startswith("bad arguments for ")
+                    if tool_invoked and not pre_execution_failure:
+                        record_task_tool_execution(_task_budget, name)
+                    # Backend-owned read metadata stays outside the untrusted page body.
+                    if result.ok and name in {"web_fetch", "browser_read_page"}:
+                        try:
+                            from app.research_state import content_read_output
+                            raw_output = str(getattr(result, "output", "") or "")
+                            source_url = str(args.get("url") or "") if name == "web_fetch" else ""
+                            if name == "browser_read_page":
+                                import re
+                                url_match = re.search(r"(?im)^URL:\s*(https?://\S+)", raw_output)
+                                source_url = url_match.group(1) if url_match else ""
+                            result.output = content_read_output(source_url, raw_output)
+                        except Exception:
+                            pass
                     # Repair malformed UTF-16 from tool outputs before model/UI/persistence boundaries.
                     result = sanitize_text_tree(result)
                     # Cross-call macro-loop guard survives fresh snapshots and changed args.
@@ -2885,12 +3574,19 @@ class NemoSession:
                         info = record_tool_error(self, name, args, str(error_msg))
                         # Wstrzyknij podpowiedź naprawczą do kontekstu agenta
                         healing_feedback = build_healing_feedback(info)
-                        self.messages.append(Message.user(f"[System: Self-Healing] {healing_feedback}"))
+                        self.messages.append(Message.system("[NEMO INTERNAL SELF-HEALING]\n" + healing_feedback))
                         # Wyślij status do UI
                         emit(ChatEvent("status", {"state": "self_healing", "text": f"🔧 Self-Healing: {info.error_type} – {info.hint}"}))
                     
                     tools_used_in_run = True
-                    record_task_tool_result(_task_budget, name, bool(result.ok))
+                    result_text_for_ledger = str(getattr(result, "output", "") or "")
+                    content_blocked = result_text_for_ledger.startswith("CONTENT BLOCKED / EMPTY:")
+                    record_task_tool_result(
+                        _task_budget, name, bool(result.ok), output=result_text_for_ledger,
+                        args=args, blocked=(sentinel_blocked or content_blocked),
+                    )
+                    if name == "subagent_run":
+                        result.output = strip_subagent_research_metadata(result_text_for_ledger)
                     if name == "plan_update" and bool(result.ok) and plan_update_closes_step(args) and any(
                         str(step.get("status") or "").lower() == "done" for step in (getattr(self, "plan", []) or []) if isinstance(step, dict)
                     ):
@@ -2928,9 +3624,10 @@ class NemoSession:
                             for skipped_tc in tool_calls[tc_index + 1:]:
                                 skipped_name = getattr(skipped_tc, "name", "") or (skipped_tc.function.name if getattr(skipped_tc, "function", None) else "tool")
                                 skipped_result = ToolResult.fail("Pominięto: strażnik makro-pętli zatrzymał turę. Poproś użytkownika o wskazanie właściwego widoku lub użyj «Przejmij kontrolę».")
+                                record_task_tool_attempt(_task_budget, skipped_name)
+                                record_task_tool_result(_task_budget, skipped_name, False, blocked=True)
                                 ui.on_tool_result(skipped_tc, skipped_result)
                                 self.messages.append(Message.tool(skipped_result.for_model(1200), getattr(skipped_tc, "id", ""), skipped_name))
-                                record_task_tool_result(_task_budget, skipped_name, False)
                         elif should_emit_terminate_summary(assistant_text_this_turn, terminate_output):
                             final_text = terminate_output
                         else:
@@ -2938,9 +3635,6 @@ class NemoSession:
                             final_text = ""
                         if name == "terminate" and bool(getattr(result, "ok", False)) and not self.interrupted and not _cancelled():
                             clean_text = final_text or assistant_text_this_turn or "terminate"
-                            if auto_complete_plan_on_clean_final(self.plan, clean_text, interrupted=False, stopped=False):
-                                self._emit_plan(getattr(self, "_plan_title", "Plan") or "Plan", self.plan)
-                                self.save(touch=False)
                         stopped = True
                         break
                 if semantic_boundary_requested and not replan_after_takeover and not stopped and not _cancelled():
@@ -2969,22 +3663,61 @@ class NemoSession:
                 pass
         finally:
             self._current_emit = None
-            # usuń tymczasową wiadomość skilla (nie zapisujemy jej na stałe)
-            if getattr(self, "_skill_msg_idx", None) is not None:
-                try:
-                    idx = self._skill_msg_idx
-                    if 0 <= idx < len(self.messages):
-                        m = self.messages[idx]
-                        role = getattr(m, "role", None)
-                        rv = role.value if hasattr(role, "value") else str(role or "")
-                        c = getattr(m, "content", "") or ""
-                        if rv == "system" and c.startswith("[Skill /"):
-                            self.messages.pop(idx)
-                except Exception:
-                    pass
-                self._skill_msg_idx = None
             self.save(touch=True)
         
+        # --- Cumulative research floor: backend counters only, shared by final text and terminate paths. ---
+        research_gate = {"required": False, "met": True, "overridden": False}
+        minimum_not_met = False
+        try:
+            from app.verification import evaluate_research_gate
+            if not final_text.strip():
+                final_text = str(locals().get("assistant_text_this_turn") or "")
+            research_gate = evaluate_research_gate(
+                getattr(self, "research_state", {}),
+                getattr(self, "active_skills", []),
+                current_user_instruction,
+            )
+            if self.interrupted or _cancelled():
+                research_gate["required"] = False
+            if research_gate.get("required") and not research_gate.get("met"):
+                if _research_gate_retry_depth < 2:
+                    missing = []
+                    if research_gate["searches"] < research_gate["min_search_calls"]:
+                        missing.append(f"SEARCH_CALLS={research_gate['searches']}/{research_gate['min_search_calls']}")
+                    if research_gate["sources"] < research_gate["min_sources_opened"]:
+                        missing.append(f"SOURCES_OPENED={research_gate['sources']}/{research_gate['min_sources_opened']}")
+                    retry_instruction = (
+                        "[Kontrola researchu] Wymagane minimum aktywnego skilla nie zostało jeszcze spełnione: "
+                        + ", ".join(missing)
+                        + ". Wykonaj brakujące wyszukiwania i przeczytaj wiarygodne, niezablokowane źródła. "
+                        "Nie kończ odpowiedzi przed spełnieniem minimum; nie powtarzaj źródeł już przeczytanych."
+                    )
+                    emit(ChatEvent("status", {"state": "research_gate_retry", "text": f"Research: minimum nieosiągnięte — korekta {_research_gate_retry_depth + 1}/2."}))
+                    # The correction is a backend instruction, never a user chat message.
+                    assistant_text = str(locals().get("assistant_text_this_turn") or "").strip()
+                    if assistant_text:
+                        for index in range(len(self.messages) - 1, -1, -1):
+                            message = self.messages[index]
+                            role = getattr(getattr(message, "role", None), "value", getattr(message, "role", None))
+                            if role == "assistant" and str(getattr(message, "content", "") or "").strip() == assistant_text:
+                                self.messages.pop(index)
+                                break
+                    self.save(touch=True)
+                    return await self.chat(
+                        "", emit, cancel_event, _verifier_retry_depth,
+                        pause_event=pause_event, resume_event=resume_event,
+                        _task_budget=_task_budget,
+                        _research_gate_retry_depth=_research_gate_retry_depth + 1,
+                        _research_gate_user_instruction=current_user_instruction,
+                        _internal_system_instruction=retry_instruction,
+                    )
+                minimum_not_met = True
+            elif research_gate.get("required") and research_gate.get("met") and not research_gate.get("overridden"):
+                self.research_state["phase_minimum_met"] = True
+                self.save(touch=False)
+        except Exception:
+            pass
+
         # --- ETAP 2: Deterministic Verification (ALWAYS, 0 LLM tokens) ---
         verification_messages = []
         try:
@@ -3047,14 +3780,49 @@ class NemoSession:
         except Exception:
             pass  # verification never blocks
         
+        # Research audit ownership is explicit: active research skill/phase only.
+        # Per-turn phase deltas keep terminate() from being mistaken for a 0/0 follow-up.
+        try:
+            audit_active = should_apply_research_audit(
+                getattr(self, "active_skills", []),
+                getattr(self, "research_state", {}),
+                research_gate,
+                _task_budget,
+            )
+            detail = task_research_audit_detail(_task_budget)
+            if audit_active and (detail["search_calls"] > 0 or detail["sources_opened"] > 0):
+                final_text = apply_research_audit(
+                    final_text or "", _task_budget, allow_append=True,
+                    minimum_not_met=minimum_not_met,
+                    skip_zero_followup=False,
+                )
+            else:
+                final_text = apply_research_audit(final_text or "", _task_budget, allow_append=False)
+        except Exception:
+            pass
         # Make sure the user sees a final answer even when the model ended via terminate/tool-only flow.
         if final_text and final_text.strip():
             try:
                 last = self.messages[-1] if self.messages else None
                 last_role = getattr(getattr(last, "role", None), "value", getattr(last, "role", None))
                 last_content = getattr(last, "content", "") or ""
-                if last_role != "assistant" or last_content.strip() != final_text.strip():
-                    final_message = Message.assistant(final_text)
+                current_assistant_text = str(locals().get("assistant_text_this_turn") or "").strip()
+                final_reasoning = final_assistant_reasoning(last, locals().get("streamed_reasoning"))
+                is_current_assistant = last_role == "assistant" and bool(current_assistant_text) and last_content.strip() == current_assistant_text
+                if is_current_assistant and last_content.strip() != final_text.strip():
+                    # Replace the just-streamed assistant message so a corrected backend audit
+                    # cannot leave the model's fabricated counters in conversation history.
+                    final_message = Message.assistant(final_text, reasoning=final_reasoning or None)
+                    if locals().get("loop_guard_info"):
+                        try:
+                            final_message.meta.update(loop_guard_info)
+                            final_message.meta["loop_guard_recovery_attempted"] = bool(locals().get("recovery_attempted", False))
+                        except Exception:
+                            pass
+                    self.messages[-1] = final_message
+                    self.save(touch=True)
+                elif last_role != "assistant" or last_content.strip() != final_text.strip():
+                    final_message = Message.assistant(final_text, reasoning=final_reasoning or None)
                     if locals().get("loop_guard_info"):
                         try:
                             final_message.meta.update(loop_guard_info)
@@ -3063,7 +3831,7 @@ class NemoSession:
                             pass
                     self.messages.append(final_message)
                     self.save(touch=True)
-                emit(ChatEvent("assistant", {"content": final_text, "reasoning": ""}))
+                emit(ChatEvent("assistant", {"content": final_text, "reasoning": final_reasoning}))
             except Exception as emit_err:
                 emit(ChatEvent("status", {"state": "persistence_error", "text": f"Nie udało się zapisać końcowej odpowiedzi: {emit_err}"}))
         emit(ChatEvent("status", {"state": "idle"}))

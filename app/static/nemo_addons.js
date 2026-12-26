@@ -5,7 +5,7 @@
      setBusy, setActivity, t(), pendingMsgs, renderQueue, busy,
      accessMode, modelName, thinkingLevel
    Obsługiwane zdarzenia SSE (przez window.NemoAddons.onEvent(ev, payload)):
-     plan_update, approval_request, skill_used, status(fallback/compressing)
+     plan_update, approval_request, skill_used, active_skills_updated, status(fallback/compressing)
 */
 (function(){
   'use strict';
@@ -20,13 +20,11 @@
     planKey: null,
     planDismissed: false,
     approvals: new Map(),
-    presets: [],
-    skills: [],
+    skills: [], activeSkills: [], skillWarnings: [],
     skillsMenu: null,
     skillsHighlight: -1,
     ctxBar: null, ctxProg: null, ctxTxt: null, ctxHint: null, ctxSummary: null, ctxOutsideBound: false,
     thinkingSel: null, thinkingNote: null,
-    presetSelect: null,
     ctxTimer: null, ctxCompressBusy: false, subagents: new Map(), subagentEnabled: true, activeSubagents: 0, maxSubagentConcurrency: 2, restoredSubagentSession: null
   };
 
@@ -44,9 +42,13 @@
     opts = opts || {};
     opts.headers = opts.headers || {};
     if(opts.body && !opts.headers['Content-Type']) opts.headers['Content-Type'] = 'application/json';
-    return fetch(path, opts).then(function(r){
-      if(!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
+    return fetch(path, opts).then(async function(r){
+      var data = await r.json().catch(function(){ return null; });
+      if(!r.ok){
+        var detail = data && (data.error || data.detail || data.message);
+        throw new Error('HTTP ' + r.status + (detail ? ': ' + String(detail) : ''));
+      }
+      return data;
     });
   }
   function toast(msg, type){
@@ -353,97 +355,6 @@
     }, 15000);
   }
 
-  // ---------------- presets ----------------
-  function buildPresetsBar(){
-    // Pasek presetów w topbarze: TYLKO dropdown (przełączanie presetem).
-    // Zapisywanie/usuwanie presetów jest w modalu Ustawienia -> zakładka "Instrukcja i presety".
-    var status = $('.topbar-left');
-    if(!status) return;
-    var html = '<div id="nemo-presets-bar" class="nemo-presets-bar"><span class="preset-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6"/></svg></span>'+
-      '<select id="nemo-preset-select" title="Presety" aria-label="Presety"><option value="">— Presety —</option></select>'+
-      '</div>';
-    status.insertAdjacentHTML('beforeend', html);
-    state.presetSelect = $('#nemo-preset-select');
-    if(state.presetSelect) state.presetSelect.onchange = applyPreset;
-  }
-  async function loadPresets(){
-    try{
-      var d = await fetchJSON('/api/presets');
-      state.presets = (d && d.presets) || [];
-      renderPresets();
-    }catch(e){ state.presets = []; renderPresets(); }
-  }
-  function renderPresets(){
-    var sel = state.presetSelect || $('#nemo-preset-select');
-    if(!sel) return;
-    var cur = sel.value;
-    sel.innerHTML = '<option value="">— Presety —</option>';
-    state.presets.forEach(function(p){
-      var o = doc.createElement('option');
-      o.value = p.name;
-      o.textContent = esc(p.name);
-      sel.appendChild(o);
-    });
-    if(state.presets.some(function(p){ return p.name === cur; })) sel.value = cur;
-    else sel.value = '';
-  }
-  async function applyPreset(){
-    var sel = state.presetSelect || $('#nemo-preset-select');
-    var name = sel.value;
-    if(!name) return;
-    try{
-      await fetchJSON('/api/presets/apply', {
-        method: 'POST', body: JSON.stringify({ name: name })
-      });
-      var d = await fetchJSON('/api/settings');
-      if(d.settings) settings = d.settings;
-      fillFormFromSettings(settings);
-      toast('Preset zastosowany: ' + esc(name));
-    }catch(e){ toast('Błąd aplikacji presetu: ' + e, 'err'); }
-  }
-  async function savePresetAs(){
-    var name = prompt('Nazwa nowego presetu:');
-    if(!name || !name.trim()) return;
-    name = name.trim();
-    try{
-      var preset = presetFromForm(name);
-      await fetchJSON('/api/presets', { method: 'POST', body: JSON.stringify(preset) });
-      await loadPresets();
-      toast('Zapisano preset: ' + esc(name));
-    }catch(e){ toast('Błąd zapisu presetu: ' + e, 'err'); }
-  }
-  async function deleteSelectedPreset(){
-    var sel = state.presetSelect || $('#nemo-preset-select');
-    var name = sel.value;
-    if(!name) return;
-    if(!confirm('Usunąć preset "' + esc(name) + '"?')) return;
-    try{
-      await fetchJSON('/api/presets/' + encodeURIComponent(name), { method: 'DELETE' });
-      await loadPresets();
-      toast('Usunięto preset: ' + esc(name));
-    }catch(e){ toast('Błąd usuwania presetu: ' + e, 'err'); }
-  }
-  function presetFromForm(name){
-    var llm = {};
-    var el = $('#providerTemplate'); if(el) llm.provider = el.value;
-    el = $('#baseUrl'); if(el) llm.base_url = el.value;
-    el = $('#apiKey'); if(el) llm.api_key = el.value;
-    el = $('#modelName'); if(el) llm.model = el.value;
-    el = $('#temperature'); if(el) llm.temperature = parseFloat(el.value) || 0;
-    el = $('#maxTokens'); if(el) llm.max_tokens = parseInt(el.value, 10) || 4096;
-    el = $('#llmTimeout'); if(el) llm.timeout = parseInt(el.value, 10) || 180;
-    var out = {
-      name: name, provider: llm.provider, model: llm.model,
-      reasoning_level: ($('#thinkingLevel') ? $('#thinkingLevel').value : 'auto'),
-      temperature: llm.temperature, max_tokens: llm.max_tokens, timeout: llm.timeout,
-      fallback_models: [],
-      system_instruction: ($('#customPrompt') ? $('#customPrompt').value : ''),
-      instruction_repeat_every: ($('#reinjectEvery') ? parseInt($('#reinjectEvery').value, 10) || 5 : 5),
-      access_level: ($('#accessMode') ? $('#accessMode').value : 'workspace'),
-      ask_before_risky: !!(typeof settings !== 'undefined' && settings && settings.ask_before_risky)
-    };
-    return out;
-  }
   function fillFormFromSettings(s){
     if(!s) return;
     var llm = s.llm || {};
@@ -579,8 +490,10 @@
       setPlan(payload.title, payload.steps, payload.run_id);
     } else if(ev === 'approval_request'){
       showApproval(payload);
+    } else if(ev === 'active_skills_updated'){
+      applySessionSkills(payload);
     } else if(ev === 'skill_used'){
-      toast('Skill: /' + esc(payload.name || ''), 'info');
+      toast('Skill: /' + String(payload.name || ''), 'info');
     } else if(ev === 'status' && payload.state === 'fallback'){
       toast(payload.text || 'Przełączono na model zapasowy', 'info');
     } else if(ev === 'status' && payload.state === 'self_healing'){
@@ -600,14 +513,78 @@
     return { name: m[1].toLowerCase(), rest: m[2] || '' };
   }
   function onUserMsg(text, umsg){
-    var m = parseSkillCommand(text);
-    if(m && umsg){
-      var badge = doc.createElement('span');
-      badge.className = 'nemo-skill-badge';
-      badge.textContent = 'Skill: /' + esc(m.name);
-      umsg.appendChild(badge);
+    var tokens = String(text || '').trim().split(/\s+/);
+    var names = [];
+    while(tokens.length && /^\/[a-z0-9_-]+$/i.test(tokens[0])){
+      names.push(tokens.shift().slice(1).toLowerCase());
     }
-    return m;
+    if(names.length && umsg){
+      names.forEach(function(name){
+        var badge = doc.createElement('span');
+        badge.className = 'nemo-skill-badge';
+        badge.textContent = 'Skill: /' + name;
+        umsg.appendChild(badge);
+      });
+    }
+    if(names.length) return { names:names, rest:tokens.join(' ') };
+    if(/^\/skill\s+off(?:\s|$)/i.test(String(text||'').trim())) return null;
+    return parseSkillCommand(text);
+  }
+  function applySessionSkills(data){
+    if(!data || typeof data !== 'object') return;
+    state.activeSkills = Array.isArray(data.active_skills) ? data.active_skills.filter(function(x){return x&&typeof x.name==='string';}) : [];
+    state.skillWarnings = Array.isArray(data.warnings) ? data.warnings.map(function(x){return String(x||'');}).filter(Boolean) : [];
+    renderActiveSkills();
+  }
+  async function loadSessionSkills(id){
+    var bar=$('#nemoActiveSkills'), warnings=$('#nemoSkillWarnings');
+    if(!id){state.activeSkills=[];state.skillWarnings=[];renderActiveSkills();return;}
+    try{
+      var d=await fetchJSON('/api/sessions/'+encodeURIComponent(id)+'/skills',{cache:'no-store'});
+      if(typeof sessionId!=='undefined' && sessionId!==id) return;
+      applySessionSkills(d);
+    }catch(e){
+      state.activeSkills=[];state.skillWarnings=[];
+      if(bar)bar.hidden=true;if(warnings)warnings.hidden=true;
+    }
+  }
+  function renderActiveSkills(){
+    var bar=$('#nemoActiveSkills'), warningBox=$('#nemoSkillWarnings');
+    if(bar){
+      bar.replaceChildren();
+      state.activeSkills.forEach(function(skill){
+        var chip=doc.createElement('span');chip.className='nemo-active-skill-chip';
+        chip.title='/' + skill.name + (skill.version ? ' • v'+skill.version : '');
+        var label=doc.createElement('span');label.textContent='/'+skill.name;
+        var close=doc.createElement('button');close.type='button';close.className='nemo-active-skill-remove';close.textContent='×';close.setAttribute('aria-label','Wyłącz skill /'+skill.name);close.title='Wyłącz /'+skill.name;
+        close.addEventListener('click',function(){disableSessionSkill(skill.name,close);});
+        chip.append(label,close);bar.appendChild(chip);
+      });
+      if(state.activeSkills.length>=2){
+        var all=doc.createElement('button');all.type='button';all.className='nemo-skills-disable-all';all.textContent='Wyłącz wszystkie';
+        all.addEventListener('click',function(){disableSessionSkill(null,all);});bar.appendChild(all);
+      }
+      bar.hidden=state.activeSkills.length===0;
+    }
+    if(warningBox){
+      warningBox.replaceChildren();
+      state.skillWarnings.forEach(function(message){
+        var row=doc.createElement('div');row.className='nemo-skill-warning-row';
+        var text=doc.createElement('span');text.textContent=message;
+        var close=doc.createElement('button');close.type='button';close.className='nemo-skill-warning-close';close.textContent='×';close.setAttribute('aria-label','Ukryj ostrzeżenie');close.addEventListener('click',function(){row.remove();if(!warningBox.children.length)warningBox.hidden=true;});
+        row.append(text,close);warningBox.appendChild(row);
+      });
+      warningBox.hidden=state.skillWarnings.length===0;
+    }
+  }
+  async function disableSessionSkill(name,button){
+    if(typeof sessionId==='undefined'||!sessionId){toast('Brak aktywnej sesji.','err');return;}
+    if(button)button.disabled=true;
+    try{
+      var path='/api/sessions/'+encodeURIComponent(sessionId)+'/skills'+(name?'/'+encodeURIComponent(name):'');
+      var d=await fetchJSON(path,{method:'DELETE'});
+      applySessionSkills(d);
+    }catch(e){toast('Nie udało się wyłączyć skilla: '+e.message,'err');if(button)button.disabled=false;}
   }
   async function loadSkills(){
     try{
@@ -619,21 +596,40 @@
   function renderSkillsSection(){
     var list = $('#nemo-skills-list');
     if(!list) return;
-    list.innerHTML = '';
+    list.replaceChildren();
     state.skills.forEach(function(s){
       var item = doc.createElement('div');
       item.className = 'nemo-skill-list-item';
-      item.innerHTML = '<span class="nemo-skill-load" data-name="' + esc(s.name) + '" style="cursor:pointer;flex:1;">/' + esc(s.name) + '</span>'+
-        '<button class="nemo-skill-del small" data-name="' + esc(s.name) + '">Usuń</button>';
-      item.querySelector('.nemo-skill-del').onclick = function(){
-        deleteSkill(s.name);
+      var details = doc.createElement('div');
+      details.className = 'nemo-skill-list-details';
+      var load = doc.createElement('button');
+      load.type = 'button';
+      load.className = 'nemo-skill-load';
+      load.textContent = '/' + String(s.name || '');
+      load.setAttribute('data-name', String(s.name || ''));
+      var description = doc.createElement('span');
+      description.className = 'nemo-skill-list-description';
+      description.textContent = String(s.description || '');
+      details.append(load, description);
+      var remove = doc.createElement('button');
+      remove.type = 'button';
+      remove.className = 'nemo-skill-del small';
+      remove.textContent = 'Usuń';
+      remove.setAttribute('data-name', String(s.name || ''));
+      remove.onclick = function(){ deleteSkill(s.name); };
+      load.onclick = async function(){
+        try{
+          var full = await fetchJSON('/api/skills/' + encodeURIComponent(s.name));
+          var skill = full && full.skill ? full.skill : s;
+          var n = $('#nemo-skill-name'), d = $('#nemo-skill-description'), c = $('#nemo-skill-content');
+          if(n) n.value = skill.name || s.name || '';
+          if(d) d.value = skill.explicit_description || '';
+          // The editor is the source of truth for the complete Markdown document,
+          // including YAML frontmatter. body is only the parsed body without metadata.
+          if(c) c.value = (typeof skill.content === 'string' ? skill.content : (typeof skill.body === 'string' ? skill.body : (s.content || '')));
+        }catch(e){ toast('Nie udało się wczytać skilla: ' + e.message, 'err'); }
       };
-      var load = item.querySelector('.nemo-skill-load');
-      if(load) load.onclick = function(){
-        var n = $('#nemo-skill-name'), c = $('#nemo-skill-content');
-        if(n) n.value = s.name;
-        if(c) c.value = s.content || '';
-      };
+      item.append(details, remove);
       list.appendChild(item);
     });
   }
@@ -647,25 +643,34 @@
   async function saveSkillFromForm(){
     var nameInp = $('#nemo-skill-name');
     var contentInp = $('#nemo-skill-content');
+    var descriptionInp = $('#nemo-skill-description');
+    var saveBtn = $('#nemo-skill-save');
     var name = (nameInp && nameInp.value) ? nameInp.value.trim() : '';
     var content = (contentInp && contentInp.value) ? contentInp.value : '';
+    var description = (descriptionInp && descriptionInp.value) ? descriptionInp.value.trim() : '';
     if(!name) return toast('Podaj nazwę skilla', 'err');
-    if(!content) return toast('Podaj treść skilla', 'err');
+    if(!content.trim()) return toast('Podaj treść skilla', 'err');
+    if(saveBtn) saveBtn.disabled = true;
     try{
-      await fetchJSON('/api/skills', { method: 'POST', body: JSON.stringify({ name: name, content: content }) });
+      var result = await fetchJSON('/api/skills', { method: 'POST', body: JSON.stringify({ name: name, content: content, description: description }) });
+      if(!result || result.ok === false) throw new Error((result && result.error) || 'Serwer nie potwierdził zapisu.');
       await loadSkills();
-      if(nameInp) nameInp.value = '';
-      if(contentInp) contentInp.value = '';
-      toast('Zapisano skill: /' + esc(name));
-    }catch(e){ toast('Błąd zapisu skilla: ' + e, 'err'); }
+      // Keep the edited document in the form so the user can verify or continue editing it.
+      toast('Zapisano skill: /' + esc(name) + ' (pełna treść i YAML frontmatter).');
+    }catch(e){
+      var reason = e && e.message ? e.message : String(e);
+      toast('Nie zapisano skilla /' + esc(name) + ': ' + reason, 'err');
+    }finally{
+      if(saveBtn) saveBtn.disabled = false;
+    }
   }
   function buildSkillsSection(){
     // Reuse the existing form in Settings -> Skills. Do not inject duplicate IDs into MCP.
     var bSave = $('#nemo-skill-save'), bNew = $('#nemo-skill-new');
     if(bSave && !bSave.dataset.nemoWired){ bSave.dataset.nemoWired='1'; bSave.onclick = saveSkillFromForm; }
     if(bNew && !bNew.dataset.nemoWired){ bNew.dataset.nemoWired='1'; bNew.onclick = function(){
-      var n = $('#nemo-skill-name'), c = $('#nemo-skill-content');
-      if(n) n.value = ''; if(c) c.value = '';
+      var n = $('#nemo-skill-name'), d = $('#nemo-skill-description'), c = $('#nemo-skill-content');
+      if(n) n.value = ''; if(d) d.value = ''; if(c) c.value = '';
       if(n) n.focus();
     }; }
   }
@@ -684,100 +689,91 @@
   }
   function positionSkillsMenu(input){
     var menu = state.skillsMenu;
-    if(!menu) return;
+    if(!menu || !input || menu.style.display === 'none') return;
     var rect = input.getBoundingClientRect();
-    menu.style.left = rect.left + 'px';
-    menu.style.top = (rect.bottom + window.scrollY + 4) + 'px';
-    menu.style.width = Math.max(rect.width, 220) + 'px';
+    var viewportWidth = Math.max(0, window.innerWidth || doc.documentElement.clientWidth || 0);
+    var safeWidth = Math.max(0, viewportWidth - 16);
+    var width = Math.min(safeWidth, Math.max(Math.min(rect.width, safeWidth), Math.min(220, safeWidth)));
+    var left = Math.max(8, Math.min(rect.left, viewportWidth - 8 - width));
+    var maxHeight = Math.min(280, Math.max(120, rect.top - 16));
+    menu.style.position = 'fixed';
+    menu.style.left = left + 'px';
+    menu.style.right = 'auto';
+    menu.style.top = 'auto';
+    menu.style.bottom = Math.max(0, window.innerHeight - rect.top + 8) + 'px';
+    menu.style.width = width + 'px';
+    menu.style.minWidth = '0';
+    menu.style.maxWidth = safeWidth + 'px';
+    menu.style.maxHeight = maxHeight + 'px';
+    menu.style.overflowY = 'auto';
+    menu.style.overflowX = 'hidden';
+    menu.style.zIndex = '1900';
+  }
+  function currentSkillToken(input){
+    var value=input.value||'', pos=typeof input.selectionStart==='number'?input.selectionStart:value.length;
+    var before=value.slice(0,pos), tokens=before.split(/\s+/), token=tokens[tokens.length-1]||'';
+    if(!token.startsWith('/')) return null;
+    var prefix=before.slice(0,before.length-token.length);
+    var prior=prefix.trim().split(/\s+/).filter(Boolean);
+    var known=state.skills.map(function(skill){return '/'+String(skill.name||'').toLowerCase();});
+    if(prior.some(function(t){return !/^\/[a-z0-9_-]+$/i.test(t) || (known.indexOf(t.toLowerCase())<0 && t.toLowerCase()!=='/skill');})) return null;
+    return {token:token, start:pos-token.length, end:pos, prefix:prefix, suffix:value.slice(pos), filter:token.slice(1).toLowerCase()};
   }
   function showSkillsMenu(input){
-    var text = input.value || '';
-    var m = parseSkillCommand(text);
-    var menu = state.skillsMenu;
-    if(!menu) return;
-    if(!m || m.name.length === 0){
-      menu.style.display = 'none';
-      state.skillsHighlight = -1;
-      return;
+    var menu=state.skillsMenu, context=currentSkillToken(input);
+    if(!menu)return;
+    if(!context){menu.style.display='none';state.skillsHighlight=-1;return;}
+    var items=state.skills.filter(function(s){return String(s.name||'').toLowerCase().indexOf(context.filter)>=0;});
+    var priorTokens=context.prefix.trim().split(/\s+/).filter(Boolean);
+    var completingOff=priorTokens.length>0 && priorTokens[priorTokens.length-1].toLowerCase()==='/skill' && 'off'.indexOf(context.filter)===0;
+    if(state.activeSkills.length && ('skill off'.indexOf(context.token.toLowerCase())>=0 || context.token==='/' || completingOff )){
+      items.unshift({name:'skill off',description:'Wyłącza aktywne skille w tej sesji.',isOff:true});
     }
-    var filter = m.name;
-    var items = state.skills.filter(function(s){ return s.name.indexOf(filter) >= 0; });
-    menu.innerHTML = '';
-    if(items.length === 0){
-      menu.style.display = 'none';
-      state.skillsHighlight = -1;
-      return;
-    }
-    items.forEach(function(s, i){
-      var div = doc.createElement('div');
-      div.className = 'nemo-skill-item' + (i === state.skillsHighlight ? ' selected' : '');
-      div.textContent = '/' + esc(s.name);
-      div.setAttribute('data-name', s.name);
-      menu.appendChild(div);
+    menu.replaceChildren();
+    if(!items.length){menu.style.display='none';state.skillsHighlight=-1;return;}
+    items.forEach(function(skill,i){
+      var div=doc.createElement('div');div.className='nemo-skill-item'+(i===state.skillsHighlight?' selected':'');
+      div.setAttribute('data-name',skill.name);div.setAttribute('data-off',skill.isOff?'1':'0');
+      var name=doc.createElement('strong');name.className='nemo-skill-item-name';name.textContent='/'+skill.name;
+      var desc=doc.createElement('span');desc.className='nemo-skill-item-description';desc.textContent=skill.description||'Skill dostępny do użycia.';
+      div.append(name,desc);menu.appendChild(div);
     });
-    positionSkillsMenu(input);
-    menu.style.display = 'block';
+    menu.style.display='block';positionSkillsMenu(input);
   }
-  function hideSkillsMenu(){
-    var menu = state.skillsMenu;
-    if(menu) menu.style.display = 'none';
-    state.skillsHighlight = -1;
-  }
-  function pickSkill(name){
-    var input = $('#input');
-    if(!input) return;
-    input.value = '/' + esc(name) + ' ';
-    input.focus();
-    hideSkillsMenu();
+  function hideSkillsMenu(){var menu=state.skillsMenu;if(menu)menu.style.display='none';state.skillsHighlight=-1;}
+  function pickSkill(name,isOff){
+    var input=$('#input');if(!input)return;
+    var context=currentSkillToken(input);if(!context)return;
+    var replacement=isOff?'/skill off':'/'+name, start=context.start;
+    if(isOff && context.prefix.trim().split(/\s+/).slice(-1)[0]==='/skill'){
+      start=context.prefix.lastIndexOf('/skill');
+    }
+    input.value=input.value.slice(0,start)+replacement+' '+context.suffix;
+    var caret=start+replacement.length+1;input.focus();input.setSelectionRange(caret,caret);
+    hideSkillsMenu();input.dispatchEvent(new Event('input',{bubbles:true}));
   }
   function wireInputSkills(){
-    var input = $('#input');
-    if(!input) return;
-    input.addEventListener('input', function(){
-      showSkillsMenu(input);
-    });
-    input.addEventListener('keydown', function(e){
-      var menu = state.skillsMenu;
-      if(!menu || menu.style.display !== 'block') return;
-      if(e.key === 'Escape'){
-        hideSkillsMenu();
-        return;
+    var input=$('#input');if(!input)return;
+    input.addEventListener('input',function(){state.skillsHighlight=-1;showSkillsMenu(input);});
+    input.addEventListener('keydown',function(e){
+      var menu=state.skillsMenu;if(!menu||menu.style.display!=='block')return;
+      var items=menu.querySelectorAll('.nemo-skill-item');
+      if(e.key==='Escape'){hideSkillsMenu();return;}
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+        e.preventDefault();if(items.length){state.skillsHighlight=(state.skillsHighlight+(e.key==='ArrowDown'?1:-1)+items.length)%items.length;items.forEach(function(it,i){it.classList.toggle('selected',i===state.skillsHighlight);});}return;
       }
-      if(e.key === 'ArrowDown'){
-        e.preventDefault();
-        var items = menu.querySelectorAll('.nemo-skill-item');
-        if(items.length){
-          state.skillsHighlight = (state.skillsHighlight + 1) % items.length;
-          items.forEach(function(it, i){ it.classList.toggle('selected', i === state.skillsHighlight); });
-        }
-        return;
-      }
-      if(e.key === 'ArrowUp'){
-        e.preventDefault();
-        var items = menu.querySelectorAll('.nemo-skill-item');
-        if(items.length){
-          state.skillsHighlight = (state.skillsHighlight - 1 + items.length) % items.length;
-          items.forEach(function(it, i){ it.classList.toggle('selected', i === state.skillsHighlight); });
-        }
-        return;
-      }
-      if(e.key === 'Enter' || e.key === 'Tab'){
-        e.preventDefault();
-        var items = menu.querySelectorAll('.nemo-skill-item');
-        if(state.skillsHighlight >= 0 && items[state.skillsHighlight]){
-          pickSkill(items[state.skillsHighlight].getAttribute('data-name'));
-        } else if(items[0]){
-          pickSkill(items[0].getAttribute('data-name'));
-        }
-        return;
+      if(e.key==='Enter'||e.key==='Tab'){
+        e.preventDefault();var item=items[state.skillsHighlight>=0?state.skillsHighlight:0];
+        if(item)pickSkill(item.getAttribute('data-name'),item.getAttribute('data-off')==='1');
       }
     });
-    input.addEventListener('blur', function(){
-      setTimeout(hideSkillsMenu, 150);
-    });
-    input.addEventListener('focus', function(){
-      if(input.value && input.value.startsWith('/')) showSkillsMenu(input);
-    });
+    input.addEventListener('blur',function(){setTimeout(hideSkillsMenu,150);});
+    input.addEventListener('focus',function(){if(input.value&&input.value.indexOf('/')>=0)showSkillsMenu(input);});
+    if(!state.skillsMenuViewportBound){
+      state.skillsMenuViewportBound = true;
+      window.addEventListener('resize',function(){if(state.skillsMenu&&state.skillsMenu.style.display==='block')positionSkillsMenu(input);},{passive:true});
+      window.addEventListener('scroll',function(){if(state.skillsMenu&&state.skillsMenu.style.display==='block')positionSkillsMenu(input);},{passive:true,capture:true});
+    }
   }
 
   function wireEnvironmentPopover(){
@@ -1084,14 +1080,13 @@
     safe(wireAnalytics);
     safe(buildPlanPanel);
     safe(buildContextBar);
-    safe(buildPresetsBar);
     safe(buildSkillsSection);
     safe(buildSkillsMenu);
     safe(wireThinking);
     safe(wireInputSkills);
     safe(startContextTimer);
-    safe(loadPresets);
     safe(loadSkills);
+    if(typeof sessionId!=='undefined' && sessionId) loadSessionSkills(sessionId);
     win.NemoAddons = {
       onEvent: onEvent,
       showPlanDraft: showPlanDraft,
@@ -1100,8 +1095,10 @@
       renderPlan: renderPlan,
       setPlan: setPlan,
       clearPlan: function(){state.plan=null;state.planKey=null;state.planDismissed=false;renderPlan();},
-      loadPresets: loadPresets,
       loadSkills: loadSkills,
+      loadSessionSkills: loadSessionSkills,
+      clearSessionSkills: function(){state.activeSkills=[];state.skillWarnings=[];renderActiveSkills();},
+      applySessionSkills: applySessionSkills,
       refreshThinking: wireThinking,
       showApproval: showApproval,
       openRecipes: openBrowserRecipes,

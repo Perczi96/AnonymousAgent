@@ -1,2 +1,4 @@
 nanomuse @ https://github.com/nano-muse/nanoMuse/archive/refs/tags/v1.0.9.tar.gz
 cryptography>=42.0
+
+PyYAML>=6.0

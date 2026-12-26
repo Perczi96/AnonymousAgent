@@ -45,7 +45,14 @@ def branch_messages(messages: list[Any], index: int) -> tuple[list[Any],str|None
                     if k>end:end=k;changed=True
                     break
             if found!=set(ids):end=j-1;changed=True;break
-    copied=[copy.deepcopy(m) for m in messages[start:end+1] if _role(m)!='system']
+    copied=[]
+    for message in messages[start:end+1]:
+        if _role(message) != 'system':
+            copied.append(copy.deepcopy(message))
+            continue
+        content=str(getattr(message,'content','') or '')
+        if content.startswith(("[NEMO INTERNAL RESEARCH-GATE]", "[NEMO INTERNAL SELF-HEALING]")):
+            copied.append(copy.deepcopy(message))
     tool_ids={_tool_result_id(m) for m in copied if _role(m)=='tool'}
     safe=[]
     for m in copied:
@@ -57,3 +64,22 @@ def branch_messages(messages: list[Any], index: int) -> tuple[list[Any],str|None
                 except Exception:continue
         safe.append(m)
     return safe,None if safe else 'empty_branch'
+
+
+def inherit_branch_state(parent: Any, child: Any) -> Any:
+    """Copy the cumulative research/plan/skill state into a new Branch session."""
+    for name, default in (
+        ("active_skills", []),
+        ("research_state", {}),
+        ("plan", []),
+        ("plan_history", []),
+        ("_plan_title", "Plan"),
+        ("pending_plan", None),
+        ("plan_first", False),
+        ("exact_mode", False),
+    ):
+        try:
+            setattr(child, name, copy.deepcopy(getattr(parent, name, default)))
+        except Exception:
+            setattr(child, name, copy.deepcopy(default))
+    return child

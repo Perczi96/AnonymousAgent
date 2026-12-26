@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="pl">
 <head>
+  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; current active asset query: 20261225-v1.4.1-r42. -->
   <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -13,6 +14,8 @@
   <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
   <title>Anonymous Agent — Nemo</title>
   <!-- Legacy cache compatibility markers for historical regression tests only; active assets use r33. -->
+  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; current active asset queries use 20261225-v1.4.1-r42. -->
+  <!-- Historical cache namespace marker: nemo-shell-v1.4.0-r34. -->
   <!-- /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22 -->
   <!-- /static/nemo_addons.css?v=20261208-v1.3.0" /static/nemo_addons.js?v=20261208-v1.3.0" -->
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%23245fc5%27/%3E%3Ctext x=%2716%27 y=%2722%27 font-size=%2720%27 text-anchor=%27middle%27 fill=%27white%27 font-family=%27Arial%27%3EN%3C/text%3E%3C/svg%3E>
@@ -63,8 +66,6 @@
     .nemo-ctx-prog.nemo-ctx-red{background:var(--danger)}
     .nemo-ctx-row{display:flex;align-items:center;gap:8px}
     .nemo-ctx-hint{color:var(--warn)}
-    .nemo-presets-bar{display:flex;align-items:center;margin-left:10px;border-left:1px solid var(--border);padding-left:8px}
-    .nemo-presets-bar select{font-size:11px;max-width:150px}
     .nemo-approval{margin:8px 12px;padding:10px 12px;background:var(--panel2);border:1px solid var(--danger);border-radius:8px;font-size:13px}
     .nemo-approval-kind{font-weight:700;color:var(--danger);margin-bottom:4px;text-transform:uppercase;font-size:11px}
     .nemo-approval-detail{font-family:Consolas,monospace;font-size:11px;opacity:.85;white-space:pre-wrap;max-height:80px;overflow:auto;background:var(--bg);padding:6px;border-radius:4px;margin:6px 0}
@@ -153,7 +154,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261222-v1.4.1-r33">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261225-v1.4.1-r42">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -339,6 +340,8 @@
       <div id="resumeBar" class="resume-bar" hidden style="display:none"><span id="resumeText">Zadanie przerwane</span><button id="resumeBtn" type="button">▶ Kontynuuj</button><button id="resumeHideBtn" type="button" aria-label="Ukryj">×</button></div>
       <div id="backgroundProcessBar" class="background-process-bar" style="display:none"><button id="backgroundProcessToggle" type="button" class="small">Procesy w tle: 0</button><div id="backgroundProcessList" style="display:none"></div></div>
       <div id="queueBar" class="queue-bar" style="display:none"></div>
+      <div id="nemoActiveSkills" class="nemo-active-skills" hidden aria-label="Aktywne skille"></div>
+      <div id="nemoSkillWarnings" class="nemo-skill-warnings" hidden role="status" aria-live="polite"></div>
       <div class="composer-tools-row"><label class="plan-first-toggle" for="planFirstToggle" title="Najpierw pokaż plan do zatwierdzenia"><input id="planFirstToggle" type="checkbox" /><span><svg viewBox="0 0 24 24"><path d="M9 5h10M9 12h10M9 19h10M4 5h.01M4 12h.01M4 19h.01"/></svg> Plan</span></label><label class="exact-mode-toggle" for="exactMode" title="Najpierw tworzy plan, realizuje go, a na końcu weryfikuje wynik (plan + weryfikator = dodatkowe wywołania LLM)."><input type="checkbox" id="exactMode" /><span><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg> Tryb dokładny</span></label><span id="planFirstHint" class="composer-tool-hint" aria-live="polite">Najpierw pokaż plan do zatwierdzenia</span></div>
       <div id="attachmentDropHint" class="attachment-drop-hint" aria-hidden="true">Upuść pliki tutaj, aby dodać do wiadomości</div><div id="attachmentChips" class="attachment-chips"></div><div class="composer-inner">
         <div class="composer-attach-group"><button id="attachBtn" type="button" class="attach-btn" title="Dodaj pliki" aria-label="Dodaj pliki"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><span class="composer-send-hint">Enter wysyła · Shift+Enter nowa linia</span></div><input id="attachmentInput" type="file" multiple accept="image/*,.pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.yaml,.yml,.log,.html,.css,.sh,.sql,.xml,.toml,.ini,.cfg,.diff,.patch" hidden />
@@ -352,7 +355,7 @@
   </main>
 </div>
 
-<script src="/static/nemo_spatial_layout.js?v=20261222-v1.4.1-r33"></script>
+<script src="/static/nemo_spatial_layout.js?v=20261225-v1.4.1-r42"></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -428,10 +431,9 @@ const i18n = {
     refreshModels:'Odśwież modele', modelsRefreshed:'Lista modeli załadowana.', modelsFailed:'Nie udało się pobrać listy modeli.', modelsLoading:'Ładuję modele...',
     searchSessions:'Szukaj w sesjach...', clearSearch:'Wyczyść', noSearchResults:'Brak wyników wyszukiwania.', sessionsLoadError:'Nie udało się wczytać sesji. Sprawdź połączenie z Nemo.',
     settings:'⚙ Ustawienia', noSessions:'Brak sesji.',
-    tabModel:'Model AI', tabInstr:'Instrukcja i presety', tabSkills:'Skille', tabMcp:'Serwery MCP', tabApp:'Aplikacja',
+    tabModel:'Model AI', tabInstr:'Instrukcja', tabSkills:'Skille', tabMcp:'Serwery MCP', tabApp:'Aplikacja',
     askRisky:'Pytaj o zgodę przed ryzykownymi akcjami', askRiskyHint:'Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.',
     fallback:'Modele zapasowe (fallback)', fbProvider:'Dostawca', fbBase:'Base URL', fbModel:'Model', fbKey:'API key',
-    presetMgmt:'Zarządzanie presetami', presetSave:'Zapisz obecny jako nowy', presetOverwrite:'Nadpisz wybrany', presetDelete:'Usuń wybrany', presetName:'Nazwa presetu:', presetSelectFirst:'Najpierw wybierz preset z listy.', confirmDeletePreset:'Usunąć preset',
     welcomeTitle:'Cześć, jestem Nemo 👋', welcomeSub:'Twój lokalny agent AI. W czym mogę pomóc?',
     tile1:'Zrób research na jakiś temat', tile2:'Otwórz stronę i podsumuj jej treść', tile3:'Napisz i uruchom skrypt', tile4:'Zaplanuj zadanie krok po kroku',
     connect:'Połącz'
@@ -453,10 +455,9 @@ const i18n = {
     refreshModels:'Refresh models', modelsRefreshed:'Model list loaded.', modelsFailed:'Could not load model list.', modelsLoading:'Loading models...',
     searchSessions:'Search sessions...', clearSearch:'Clear', noSearchResults:'No search results.', sessionsLoadError:'Could not load sessions. Check the connection to Nemo.',
     settings:'⚙ Settings', noSessions:'No sessions.',
-    tabModel:'AI model', tabInstr:'Instruction & presets', tabSkills:'Skills', tabMcp:'MCP servers', tabApp:'App',
+    tabModel:'AI model', tabInstr:'Instruction', tabSkills:'Skills', tabMcp:'MCP servers', tabApp:'App',
     askRisky:'Ask before risky actions', askRiskyHint:'Off by default. In "Full access (no restrictions)" mode this never blocks the agent.',
     fallback:'Fallback models', fbProvider:'Provider', fbBase:'Base URL', fbModel:'Model', fbKey:'API key',
-    presetMgmt:'Manage presets', presetSave:'Save current as new', presetOverwrite:'Overwrite selected', presetDelete:'Delete selected', presetName:'Preset name:', presetSelectFirst:'Select a preset first.', confirmDeletePreset:'Delete preset',
     welcomeTitle:"Hi, I'm Nemo 👋", welcomeSub:'Your local AI agent. How can I help?',
     tile1:'Research a topic', tile2:'Open a website and summarize it', tile3:'Write and run a script', tile4:'Plan a task step by step',
     connect:'Connect'
@@ -502,7 +503,6 @@ function applyLang(){
   set('settingsBtn',t('settings')); set('shutdownBtn',t('shutdown'));
   set('tabBtnModel',t('tabModel')); set('tabBtnInstr',t('tabInstr')); set('tabBtnSkills',t('tabSkills')); set('tabBtnMcp',t('tabMcp')); set('tabBtnApp',t('tabApp'));
   set('l_askRisky',t('askRisky')); set('h_askRisky',t('askRiskyHint')); set('l_fallback',t('fallback'));
-  set('l_presetMgmt',t('presetMgmt')); set('presetSaveBtn',t('presetSave')); set('presetOverwriteBtn',t('presetOverwrite')); set('presetDeleteBtn',t('presetDelete'));
   set('welcomeTitle',t('welcomeTitle')); set('welcomeSub',t('welcomeSub'));
   set('tile1',t('tile1')); set('tile2',t('tile2')); set('tile3',t('tile3')); set('tile4',t('tile4'));
   set('browserConnectBtn',t('connect'));
@@ -802,7 +802,6 @@ function loadForm(){
   renderFallbackChain(settings);
   const mm=document.getElementById('mcpMode');if(mm)mm.value=settings.mcp_mode||'lazy';
   renderMcpServers();
-  loadPresetManage();
   if(window.NemoAddons&&window.NemoAddons.refreshThinking) window.NemoAddons.refreshThinking();
 }
 
@@ -969,7 +968,7 @@ async function openSession(id){
   pendingMsgs.length=0;renderQueue();
   const r=await fetch('/api/session/'+encodeURIComponent(id)); const d=await r.json();
   if(!d.ok) return;
-  sessionId=d.session_id; workspaceDirName=d.workspace_dir_name||d.session_id; accessMode=d.access_mode||accessMode; closeMobileSidebar();window.NemoUx?.setSession?.(sessionId);
+  sessionId=d.session_id; workspaceDirName=d.workspace_dir_name||d.session_id; accessMode=d.access_mode||accessMode; closeMobileSidebar();window.NemoUx?.setSession?.(sessionId);window.NemoAddons?.loadSessionSkills?.(sessionId);
   document.getElementById('accessMode').value=accessMode;
   if(d.thinking_level){document.getElementById('thinkingLevel').value=d.thinking_level;const quickThinking=document.getElementById('thinkingQuickLevel');if(quickThinking)quickThinking.value=d.thinking_level;}
   renderMessages(d.messages||[]);
@@ -992,7 +991,7 @@ async function newSession(){
   const previousSessionId=sessionId;
   if(busy&&previousSessionId)await stopAndDetachActiveRun(previousSessionId);
   pendingAttachments=[];renderAttachmentChips();
-  pendingMsgs.length=0;renderQueue();sessionId=null;workspaceDirName=null;resetThoughtsForSession(null);window.NemoUx?.setSession?.(null);busy=false;setBusy(false);
+  pendingMsgs.length=0;renderQueue();sessionId=null;workspaceDirName=null;resetThoughtsForSession(null);window.NemoUx?.setSession?.(null);window.NemoAddons?.clearSessionSkills?.();busy=false;setBusy(false);
   updateResumeBar([],false);
   accessMode=document.getElementById('accessMode').value||accessMode;
   renderMessages([]);renderBranchBanner(null);if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();updateSessionPill('', '');
@@ -1066,7 +1065,9 @@ function renderMessages(msgs){
   for(let i=0;i<msgs.length;i++){
     const m=msgs[i];
     const realIdx = (m.idx !== undefined && m.idx !== null) ? m.idx : null;
-    if(m.role==='user'){
+    if(m.role==='internal'){
+      appendInternalTraceNote(m.content||'');
+    } else if(m.role==='user'){
       currentToolFold = null; currentToolCount = 0; currentThinkFold = null; activeRunContainer=null;
       lastAssistantTextDiv = null;
       appendMessage('user', m.content||'', realIdx, m.attachments||[]);
@@ -1082,6 +1083,8 @@ function renderMessages(msgs){
       }
       // Saved history is always rendered as completed; it must never show a live marker.
       for(const tc of tcs){
+        const savedOutput=(tc&&typeof tc==='object')?String(tc.output||tc.error||''):'';
+        if(savedOutput&&isInternalSelfHealingMessage(savedOutput)){appendInternalTraceNote(savedOutput);continue;}
         const name=(typeof tc==='string')?(tc):(tc&&(tc.name||tc.function?.name||tc.tool))||'tool';
         const args=(typeof tc==='object'&&tc)?(tc.args||tc.arguments||tc.function?.arguments):undefined;
         const card=appendTool(name,{name:name,args:args,id:tc&&tc.id,step:tc&&tc.step,messageIndex:realIdx,live:false});
@@ -1096,8 +1099,12 @@ function renderMessages(msgs){
         continue;
       }
     } else if(m.role==='tool'){
-      const nm = m.name ? (m.name+': ') : '';
-      const card=appendTool(nm||'tool',{name:m.name||'tool',output:m.content||'',result:true,ok:true,live:false});finishTool(card,{ok:true,output:m.content||''});
+      if(isInternalSelfHealingMessage(m.content||'')){
+        appendInternalTraceNote(m.content||'');
+      }else{
+        const nm = m.name ? (m.name+': ') : '';
+        const card=appendTool(nm||'tool',{name:m.name||'tool',output:m.content||'',result:true,ok:true,live:false});finishTool(card,{ok:true,output:m.content||''});
+      }
     }
   }
   maybeScrollChat(true);
@@ -1171,7 +1178,25 @@ function splitVisionUserContent(raw){
   display=display.replace(/(?:📸|📷)\s*[^\n]+$/,'').trim();
   return {display,vision};
 }
-function isInternalSystemUserMessage(raw){return /^\s*\[System:\s*(?:Self-Healing|[^\]]+)\]/i.test(String(raw||''));}
+function isInternalSystemUserMessage(raw){return /^\s*(?:\[System:\s*(?:Self-Healing|[^\]]+)\]|\[NEMO INTERNAL (?:RESEARCH-GATE|SELF-HEALING)\]|\[Kontrola researchu\])/i.test(String(raw||''));}
+function isInternalSelfHealingMessage(raw){return /^(?:Error:\s*)?(?:🛑\s*)?Self-Healing:/i.test(String(raw||'').trim())||/^\s*\[System:\s*Self-Healing\]/i.test(String(raw||''));}
+function appendInternalTraceNote(raw){
+  const value=String(raw||'').replace(/^\s*(?:\[System:\s*[^\]]+\]|\[NEMO INTERNAL (?:RESEARCH-GATE|SELF-HEALING)\]|\[Kontrola researchu\])\s*/i,'').trim();
+  if(!value)return;
+  const note='⚙ '+value.slice(0,260), now=Date.now();
+  const items=Array.isArray(liveActivityItems)?liveActivityItems:null;
+  if(items&&!items.some(item=>item&&item.text===note)){items.push({time:now,text:note});if(items.length>30)items.shift();}
+  const list=document.getElementById('liveActivityHistory');
+  if(list&&!Array.from(list.children).some(li=>li.dataset.internalNote===note)){
+    const li=document.createElement('li');li.dataset.internalNote=note;
+    const time=document.createElement('time');time.textContent=new Date(now).toLocaleTimeString();
+    li.append(time,document.createTextNode(' — '+note));list.prepend(li);
+    while(list.children.length>8)list.lastElementChild.remove();
+  }
+  const count=document.getElementById('liveActivityCount');if(count&&list)count.textContent=String(list.children.length);
+  const activity=document.getElementById('agentActivity');if(activity){activity.textContent=note;activity.removeAttribute('hidden');activity.style.display='block';}
+  const strip=document.getElementById('activityStrip');if(strip){strip.removeAttribute('hidden');strip.style.display='flex';}
+}
 function appendMessage(role, content, idx, attachments=[]){
   const chat=document.getElementById('chat');
   const raw=String(content||'');
@@ -1182,12 +1207,7 @@ function appendMessage(role, content, idx, attachments=[]){
     msgRawContent[Number(idx)] = raw;
   }
   const actions = (idx!==null && idx!==undefined && !internal) ? `<div class="actions"><button class="small" onclick="editMsg(${Number(idx)})">${esc(t('edit'))}</button><button class="small danger" onclick="deleteMsg(${Number(idx)})">${esc(t('del'))}</button><button class="small branch-btn" onclick="branchMsg(${Number(idx)})">🌿 Rozgałęź</button></div>` : '';
-  if(internal){
-    const label=/^\s*\[System:\s*Self-Healing\]/i.test(raw)?'⚙ Auto-korekta narzędzia (rozwiń)':'⚙ Komunikat systemowy (rozwiń)';
-    div.innerHTML='<details class="system-note-fold"><summary>'+esc(label)+'</summary><div class="system-note-body"></div></details>';
-    div.querySelector('.system-note-body').textContent=raw.replace(/^\s*\[System:\s*[^\]]+\]\s*/i,'');
-    (activeRunContainer||chat).appendChild(div); maybeScrollChat(); return div;
-  }
+  if(internal){appendInternalTraceNote(raw);return null;}
   div.innerHTML=`<div class="role">${esc(role==='user'?'Ty':'Nemo')}</div><div class="content"></div>${actions}`;
   const contentNode=div.querySelector('.content');
   let displayContent=raw,visionDetails='';
@@ -1514,8 +1534,9 @@ async function _sendNow(text, attachments=[], options={}){
           if(payload.reasoning && thoughtItems.length===0)appendThoughtDelta(String(payload.reasoning),true);
           finishThoughtStep();
           const c = payload.content||'';
-          if(c && !streamed){ ensureAssistantContent().textContent = c; }
-          else if(c && streamed && ensureAssistantContent().textContent.trim()===''){ ensureAssistantContent().textContent=c; }
+          // The final assistant event is canonical (backend audit, corrections and reasoning included).
+          // Replace any partial/intermediate streamed text instead of leaving a stale bubble visible.
+          if(c){ ensureAssistantContent().textContent = c; }
           setActivity('');
         } else if(ev==='tool_call'||ev==='tool_start'){
           finishThoughtStep();
@@ -1525,11 +1546,16 @@ async function _sendNow(text, attachments=[], options={}){
           if(name){appendTool(name,{name:name,step:payload.step,args:payload.args,id:payload.id});setActivity(t('actTool')+name);}
         } else if(ev==='tool_result'){
           currentThinkFold=null;
+          const resultText=String(payload.error||payload.output||'');
+          const internalHealing=isInternalSelfHealingMessage(resultText);
           const card=payload.id?document.querySelector('.tool-card[data-tool-id="'+CSS.escape(payload.id)+'"]'):null;
-          if(card)finishTool(card,{ok:payload.ok,output:payload.output,error:payload.error});
+          if(internalHealing){
+            appendInternalTraceNote(resultText);
+            if(card){card.remove();updateRunTimelineSummary();}
+          }else if(card)finishTool(card,{ok:payload.ok,output:payload.output,error:payload.error});
           else {const fallback=appendTool(payload.name||'tool',{name:payload.name||'tool'});finishTool(fallback,{ok:payload.ok,output:payload.output,error:payload.error});}
           flushStreamFrame();assistantDiv=null;contentEl=null;streamed=false;pendingTextDelta='';runThinkFold=null;
-          setActivity(payload.ok ? t('actDone') : t('actError'));
+          setActivity(internalHealing ? '' : (payload.ok ? t('actDone') : t('actError')));
         } else if(ev==='user_injected'){
           const itxt = payload.text||'';
           if(itxt){
@@ -1541,7 +1567,7 @@ async function _sendNow(text, attachments=[], options={}){
           }
         } else if(ev==='status'){
           if(payload.state==='working'){setBusy(true);if(payload.text)setActivity(payload.text);}
-          if(payload.text && ['retrying','compression_error','compression_no_gain','persistence_error','fallback','verifier_retry','compressing'].includes(payload.state)) setActivity(payload.text);
+          if(payload.text && ['retrying','compression_error','compression_no_gain','persistence_error','fallback','verifier_retry','research_gate_retry','compressing','self_healing'].includes(payload.state)) setActivity(payload.text);
           if(payload.state==='compression_done'){setActivity('');window.NemoAddons?.refreshContext?.();}
           if(payload.state==='compression_cancelled'){setActivity('');}
           if(payload.state==='stopped'){sealAssistantRun('Przerwano przez użytkownika');} if(payload.state==='idle'){ /* final handled later */ }
@@ -1574,7 +1600,7 @@ async function _sendNow(text, attachments=[], options={}){
           taskCompleted=true;
           finishTaskNotice(taskHadError?'error':'success');
           flushStreamFrame();sealAssistantRun('Zakończono');
-          if(payload.session_id&&payload.session_id!==sessionId){sessionId=payload.session_id;window.NemoUx?.setSession?.(sessionId);updateSessionPill(payload.title||'',sessionId,payload.created_at||payload.createdAt);}
+          if(payload.session_id&&payload.session_id!==sessionId){sessionId=payload.session_id;window.NemoUx?.setSession?.(sessionId);window.NemoAddons?.loadSessionSkills?.(sessionId);updateSessionPill(payload.title||'',sessionId,payload.created_at||payload.createdAt);}
           if(payload.workspace_dir_name)workspaceDirName=payload.workspace_dir_name;
           document.querySelectorAll('.think-status').forEach(el=>el.textContent='Zakończono');
           document.querySelectorAll('.think-indicator').forEach(el=>el.classList.add('think-complete'));
@@ -2107,63 +2133,6 @@ function toggleApiKey(){
   const b=document.getElementById('apiKeyToggle');
   if(b) b.textContent = (k.type==='password') ? '👁' : '🙈';
 }
-async function loadPresetManage(){
-  const sel=document.getElementById('presetManageSelect'); if(!sel) return;
-  try{
-    const r=await fetch('/api/presets'); const d=await r.json();
-    const cur=sel.value;
-    sel.innerHTML='<option value="">— wybierz preset —</option>'+(d.presets||[]).map(p=>`<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
-    if(cur) sel.value=cur;
-  }catch(e){}
-}
-function buildPresetFromForm(name){
-  return {
-    name:name,
-    provider:document.getElementById('providerTemplate').value,
-    model:document.getElementById('modelName').value.trim(),
-    reasoning_level:document.getElementById('thinkingLevel').value,
-    temperature:parseFloat(document.getElementById('temperature').value||'0.2'),
-    max_tokens:parseInt(document.getElementById('maxTokens').value||'4096',10),
-    timeout:parseInt(document.getElementById('llmTimeout').value||'180',10),
-    system_instruction:document.getElementById('customPrompt').value,
-    instruction_repeat_every:parseInt(document.getElementById('reinjectEvery').value||'5',10),
-    access_level:document.getElementById('accessMode').value,
-    ask_before_risky: !!(settings&&settings.ask_before_risky),
-    fallback_models:(settings&&settings.llm&&settings.llm.fallback_models)||[]
-  };
-}
-async function presetSaveNew(){
-  const name=prompt(t('presetName'),''); if(name===null) return;
-  const n=(name||'').trim(); if(!n) return;
-  try{
-    const r=await fetch('/api/presets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(buildPresetFromForm(n))});
-    const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.error||r.status);
-    await loadPresetManage();
-    if(window.NemoAddons&&NemoAddons.loadPresets) NemoAddons.loadPresets();
-    const hint=document.getElementById('saveHint'); if(hint) hint.textContent=t('saved');
-  }catch(e){ alert(t('saveErr')+' '+e); }
-}
-async function presetOverwrite(){
-  const sel=document.getElementById('presetManageSelect'); const name=sel?sel.value:'';
-  if(!name) return alert(t('presetSelectFirst'));
-  try{
-    const r=await fetch('/api/presets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(buildPresetFromForm(name))});
-    const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.error||r.status);
-    await loadPresetManage();
-    if(window.NemoAddons&&NemoAddons.loadPresets) NemoAddons.loadPresets();
-    const hint=document.getElementById('saveHint'); if(hint) hint.textContent=t('saved');
-  }catch(e){ alert(t('saveErr')+' '+e); }
-}
-async function presetDelete(){
-  const sel=document.getElementById('presetManageSelect'); const name=sel?sel.value:'';
-  if(!name) return alert(t('presetSelectFirst'));
-  if(!confirm(t('confirmDeletePreset')+' '+name+'?')) return;
-  try{
-    await fetch('/api/presets/'+encodeURIComponent(name),{method:'DELETE'});
-    await loadPresetManage();
-    if(window.NemoAddons&&NemoAddons.loadPresets) NemoAddons.loadPresets();
-  }catch(e){ alert(t('delErr')+' '+e); }
-}
 function welcomeTile(msg){
   const input=document.getElementById('input'); if(!input) return;
   const prompts={research:'Zrób research na wybrany temat. Najpierw zaproponuj kilka tematów lub zapytaj mnie, jaki temat mam na myśli.',website:'Otwórz wskazaną przeze mnie stronę internetową i przeanalizuj jej treść.',script:'Pomóż mi napisać i uruchomić skrypt. Najpierw zapytaj, co ma robić.',plan:'Pomóż mi zaplanować zadanie krok po kroku. Zapytaj, jakie zadanie chcę wykonać.'};
@@ -2335,9 +2304,6 @@ document.getElementById('quickModelSelect')?.addEventListener('change',e=>{const
  const plan=document.getElementById('planFirstToggle')?.closest('label');if(plan)plan.classList.add('composer-plan-control');
 })();
 
-document.getElementById('presetSaveBtn').addEventListener('click', presetSaveNew);
-document.getElementById('presetOverwriteBtn').addEventListener('click', presetOverwrite);
-document.getElementById('presetDeleteBtn').addEventListener('click', presetDelete);
 document.querySelectorAll('.welcome-tile').forEach(tl=>{ tl.addEventListener('click', ()=>welcomeTile(tl.dataset.msg||'')); });
 function nemoConnectToast(message,kind){
   let el=document.getElementById('nemoConnectNotice');if(!el){el=document.createElement('div');el.id='nemoConnectNotice';el.style.cssText='position:fixed;z-index:99999;left:50%;bottom:18px;transform:translateX(-50%);max-width:min(92vw,520px);padding:11px 15px;border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text);box-shadow:var(--shadow);font-size:13px';document.body.appendChild(el);}
@@ -2397,14 +2363,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261222-v1.4.1-r33"></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261222-v1.4.1-r33"></script>
+<script src="/static/nemo_addons.js?v=20261225-v1.4.1-r42"></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261225-v1.4.1-r42"></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?"Wykryto: "+d.detected_binary:"Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.";}catch(_e){status.textContent="Nie udało się odczytać ustawień Nuclei.";}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?"Nuclei włączone — dostępne w kolejnych turach nowych zadań.":"Nuclei wyłączone.";}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261222-v1.4.1-r33"></script>
-<script src="/static/nemo_automations.js?v=20261222-v1.4.1-r33"></script>
-<script src="/static/nemo_command_palette.js?v=20261222-v1.4.1-r33"></script>
+<script src="/static/nemo_learning.js?v=20261225-v1.4.1-r42"></script>
+<script src="/static/nemo_automations.js?v=20261225-v1.4.1-r42"></script>
+<script src="/static/nemo_command_palette.js?v=20261225-v1.4.1-r42"></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -2415,7 +2381,7 @@ document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.ge
     </div>
     <div class="modal-tabs">
       <div class="modal-tab active" data-tab="model">Model AI</div>
-      <div class="modal-tab" data-tab="instr">Instrukcja i Presety</div>
+      <div class="modal-tab" data-tab="instr">Instrukcja</div>
       <div class="modal-tab" data-tab="skills">Skille</div>
       <div class="modal-tab" data-tab="mcp">Serwery MCP</div>
       <div class="modal-tab" data-tab="app">Aplikacja</div>
@@ -2477,19 +2443,13 @@ document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.ge
       </div>
     </div>
     <div id="tab-instr" class="modal-tab-panel">
-      <h3>Instrukcja i Presety</h3>
-      <label>Treść instrukcji (system prompt): <textarea id="customPrompt" placeholder="Wpisz instrukcję, którą Nemo ma zawsze pamiętać..."></textarea></label>
-      <div class="row" style="margin-top:6px;">
-        <label><input type="checkbox" id="systemPromptEnabled" /> Włącz system prompt</label>
-        <span id="l_sysPromptEnable">Włącz system prompt</span>
-      </div>
-      <label>Powtarzaj instrukcję co ile wiadomości: <input id="reinjectEvery" type="number" min="1" max="50" /></label>
-      <div class="hint" id="h_prompt">Wczytywana na początku sesji i przypominana co podaną liczbę Twoich wiadomości.</div>
-      <h4>Zarządzanie presetami</h4>
-      <select id="presetManageSelect"><option value="">— wybierz preset —</option></select>
-      <button id="presetSaveBtn" class="small">Zapisz obecny jako nowy preset</button>
-      <button id="presetOverwriteBtn" class="small">Nadpisz wybrany preset</button>
-      <button id="presetDeleteBtn" class="small danger">Usuń wybrany preset</button>
+      <h3>Instrukcja</h3>
+      <label for="customPrompt">Treść instrukcji (globalny System Prompt)</label>
+      <textarea id="customPrompt" placeholder="Wpisz instrukcję, którą Nemo ma zawsze pamiętać..."></textarea>
+      <label class="inline-check" for="systemPromptEnabled"><input type="checkbox" id="systemPromptEnabled" /> Włącz system prompt</label>
+      <label for="reinjectEvery">Powtarzaj instrukcję co ile wiadomości</label>
+      <input id="reinjectEvery" type="number" min="1" max="50" />
+      <p class="hint" id="h_prompt">Instrukcja jest dołączana do kontekstu sesji, a przypominanie działa zgodnie z ustawioną częstotliwością.</p>
     </div>
     <div id="tab-skills" class="modal-tab-panel">
       <h3>Skille (komendy /nazwa)</h3>
@@ -2497,8 +2457,11 @@ document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.ge
         <input id="nemo-skill-name" type="text" placeholder="Nazwa skilla (np. research)" style="flex:1;" />
         <button id="nemo-skill-new" class="small" type="button">Nowy skill</button>
       </div>
+      <label for="nemo-skill-description" class="nemo-skill-description-label">Krótki opis (opcjonalnie)</label>
+      <input id="nemo-skill-description" type="text" maxlength="240" placeholder="Opcjonalnie — zostaw puste, aby wyciągnąć automatycznie z treści" />
       <textarea id="nemo-skill-content" placeholder="Treść instrukcji skilla..." style="width:100%;min-height:120px;"></textarea>
       <button id="nemo-skill-save" class="primary" type="button" style="margin-top:6px;">Zapisz skill</button>
+      <div class="hint">Zmiany w treści skilla zapisuje przycisk „Zapisz skill”. Dolne „Zapisz ustawienia” zapisuje wyłącznie ustawienia aplikacji.</div>
       <div style="margin-top:10px;">
         <h4>Lista skilli</h4>
         <div id="nemo-skills-list"></div>

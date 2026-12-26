@@ -9,7 +9,7 @@ def test_desktop_launcher_is_portable_and_supports_both_linux_venvs():
     assert '"$DIR/.venv/bin/python"' in launcher
     assert '"$PYTHON" -m venv "$DIR/.venv"' in launcher
     assert '"$PY" -m pip install -r "$DIR/requirements.txt"' in launcher
-    assert "/home/pinokio" not in launcher and "/home/mint" not in launcher
+    assert "/home/user" not in launcher and "/home/user" not in launcher
 
 
 def test_desktop_launcher_remains_executable_and_uses_local_chromium():

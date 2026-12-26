@@ -186,7 +186,7 @@ async def main() -> int:
 
             # sprawdz presence kluczowych elementow feature packa
             selectors = [
-                "#nemo-plan", "#nemo-ctx-bar", "#nemo-preset-select",
+                "#nemo-plan", "#nemo-ctx-bar", "#nemo-skills-menu",
                 "#nemo-skills-menu", "#input", "#chat", "#thinkingLevel",
             ]
             for sel in selectors:
@@ -203,7 +203,6 @@ async def main() -> int:
             # kliknij w kilka interaktywnych elementow, zeby wywalac fetch i ewentualne bledy
             clicks = [
                 ("#thinkingLevel", "zmien poziom myslenia"),
-                ("#nemo-preset-select", "otworz preset dropdown"),
                 ("#nemo-ctx-compress", "przycisk kompresji kontekstu"),
             ]
             for sel, desc in clicks:

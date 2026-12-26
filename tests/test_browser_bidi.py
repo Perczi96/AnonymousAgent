@@ -396,7 +396,7 @@ def test_bidi_screenshot_endpoint_returns_detected_mime_and_dimensions(monkeypat
         try:
             app = app_server.create_app()
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
                 response = await client.get("/api/browser/screenshot?quality=65&full_page=false")
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("application/json")

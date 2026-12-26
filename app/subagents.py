@@ -342,7 +342,12 @@ class SubagentRunTool(BaseTool):
             return ToolResult(output="Subagenci są wyłączone. Wykonaj to zadanie bezpośrednio w głównym wątku.")
         if not str(task).strip():
             return ToolResult.fail("Podaj konkretne zadanie dla subagenta.")
-        selected = mode if mode in ("readonly", "research", "staging_files") else self.default_mode
+        allowed_modes = ("readonly", "research", "staging_files")
+        if mode is not None and mode not in allowed_modes:
+            return ToolResult.fail("Nieznany mode. Dozwolone: readonly, research, staging_files.")
+        selected = mode if mode is not None else self.default_mode
+        if selected not in allowed_modes:
+            return ToolResult.fail("Nieprawidłowy domyślny mode subagenta. Dozwolone: readonly, research, staging_files.")
         try:
             result = await self.runner(str(title or "Podzadanie")[:100], str(task)[:12000], selected, paths or [])
             return ToolResult(output=str(result)[:12000])

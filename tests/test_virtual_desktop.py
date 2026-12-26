@@ -168,17 +168,19 @@ def test_desktop_http_lan_pin_and_local_access(tmp_path, monkeypatch):
     old_hash = network.get('pin_hash', '')
     try:
         network['pin_hash'] = ''
-        lan = TestClient(create_app(), client=('192.168.1.77', 45678))
+        lan = TestClient(create_app(), base_url='http://127.0.0.1:8765', client=('192.168.1.77', 45678), headers={'Host':'127.0.0.1:8765'})
         response = lan.get('/api/desktop/state')
         assert response.status_code == 403
         assert 'PIN' in response.json()['error']
-        local = TestClient(create_app(), client=('127.0.0.1', 45678))
+        local = TestClient(create_app(), base_url='http://127.0.0.1:8765', client=('127.0.0.1', 45678), headers={'Host':'127.0.0.1:8765'})
         response = local.get('/api/desktop/state')
         assert response.status_code == 200
         assert response.json()['enabled'] is False
-        with lan.websocket_connect('/api/desktop/live-stream') as ws:
-            message = ws.receive_json()
-            assert message['code'] == 4403
+        from starlette.websockets import WebSocketDisconnect
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with lan.websocket_connect('/api/desktop/live-stream',headers={'Host':'127.0.0.1:8765','Origin':'http://127.0.0.1:8765'}):
+                pass
+        assert exc.value.code == 4403
     finally:
         network['pin_hash'] = old_hash
 
@@ -191,11 +193,13 @@ def test_desktop_http_and_ws_reject_bad_lan_auth(monkeypatch):
     old_hash=network.get('pin_hash','')
     try:
         network['pin_hash']='test-hash-not-a-secret'
-        client=TestClient(create_app(),client=('192.168.1.78',45679))
+        client=TestClient(create_app(),base_url='http://127.0.0.1:8765',client=('192.168.1.78',45679),headers={'Host':'127.0.0.1:8765'})
         assert client.get('/api/desktop/state').status_code==401
-        with client.websocket_connect('/api/desktop/live-stream') as ws:
-            message=ws.receive_json()
-            assert message['code']==4401
+        from starlette.websockets import WebSocketDisconnect
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect('/api/desktop/live-stream',headers={'Host':'127.0.0.1:8765','Origin':'http://127.0.0.1:8765'}):
+                pass
+        assert exc.value.code == 4401
     finally:
         network['pin_hash']=old_hash
 

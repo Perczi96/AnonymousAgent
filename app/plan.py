@@ -21,7 +21,13 @@ def normalize_plan(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not isinstance(s,dict): continue
         sid=str(s.get("id") or s.get("step_id") or f"step-{i+1}")
         text=str(s.get("text") or s.get("name") or "").strip()
-        out.append({"id":sid,"text":text,"status":normalize_status(s.get("status"))})
+        item = {"id":sid,"text":text,"status":normalize_status(s.get("status"))}
+        evidence = s.get("evidence")
+        if isinstance(evidence, str) and evidence.strip():
+            item["evidence"] = evidence.strip()[:4000]
+        elif isinstance(evidence, list):
+            item["evidence"] = [str(x)[:1000] for x in evidence[:20] if str(x).strip()]
+        out.append(item)
     return out
 
 def mark_plan_started(plan: list[dict[str, Any]]) -> bool:
@@ -62,11 +68,7 @@ def _resolve_step(plan: list[dict[str,Any]], identifier: Any) -> int | None:
 
 class PlanUpdateTool(BaseTool):
     name: str="plan_update"
-    description: str=("Update an active checklist. Batch updates/done_steps can change several steps in one call; prefer one batch call over one call per step. "
-        "Use only for meaningful status changes; work-tool progress is auto-synced. Step aliases: step_id/id/step/step_index/index. "
-        "Statuses: pending/in_progress/done/retry/failed/skipped; aliases completed/complete/finished, running/active, error. "
-        "Never mark a step done until its deliverable is verified from a real tool result or read-back. "
-        "Do not create a new ad-hoc plan unless Plan mode is enabled or the user explicitly asks for a checklist; primarily update an approved plan.")
+    description: str = "Update approved plans. Do not create a new ad-hoc plan unless Plan mode is enabled or an active skill/complex task requires it; primarily update an approved plan; verify deliverables before done."
     parameters: dict[str,Any]={
       "type":"object","properties":{
         "title":{"type":"string"}, "action":{"type":"string","enum":["update","replace","create"]},
@@ -78,18 +80,38 @@ class PlanUpdateTool(BaseTool):
       },"additionalProperties":False
     }
     risk: RiskLevel=RiskLevel.SAFE
-    def __init__(self,on_update:Callable[[str,list[dict[str,Any]]],None],get_plan:Callable[[],list[dict[str,Any]]]|None=None,**kw:Any):
-        super().__init__(**kw); self._on_update=on_update; self._get_plan=get_plan
+    def __init__(self,on_update:Callable[[str,list[dict[str,Any]]],None],get_plan:Callable[[],list[dict[str,Any]]]|None=None,on_replace:Callable[[list[dict[str,Any]],str],None]|None=None,**kw:Any):
+        super().__init__(**kw); self._on_update=on_update; self._get_plan=get_plan; self._on_replace=on_replace
     def _identifier(self,obj:dict[str,Any])->Any:
         for key in ("step_id","id","step","step_index","index"):
             if key in obj: return obj[key]
         return None
     async def execute(self,title:str="",steps:Optional[list]=None,action:str="update",updates:Optional[list]=None,done_steps:Optional[list]=None,status:Any=None,step_id:Any=None,id:Any=None,step:Any=None,step_index:Any=None,index:Any=None,**kw:Any)->ToolResult:
         current=normalize_plan((self._get_plan() if self._get_plan else []) or [])
+        reason = str(kw.get("reason") or "").strip()
+        if not reason:
+            for group in (steps, updates):
+                if isinstance(group, list):
+                    reason = next((str(x.get("reason") or "").strip() for x in group if isinstance(x, dict) and x.get("reason")), "")
+                    if reason:
+                        break
+        reason = reason[:500]
+        # Unknown statuses are rejected explicitly instead of silently becoming pending.
+        status_values = []
+        if status is not None: status_values.append(status)
+        for group in (steps, updates):
+            if isinstance(group, list):
+                status_values.extend(x.get("status") for x in group if isinstance(x, dict) and "status" in x)
+        for raw_status in status_values:
+            normalized = str(raw_status or "").strip().lower().replace("-", "_").replace(" ", "_")
+            if STATUS_ALIASES.get(normalized, normalized) not in VALID_STATUSES:
+                return ToolResult.fail(f"Nieznany status kroku: {raw_status}. Dozwolone: {', '.join(VALID_STATUSES)}.")
         # Legacy full-list creation/replacement remains supported.
         if isinstance(steps,list) and steps and (action in ("create","replace") or any(isinstance(x,dict) and ("text" in x or "name" in x) for x in steps)):
             plan=normalize_plan(steps)
             if not plan: return ToolResult.fail("Brak kroków. Przykład: plan_update(steps=[{id:'step-1',text:'...',status:'pending'}]).")
+            if action == "replace" and current and self._on_replace:
+                self._on_replace(current, reason)
             self._on_update(title or "Plan",plan)
             return ToolResult(output=f"Plan zaktualizowany ({len(plan)} kroków)")
         plan=current
@@ -124,6 +146,12 @@ class PlanUpdateTool(BaseTool):
             if "status" not in item: errors.append(str(ident)); continue
             plan[idx]["status"]=st
             if item.get("text") or item.get("name"):plan[idx]["text"]=str(item.get("text") or item.get("name")).strip()
+            if "evidence" in item:
+                evidence = item.get("evidence")
+                if isinstance(evidence, str):
+                    plan[idx]["evidence"] = evidence.strip()[:4000]
+                elif isinstance(evidence, list):
+                    plan[idx]["evidence"] = [str(x)[:1000] for x in evidence[:20] if str(x).strip()]
             changed+=1
         if changed:
             self._on_update(title or "Plan",plan)

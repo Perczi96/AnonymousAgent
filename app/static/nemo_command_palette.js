@@ -43,7 +43,7 @@
       }, () => document.querySelector('#takeoverInlineBtn.taken-over') ? 'PRZEJĘTA' : 'NEMO', 'sterowanie ręczne'),
       makeCommand('Ustawienia', 'Ustawienia', () => window.openSettings?.('model')),
       addSettingsTab('Model AI', 'model'),
-      addSettingsTab('Instrukcja i Presety', 'instr'),
+      addSettingsTab('Instrukcja', 'instr'),
       addSettingsTab('Skille', 'skills'),
       addSettingsTab('Serwery MCP', 'mcp'),
       addSettingsTab('Pamięć', 'memory'),

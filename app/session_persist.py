@@ -208,11 +208,14 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "custom_prompt": getattr(sess, "custom_prompt", ""),
             "reinject_every": getattr(sess, "reinject_every", 5),
             "plan": getattr(sess, "plan", []) or [],
+            "plan_history": copy.deepcopy(getattr(sess, "plan_history", []) or [])[-20:],
+            "research_state": copy.deepcopy(getattr(sess, "research_state", {}) or {}),
             "plan_first": bool(getattr(sess, "plan_first", False)),
             "exact_mode": bool(getattr(sess, "exact_mode", False)),
             "pending_plan": getattr(sess, "pending_plan", None),
             "attachments": getattr(sess, "attachments", []) or [],
             "branch_meta": getattr(sess, "branch_meta", None),
+            "active_skills": [copy.deepcopy(x) for x in (getattr(sess, "active_skills", []) or []) if isinstance(x, dict)],
             "workspace_dir_name": getattr(sess, "workspace_dir_name", None) or getattr(getattr(sess, "workspace", None), "name", None) or str(sess.session_id),
             "interrupted": bool(getattr(sess, "interrupted", False)),
             "last_usage": getattr(sess, "last_usage", {}) or {},
@@ -239,7 +242,17 @@ def load_session_data(root: Path, session_id: str) -> Optional[dict[str, Any]]:
     if not path.exists():
         return None
     try:
-        return sanitize_text_tree(json.loads(path.read_text(encoding="utf-8")))
+        data = sanitize_text_tree(json.loads(path.read_text(encoding="utf-8")))
+        if isinstance(data, dict):
+            # Ignore obsolete preset metadata in memory only; never rewrite legacy files on load.
+            data.pop("active_preset_id", None)
+            data.pop("active_preset_instruction", None)
+            data.pop("active_preset", None)
+            data.pop("preset_id", None)
+            from app.research_state import normalize_research_state
+            data.setdefault("research_state", normalize_research_state(None))
+            data.setdefault("plan_history", [])
+        return data
     except Exception:
         return None
 

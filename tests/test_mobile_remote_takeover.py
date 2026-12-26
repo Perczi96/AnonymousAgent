@@ -139,11 +139,11 @@ def test_lan_without_pin_is_403_and_loopback_is_allowed(monkeypatch):
     monkeypatch.setattr(server, "LAN_PIN_TRIES", {})
     _fake_router(monkeypatch)
     app = server.create_app()
-    lan = TestClient(app, client=("192.168.1.55", 50000))
-    local = TestClient(app, client=("127.0.0.1", 50000))
+    lan = TestClient(app, base_url="http://127.0.0.1:8765", client=("192.168.1.55", 50000))
+    local = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
     blocked = lan.get("/api/browser/remote/state")
     assert blocked.status_code == 403
-    assert "wymaga ustawienia kodu PIN" in blocked.json()["error"]
+    assert "PIN-u lokalnie" in blocked.json()["error"]
     assert local.get("/api/browser/remote/state").status_code == 200
     assert local.post("/api/browser/remote/action", json={
         "action": "key", "payload": {"key": "Enter"},
@@ -160,7 +160,7 @@ def test_lan_with_valid_pin_can_use_remote_endpoints(monkeypatch):
     }})
     monkeypatch.setattr(server, "LAN_PIN_TRIES", {})
     _fake_router(monkeypatch)
-    client = TestClient(server.create_app(), base_url="https://nemo.test",
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765",
                         client=("192.168.1.55", 50000))
     assert client.post("/api/lan-auth", json={"pin": pin}).status_code == 200
     assert client.get("/api/browser/remote/state").status_code == 200
@@ -174,7 +174,7 @@ def test_active_unpaused_agent_blocks_remote_action_with_409(monkeypatch):
     monkeypatch.setattr(server, "ACTIVE_CHATS", {
         "session-x": {"task": SimpleNamespace(done=lambda: False), "paused": False},
     })
-    client = TestClient(server.create_app(), client=("127.0.0.1", 50000))
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
     response = client.post("/api/browser/remote/action", json={
         "session_id": "session-x", "action": "click", "payload": {"x": 10, "y": 10},
     })
@@ -186,7 +186,7 @@ def test_remote_type_value_is_not_logged_or_returned(monkeypatch, caplog):
     monkeypatch.setattr(server.settings_store, "data", {"app_network": {"pin_hash": ""}})
     _fake_router(monkeypatch)
     value = "fixture-input-not-secret"
-    client = TestClient(server.create_app(), client=("127.0.0.1", 50000))
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
     response = client.post("/api/browser/remote/action", json={
         "action": "type", "payload": {"text": value},
     })

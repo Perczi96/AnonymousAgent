@@ -20,7 +20,7 @@ STAMP = datetime(2026, 12, 5, 2, 45, 12).timestamp()
 NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d+)?$")
 
 
-def test_clean_plan_completion_closes_pending_in_progress_and_retry_only():
+def test_clean_final_never_auto_completes_unverified_plan_steps():
     plan = [
         {"id": "1", "status": "pending"},
         {"id": "2", "status": "in_progress"},
@@ -29,8 +29,9 @@ def test_clean_plan_completion_closes_pending_in_progress_and_retry_only():
         {"id": "5", "status": "skipped"},
         {"id": "6", "status": "done"},
     ]
-    assert auto_complete_plan_on_clean_final(plan, "Gotowe.") is True
-    assert [step["status"] for step in plan] == ["done", "done", "done", "failed", "skipped", "done"]
+    original = [step["status"] for step in plan]
+    assert auto_complete_plan_on_clean_final(plan, "Gotowe.") is False
+    assert [step["status"] for step in plan] == original
 
 
 @pytest.mark.parametrize("flags", [
@@ -46,16 +47,13 @@ def test_plan_is_not_closed_after_interruption_stop_error_or_empty_final(flags):
     assert plan[0]["status"] == "in_progress"
 
 
-def test_text_and_successful_terminate_paths_both_finalize_plan_but_stop_does_not():
+def test_final_and_terminate_paths_do_not_auto_complete_plan():
     src = Path("app/nemo_session.py").read_text(encoding="utf-8")
-    assert "if auto_complete_plan_on_clean_final(self.plan, final_text, interrupted=self.interrupted, stopped=_cancelled())" in src
+    assert "auto_complete_plan_on_clean_final(self.plan" not in src
     terminate_block = src[src.index('if getattr(result, "stop", False) or name == "terminate":'):]
     terminate_block = terminate_block[:terminate_block.index("if replan_after_takeover:")]
     assert 'name == "terminate" and bool(getattr(result, "ok", False))' in terminate_block
-    assert "auto_complete_plan_on_clean_final(self.plan, clean_text, interrupted=False, stopped=False)" in terminate_block
-    cancel_block = src[src.index("if _cancelled():", src.index("for tc_index, tc in enumerate(tool_calls):")):]
-    cancel_block = cancel_block[:cancel_block.index("name = getattr(tc, \"name\"")]
-    assert "auto_complete_plan_on_clean_final" not in cancel_block
+    assert "auto_complete_plan_on_clean_final" not in terminate_block
 
 
 def test_plan_title_renderer_does_not_duplicate_plan_prefix():
@@ -245,7 +243,7 @@ def test_new_session_api_returns_and_persists_timestamp_workspace_name(tmp_path,
     assert opened.status_code == 200 and opened.json()["workspace_dir_name"] == name
 
 
-def test_ad_hoc_plan_created_with_plan_first_off_closes_on_text_and_terminate():
+def test_ad_hoc_plan_created_with_plan_first_off_stays_open_without_step_evidence():
     from app.plan import PlanUpdateTool
     from nanomuse.tools import Terminate
 
@@ -261,14 +259,14 @@ def test_ad_hoc_plan_created_with_plan_first_off_closes_on_text_and_terminate():
         return current
 
     text_plan = new_ad_hoc_plan()
-    assert auto_complete_plan_on_clean_final(text_plan, "Strona została utworzona i zweryfikowana.")
-    assert [step["status"] for step in text_plan] == ["done", "done"]
+    assert auto_complete_plan_on_clean_final(text_plan, "Strona została utworzona i zweryfikowana.") is False
+    assert [step["status"] for step in text_plan] == ["pending", "pending"]
 
     terminate_plan = new_ad_hoc_plan()
     terminate_result = asyncio.run(Terminate().execute(status="success", summary="Strona gotowa."))
     assert terminate_result.ok and terminate_result.stop
-    assert auto_complete_plan_on_clean_final(terminate_plan, terminate_result.output, interrupted=False, stopped=False)
-    assert [step["status"] for step in terminate_plan] == ["done", "done"]
+    assert auto_complete_plan_on_clean_final(terminate_plan, terminate_result.output, interrupted=False, stopped=False) is False
+    assert [step["status"] for step in terminate_plan] == ["pending", "pending"]
 
     stopped_plan = new_ad_hoc_plan()
     assert not auto_complete_plan_on_clean_final(stopped_plan, "Zatrzymano.", interrupted=True, stopped=True)

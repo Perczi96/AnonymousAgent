@@ -126,9 +126,11 @@ def test_self_healing_user_messages_are_system_folds_without_user_actions():
     ui=Path('app/ui.html').read_text()
     assert 'function isInternalSystemUserMessage(raw)' in ui
     assert "div.className='msg '+(internal?'system-note'" in ui
-    assert "system-note-fold" in ui
-    assert "(activeRunContainer||chat).appendChild(div); maybeScrollChat(); return div;" in ui
-    assert 'Auto-korekta narzędzia (rozwiń)' in ui
+    assert "appendInternalTraceNote" in ui
+    assert "if(internal){appendInternalTraceNote(raw);return null;}" in ui
+    assert "NEMO INTERNAL SELF-HEALING" in ui or "SELF-HEALING" in ui
+    assert "system-note-fold" not in ui
+    assert 'Auto-korekta narzędzia (rozwiń)' not in ui
 
 
 def test_composer_context_pill_is_inside_toolbar_and_has_no_empty_container():

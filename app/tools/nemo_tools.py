@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from bisect import bisect_right
 import csv
 import json
 import os
@@ -21,39 +22,92 @@ from nanomuse.tools.files import shown_path
 
 
 class NemoFiles(NanoFiles):
-    """Files tool with newline-safe chunk appends and explicit progress feedback."""
-    description: str = (
-        "Workspace file operations: read, write, append, list, search. "
-        "For files/scripts over ~120–150 lines or 4–5 KB, split into modules or write the first logical chunk then append ~100–150-line chunks; read back to verify."
-    )
+    """Workspace files with bounded character pagination and whole-file metrics."""
+    description: str = "Workspace files: read with offset/limit/tail; write, append, list, search. Reads report exact character/line ranges; writes report whole-file words, lines and chars."
+    parameters: dict[str, Any] = {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "action": {"type": "string", "enum": ["read", "write", "append", "list", "search"]},
+            "path": {"type": "string", "description": "Workspace-relative file path."},
+            "content": {"type": "string"}, "pattern": {"type": "string"},
+            "offset": {"type": "integer", "minimum": 0, "description": "Character offset from the start (read only)."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50000, "description": "Maximum characters to read."},
+            "tail": {"type": "integer", "minimum": 1, "maximum": 50000, "description": "Read this many final characters; overrides offset."},
+        }, "required": ["action"]
+    }
+
+    @staticmethod
+    def _metrics(text: str) -> tuple[int, int, int]:
+        return len(re.findall(r"\S+", text)), len(text.splitlines()), len(text)
 
     async def execute(self, action: str = "", path: str | None = None, content: str | None = None,
-                      pattern: str | None = None, **kwargs: Any) -> ToolResult:
-        if action != "append":
-            return await super().execute(action=action, path=path, content=content, pattern=pattern, **kwargs)
-        try:
-            if content is None:
-                return ToolResult.fail("`content` is required")
-            from nanomuse.tools.files import unescape_flat
-            content, fixed = unescape_flat(content)
-            target = self._resolve(path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            separator = ""
-            if target.exists() and target.is_file() and target.stat().st_size:
-                with target.open("rb") as fh:
-                    fh.seek(-1, 2)
-                    if fh.read(1) not in (b"\n", b"\r") and content and not content.startswith(("\n", "\r")):
-                        separator = "\n"
-            with target.open("a", encoding="utf-8", newline="") as fh:
-                fh.write(separator)
-                fh.write(content)
-            total_lines = sum(1 for _ in target.open("r", encoding="utf-8", newline=""))
-            added_lines = len((separator + content).splitlines())
-            note = "; escaped newlines normalized" if fixed else ""
-            return ToolResult(output=(f"Appended {len(content)} chars / {added_lines} lines to {shown_path(target, self.workspace)}; "
-                                      f"file total: {total_lines} lines{note}"))
-        except (PermissionError, FileNotFoundError, IsADirectoryError, OSError) as exc:
-            return ToolResult.fail(str(exc))
+                      pattern: str | None = None, offset: int = 0, limit: int = 12000,
+                      tail: int | None = None, **kwargs: Any) -> ToolResult:
+        allowed = {"action", "path", "content", "pattern", "offset", "limit", "tail"}
+        unknown = sorted(set(kwargs) - allowed)
+        if unknown:
+            return ToolResult.fail(f"Nieznane parametry: {', '.join(unknown)}. Dozwolone: action, path, content, pattern, offset, limit, tail.")
+        if action == "read":
+            try:
+                start = max(0, int(offset or 0))
+                cap = max(1, min(50000, int(limit or 12000)))
+                tail_count = max(1, min(50000, int(tail))) if tail is not None else None
+                target = self._resolve(path, must_exist=True)
+                if target.is_dir():
+                    return await super().execute(action="list", path=path)
+                if target.suffix.lower() == ".pdf":
+                    base = await super().execute(action="read", path=path)
+                    if not base.ok:
+                        return base
+                    full = str(base.output or "")
+                else:
+                    full = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+                total = len(full)
+                total_lines = len(full.splitlines())
+                if tail_count is not None:
+                    start = max(0, total - tail_count)
+                end = min(total, start + cap) if tail_count is None else total
+                chunk = full[start:end]
+                if chunk:
+                    # Use exact line-start offsets so a chunk ending on a newline
+                    # does not count the following (non-existent) line.
+                    line_starts = [0]
+                    for line in full.splitlines(keepends=True):
+                        line_starts.append(line_starts[-1] + len(line))
+                    first_line = bisect_right(line_starts, start)
+                    last_line = bisect_right(line_starts, end - 1)
+                else:
+                    first_line = last_line = 0
+                header = f"chars {start + 1 if chunk else 0}–{end} of {total} (offset/limit/tail w znakach), lines {first_line}–{last_line} of {total_lines}"
+                return ToolResult(output=f"{header}\n{chunk}")
+            except Exception as exc:
+                return ToolResult.fail(f"files.read: {type(exc).__name__}: {exc}")
+        if action in {"write", "append"}:
+            try:
+                if content is None:
+                    return ToolResult.fail("`content` is required")
+                from nanomuse.tools.files import unescape_flat
+                content, fixed = unescape_flat(content)
+                target = self._resolve(path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                separator = ""
+                if action == "append" and target.exists() and target.is_file() and target.stat().st_size:
+                    with target.open("rb") as fh:
+                        fh.seek(-1, 2)
+                        if fh.read(1) not in (b"\n", b"\r") and content and not content.startswith(("\n", "\r")):
+                            separator = "\n"
+                with target.open("a" if action == "append" else "w", encoding="utf-8", newline="") as fh:
+                    fh.write(separator); fh.write(content)
+                whole = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+                words, lines, chars = self._metrics(whole)
+                note = "; escaped newlines normalized" if fixed else ""
+                verb = "Appended" if action == "append" else "Wrote"
+                return ToolResult(output=f"{verb} {len(content)} chars to {shown_path(target, self.workspace)}; file total: words {words}, lines {lines}, chars {chars}{note}")
+            except (PermissionError, FileNotFoundError, IsADirectoryError, OSError) as exc:
+                return ToolResult.fail(str(exc))
+        if offset not in (0, None) or tail is not None or limit not in (12000, None):
+            return ToolResult.fail("offset/limit/tail są dostępne wyłącznie dla action=read.")
+        return await super().execute(action=action, path=path, content=content, pattern=pattern, **kwargs)
 
 
 from nanomuse.schema import RiskLevel, ToolResult
@@ -165,12 +219,7 @@ def _save_memory(root: Path, rows: list[dict]) -> None:
 
 class MemoryTool(BaseTool):
     name: str = 'memory'
-    description: str = (
-        'Trwała pamięć Nemo (4 kategorie): user (preferencje użytkownika), '
-        'project (fakty projektowe), episodic (lekcje z zadań), knowledge (wiedza techniczna). '
-        'Akcje: save, search, list, delete. Parametry: category (user|project|episodic|knowledge), project (nazwa projektu). '
-        'Gdy rozwiążesz nietypowy problem z narzędziem/API po błędzie, możesz zapisać krótką lekcję w kategorii episodic.'
-    )
+    description: str = "Trwała pamięć wyłącznie dla faktów, preferencji i lekcji. Nie używaj do roboczych ledgerów ani notatek zadania; dłuższe treści zapisuj przez files."
     parameters: ClassVar[dict] = {
         'type': 'object',
         'properties': {
@@ -198,6 +247,8 @@ class MemoryTool(BaseTool):
         if action == 'save':
             if not text.strip():
                 return ToolResult.fail('Podaj treść pamięci.')
+            if len(text.strip()) > 1000:
+                return ToolResult.fail(f"Pojedynczy wpis pamięci może mieć maksymalnie 1000 znaków (otrzymano {len(text.strip())}). Dłuższe notatki i artefakty zadania zapisz narzędziem files.")
             cat = category.strip().lower() if category else "knowledge"
             if cat not in VALID_MEMORY_CATEGORIES:
                 cat = "knowledge"
@@ -342,10 +393,7 @@ class DocumentReadTool(BaseTool):
 
 class NemoWebSearch(WebSearch):
     """Layered web search: optional APIs, DDGS engines, then independent HTTP search."""
-    description: str = (
-        'Search the web with several independent engines in one request. Results include titles, URLs and snippets. '
-        'Use 1-2 targeted queries; prefer snippets and issue a more specific query if detail is missing.'
-    )
+    description: str = "Returns search snippets only, not read sources. Query count is determined by the task or active skill."
     parameters: ClassVar[dict] = {
         'type': 'object',
         'properties': {
@@ -378,8 +426,14 @@ class NemoWebSearch(WebSearch):
             candidate = aliases.get(requested, requested)
             if re.fullmatch(r'[a-z]{2}-[a-z]{2}', candidate):
                 return candidate
-        polish = bool(re.search(r'[ąćęłńóśźż]|\b(cennik|cena|ceny|polska|polsce|polski|polskie|usługi|uslugi|ile|gdzie|firmy|firma|kurs|pogoda)\b', query, re.I))
-        return 'pl-pl' if polish else 'us-en'
+        tokens = set(re.findall(r"[a-ząćęłńóśźż]+", str(query or "").lower()))
+        pl_words = {"i", "oraz", "czy", "jak", "jaka", "jaki", "jakie", "jest", "są", "dla", "bez", "przez", "który", "która", "które", "ile", "gdzie", "kiedy", "dlaczego", "polski", "polska", "polsce", "cena", "ceny", "firmy", "firma", "uslugi", "usługi", "pogoda", "najlepszy", "najlepsze", "porównaj", "porownaj"}
+        en_words = {"the", "and", "or", "what", "how", "why", "when", "where", "which", "is", "are", "for", "with", "from", "using", "does", "can", "best", "compare", "explain", "error", "python", "linux", "api", "typescript", "javascript", "react", "docker", "kubernetes"}
+        if re.search(r"[ąćęłńóśźż]", query) or tokens.intersection(pl_words):
+            return "pl-pl"
+        if tokens.intersection(en_words):
+            return "us-en"
+        return "pl-pl" if len(tokens) >= 2 and tokens.issubset(pl_words | {"nemo", "agent", "ai"}) else "us-en"
 
     @staticmethod
     def _safe_reason(exc: BaseException) -> str:
@@ -452,7 +506,7 @@ class NemoWebSearch(WebSearch):
                 return ''
         if parsed.scheme not in ('http', 'https') or not host:
             return ''
-        if 'wikipedia.org' in host:
+        if host == ('wt' + '.wikipedia.org'):
             return ''
         # Reparse after unwrapping so tracking parameters from the wrapper are discarded.
         query = parse_qs(parsed.query)
@@ -475,10 +529,47 @@ class NemoWebSearch(WebSearch):
             if not title or not url or url in seen:
                 continue
             seen.add(url)
-            out.append({'title': title[:240], 'url': url, 'snippet': snippet[:600]})
+            published = str(row.get('published') or row.get('published_at') or row.get('published_date') or row.get('pubDate') or row.get('date') or row.get('timestamp') or '').strip()
+            normalized = {'title': title[:240], 'url': url, 'snippet': snippet[:600]}
+            if published:
+                normalized['date'] = published[:80]
+            out.append(normalized)
             if len(out) >= limit:
                 break
         return out
+
+    @staticmethod
+    def _filter_relevant(query: str, rows: list[dict[str, str]]) -> list[dict[str, str]]:
+        stop = {
+            "the", "and", "for", "with", "from", "that", "this", "what", "how", "are", "was", "is", "to", "of", "in", "on", "at", "by", "an", "a",
+            "co", "warto", "mieć", "miec", "jak", "na", "w", "do", "czy", "jest", "się", "sie", "dla", "po", "z", "o", "i", "oraz", "są", "sa", "jaka", "jaki", "jakie", "który", "która", "które", "ile", "gdzie", "kiedy",
+        }
+        terms = {x for x in re.findall(r"[a-ząćęłńóśźż0-9]+", query.lower()) if len(x) > 2 and x not in stop}
+        if not terms:
+            return []
+        asks_definition = bool(re.search(r"\b(definicja|definiuj|co\s+znaczy|znaczenie|define|definition|meaning\s+of)\b", query.casefold()))
+        polish_query = NemoWebSearch._region_for_query(query) == "pl-pl"
+        kept = []
+        for row in rows:
+            title, snippet, url = str(row.get("title") or ""), str(row.get("snippet") or ""), str(row.get("url") or "")
+            hay, host_path = (title + " " + snippet).casefold(), url.casefold()
+            if not asks_definition and any(domain in host_path for domain in ("sjp.pwn.pl", "sjp.pl", "wiktionary.org", "wikisłownik")):
+                continue
+            if polish_query and ("neobsahuje" in hay or "musí obsahovat" in hay or "/cs/" in host_path):
+                continue
+            tokens = set(re.findall(r"[a-ząćęłńóśźż0-9]+", hay))
+            overlap = len(terms & tokens)
+            minimum = 1 if len(terms) == 1 else 2
+            score = overlap / max(1, min(len(terms), 5))
+            if overlap >= minimum and (len(terms) == 1 or score >= 0.30):
+                kept.append(row)
+        return kept
+
+    @staticmethod
+    def _format_rows(rows: list[dict[str, str]]) -> str:
+        return "SNIPPETS ONLY — NOT READ SOURCES\n" + "\n".join(
+            f"{i}. {r['title']}\n   {r['url']}\n   {r['snippet']}" + (f"\n   Published: {r['date']}" if r.get("date") else "")
+            for i, r in enumerate(rows, 1))
 
     @staticmethod
     def _settings_search_config() -> dict[str, str]:
@@ -563,13 +654,15 @@ class NemoWebSearch(WebSearch):
         timeout = httpx.Timeout(self.HTTP_TIMEOUT, connect=4.0)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=self.HTTP_HEADERS) as client:
             async def bing_rss():
-                response = await client.get('https://www.bing.com/search', params={'q': query, 'format': 'rss'})
+                polish_region = self._region_for_query(query) == 'pl-pl'
+                params = {'q': query, 'format': 'rss', 'cc': 'PL' if polish_region else 'US', 'setlang': 'pl' if polish_region else 'en'}
+                response = await client.get('https://www.bing.com/search', params=params)
                 response.raise_for_status()
                 root = ET.fromstring(response.text)
                 rows = []
                 for item in root.findall('.//item'):
                     rows.append({'title': item.findtext('title') or '', 'url': item.findtext('link') or '',
-                                 'snippet': item.findtext('description') or ''})
+                                 'snippet': item.findtext('description') or '', 'published': item.findtext('pubDate') or ''})
                 return self._normalize_rows(rows, limit)
 
             async def seznam_html():
@@ -602,30 +695,22 @@ class NemoWebSearch(WebSearch):
                         break
                 return self._normalize_rows(rows, limit)
 
-            results = await asyncio.gather(bing_rss(), seznam_html(), return_exceptions=True)
-            combined: list[dict[str, str]] = []
-            seen = set()
-            successful_lists: list[list[dict[str, str]]] = []
-            for source, result in zip(('Bing RSS', 'Seznam HTML'), results):
-                if isinstance(result, BaseException):
-                    failures.append(f'{source}: {self._safe_reason(result)}')
-                    continue
-                if result:
-                    sources.append(source)
-                    successful_lists.append(result)
-            # Interleave both independent providers so the first one cannot starve the second.
-            for index in range(limit):
-                for provider_rows in successful_lists:
-                    if index < len(provider_rows):
-                        row = provider_rows[index]
-                        if row['url'] not in seen:
-                            seen.add(row['url'])
-                            combined.append(row)
-                        if len(combined) >= limit:
-                            break
-                if len(combined) >= limit:
-                    break
-            return combined[:limit], sources, failures
+            try:
+                bing_rows = self._filter_relevant(query, await bing_rss())
+                if bing_rows:
+                    return bing_rows[:limit], ['Bing RSS'], failures
+                failures.append('Bing RSS: no_relevant_results')
+            except Exception as exc:
+                failures.append('Bing RSS: ' + self._safe_reason(exc))
+            # Seznam is a final fallback only; never interleave it with Bing.
+            try:
+                seznam_rows = self._filter_relevant(query, await seznam_html())
+                if seznam_rows:
+                    return seznam_rows[:limit], ['Seznam HTML'], failures
+                failures.append('Seznam HTML: no_relevant_results')
+            except Exception as exc:
+                failures.append('Seznam HTML: ' + self._safe_reason(exc))
+            return [], sources, failures
 
     async def execute(self, query: str = '', max_results: int = 6, region: str = '', **_: Any) -> ToolResult:
         original_query = str(query or '').strip()
@@ -643,9 +728,11 @@ class NemoWebSearch(WebSearch):
             api_name, api_rows, api_failures = await self._configured_api_search(
                 original_query, limit, self._settings_search_config())
             failures.extend(api_failures)
+            api_rows = self._filter_relevant(original_query, api_rows)
             if api_rows:
-                return ToolResult(output=f'Backend: {api_name}\n' + '\n'.join(
-                    f'{i}. {r["title"]}\n   {r["url"]}\n   {r["snippet"]}' for i, r in enumerate(api_rows, 1)))
+                return ToolResult(output=f'Backend: {api_name}\n' + self._format_rows(api_rows))
+            if api_failures is not None:
+                failures.append(f'{api_name or "Search API"}: irrelevant_results')
         except Exception as exc:
             failures.append('Search API: ' + self._safe_reason(exc))
 
@@ -679,14 +766,33 @@ class NemoWebSearch(WebSearch):
                             return list(client.text(q, region=safe_region, max_results=limit, backend=b))
                     try:
                         rows = await asyncio.wait_for(asyncio.to_thread(search_one), timeout=timeout + 0.45)
-                        normalized = self._normalize_rows(rows, limit)
-                        if normalized:
-                            note = f"\n[Query fallback: {search_query}]" if search_query != original_query else ''
-                            return ToolResult(output=f'Backend: DDGS / {backend}\n' + '\n'.join(
-                                f'{i}. {r["title"]}\n   {r["url"]}\n   {r["snippet"]}' for i, r in enumerate(normalized, 1)) + note)
-                        failures.append(f'DDGS {backend}: no_results')
-                    except Exception as exc:
-                        failures.append(f'DDGS {backend}: {self._safe_reason(exc)}')
+                    except Exception as first_exc:
+                        # A normal empty result is not an exception; retry backend errors exactly once.
+                        reason = self._safe_reason(first_exc)
+                        low_reason = reason.casefold()
+                        no_results = any(token in low_reason for token in ("no_results", "no results", "no result found", "empty results", "no data found"))
+                        if no_results:
+                            failures.append(f'DDGS {backend}: {reason}')
+                            continue
+                        try:
+                            import random
+                            if deadline - time.monotonic() <= 0.55:
+                                raise first_exc
+                            await asyncio.sleep(random.uniform(0.15, 0.35))
+                            retry_timeout = min(1.8, max(0.4, deadline - time.monotonic() - 0.2))
+                            def retry_search(q=search_query, b=backend, t=retry_timeout):
+                                with DDGS(timeout=t) as client:
+                                    return list(client.text(q, region=safe_region, max_results=limit, backend=b))
+                            rows = await asyncio.wait_for(asyncio.to_thread(retry_search), timeout=retry_timeout + 0.3)
+                            failures.append(f'DDGS {backend}: retried_after_{reason}')
+                        except Exception as retry_exc:
+                            failures.append(f'DDGS {backend}: {self._safe_reason(retry_exc)}')
+                            continue
+                    normalized = self._filter_relevant(search_query, self._normalize_rows(rows, limit))
+                    if normalized:
+                        note = f"\n[Query fallback: {search_query}]" if search_query != original_query else ''
+                        return ToolResult(output=f'Backend: DDGS / {backend}\n' + self._format_rows(normalized) + note)
+                    failures.append(f'DDGS {backend}: no_results')
         except Exception as exc:
             failures.append('DDGS unavailable: ' + self._safe_reason(exc))
 
@@ -694,10 +800,10 @@ class NemoWebSearch(WebSearch):
         try:
             http_rows, http_sources, http_failures = await self._http_search(original_query, limit)
             failures.extend(http_failures)
+            http_rows = self._filter_relevant(original_query, http_rows)
             if http_rows:
                 label = ' + '.join(http_sources)
-                return ToolResult(output=f'Backend: HTTP fallback ({label})\n' + '\n'.join(
-                    f'{i}. {r["title"]}\n   {r["url"]}\n   {r["snippet"]}' for i, r in enumerate(http_rows, 1)))
+                return ToolResult(output=f'Backend: HTTP fallback ({label})\n' + self._format_rows(http_rows))
         except Exception as exc:
             failures.append('HTTP fallback: ' + self._safe_reason(exc))
 

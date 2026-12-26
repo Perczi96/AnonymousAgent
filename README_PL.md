@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.4.1**
+**Wersja: 1.4.2**
 
 Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
@@ -14,7 +14,7 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 
 ## Co wyróżnia Nemo?
 
-Wersja 1.4.1 rozwija fundament v1.3.0 o lokalne automatyzacje zarządzane przez REST, wielokrotnego użytku Browser Recipes dla CDP/BiDi, izolowany Virtual Desktop X11/Xvfb, opcjonalny skaner Nuclei, stabilniejszy Live Preview i mobilne Remote Takeover, mocniejsze zabezpieczenia przeglądarki oraz ochronę kontekstu i sesji. Rejestr runtime zawiera **36 narzędzi**.
+Wersja 1.4.2 wprowadza trwałe Skille z YAML i obsługą wielu aktywnych skilli, silnik `/deep-research` z backendowym Task Ledgerem, kumulatywną bramką jakości źródeł i audytem researchu, dedykowaną zakładkę Instrukcja oraz mocniejszą ochronę HTTP, WebSocket, CSRF/CSWSH, walidację Host i zabezpieczenia LAN PIN. Rejestr runtime zachowuje **36 bazowych narzędzi** (maksymalnie dwa dodatkowe narzędzia opt-in).
 
 | Funkcja | Co robi |
 |---|---|
@@ -25,6 +25,10 @@ Wersja 1.4.1 rozwija fundament v1.3.0 o lokalne automatyzacje zarządzane przez 
 | **Izolowani Subagenci + Diff Gate** | Delegowanie przez `subagent_run` z profilami `readonly`, `research` i `staging_files`. Zmiany plików powstają w odizolowanej kopii, są pokazywane jako diff z migawką SHA-256 i trafiają do workspace dopiero po zatwierdzeniu. |
 | **Lokalna Analityka** | Podsumowania wydajności, KPI, wykresy i tabele dla 24 godzin, 7 lub 30 dni. Zapisywane są wyłącznie metadane — bez promptów i wyników narzędzi. |
 | **Audytowalne Wnioski i zasady** | Analiza sesji na żądanie, dowody przy każdej propozycji oraz jawne zatwierdzanie, edycja lub odrzucanie odwracalnych zasad. Nic nie aktywuje się samodzielnie. |
+| **Persistent Skills v2 — trwałe Skille** | Aktywne skille są zapisane w sesji i weryfikowane SHA-256; można łączyć wiele skilli, używać `/skill off`, walidować YAML frontmatter i edytować opis oraz pełny YAML w Ustawieniach. Aktywne skille są widoczne jako usuwalne chipy, a autocomplete `/` otwiera się nad kompozytorem. |
+| **Rzetelny research `/deep-research`** | Backendowy Task Ledger, kumulatywna bramka jakości źródeł, deduplikacja URL-i Subagentów, trwałość stanu przez kompresję i Branch oraz stopka audytu researchu w Śladzie. |
+| **Instrukcja** | Osobna zakładka Instrukcja i jawna hierarchia: system/bezpieczeństwo, bieżąca instrukcja użytkownika, aktywny Skill, zatwierdzone zasady. Starsze sesje i ustawienia pozostają kompatybilne. |
+| **Bezpieczeństwo HTTP, WebSocket i LAN** | Walidacja Host dla wszystkich tras API, kontrola Origin/Referer i Fetch Metadata przeciw CSRF/CSWSH, blokada zdalnego API bez PIN-u i ograniczenie zdalnej zmiany PIN-u. |
 | **Lekki odczyt Browser CDP Pro** | Istniejące `browser_read_page` obsługuje tryby `outline`, `ax`, `scope` i `diff`; na badanych stronach zużywa 56–98% mniej tokenów i oznacza treść WWW jako niezaufaną. |
 | **Wielowarstwowy web_search** | Opcjonalne API Tavily, Brave Search lub SearXNG, pojedyncze silniki DDGS, a następnie niezależne fallbacki Bing RSS i Seznam HTML. |
 | **Okno aplikacji + pełne PWA** | Domyślne okno UI `--app=`, przełącznik zwykłej karty w Ustawieniach, instalowalne zasoby PWA i przywoływanie karty przeglądarki roboczej podczas przejęcia kontroli. |
@@ -50,9 +54,13 @@ Wersja 1.4.1 rozwija fundament v1.3.0 o lokalne automatyzacje zarządzane przez 
 | **Paleta poleceń i układ przestrzenny** | Paleta poleceń, układ przestrzenny, panel Myśli, dopracowany kompozytor i logo maski Nemo. |
 | **Launcher Linux Desktop** | Uruchamianie lokalnego serwera i dedykowanego okna Chromium przez `start_nemo_desktop.sh`. |
 
+## Instrukcje i Skille
+
+Nemo ma niezależną zakładkę **Instrukcja**. Hierarchia instrukcji jest jawna: **System/Bezpieczeństwo → bieżąca instrukcja użytkownika → aktywny Skill → zatwierdzone zasady**. Skille można trwale aktywować dla sesji, łączyć, edytować wraz z YAML frontmatter i przekazywać Subagentom z filtrowanymi zasadami.
+
 ## Architektura i granica atrybucji
 
-Nemo wykorzystuje **nanoMuse** (`nanomuse==1.0.9`) jako zależność runtime — m.in. dla podstawowych komponentów agenta, typów wiadomości i schematów, integracji narzędzi, połączeń z LLM oraz interfejsów polityki Sentinel. Nemo nie jest tylko przemalowanym interfejsem nanoMuse: projekt rozwija własną warstwę aplikacyjną, przeglądarkową, orkiestracyjną, kontekstową, załączników, bezpieczeństwa i UI, w tym:
+Nemo wykorzystuje **nanoMuse** (`nanomuse==1.0.9`, GNU GPL-3.0-or-later) jako zależność runtime — m.in. dla podstawowych komponentów agenta, typów wiadomości i schematów, integracji narzędzi, połączeń z LLM oraz interfejsów polityki Sentinel. Nemo nie jest tylko przemalowanym interfejsem nanoMuse: projekt rozwija własną warstwę aplikacyjną, przeglądarkową, orkiestracyjną, kontekstową, załączników, bezpieczeństwa i UI, w tym:
 
 - lekki silnik przeglądarki CDP w `app/tools/browser_cdp.py`, z obsługą iframe, oraz natywny WebDriver BiDi dla Firefoksa/Tor Browsera w `app/tools/browser_bidi.py`;
 - podgląd Split-Screen oraz przepływ Take Control / Return Control;
