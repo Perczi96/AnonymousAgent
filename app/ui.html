@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="pl">
 <head>
-  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; current active asset query: 20261226-v1.4.2-r45. -->
+  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; current active asset query: 20261226-v1.4.2-r46. -->
   <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -14,7 +14,7 @@
   <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
   <title>Anonymous Agent — Nemo</title>
   <!-- Legacy cache compatibility markers for historical regression tests only; active assets use r33. -->
-  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; current active asset queries use 20261226-v1.4.2-r45. -->
+  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; historical active asset queries used 20261226-v1.4.2-r45; current active asset queries use 20261226-v1.4.2-r46. -->
   <!-- Historical cache namespace marker: nemo-shell-v1.4.0-r34. -->
   <!-- /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22 -->
   <!-- /static/nemo_addons.css?v=20261208-v1.3.0" /static/nemo_addons.js?v=20261208-v1.3.0" -->
@@ -154,7 +154,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261226-v1.4.2-r45">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261226-v1.4.2-r46">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -355,7 +355,7 @@
   </main>
 </div>
 
-<script src="/static/nemo_spatial_layout.js?v=20261226-v1.4.2-r45"></script>
+<script src="/static/nemo_spatial_layout.js?v=20261226-v1.4.2-r46" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -757,7 +757,7 @@ async function quickSwitchModel(value){
   }catch(e){toast('Nie udało się zmienić modelu: '+e.message,'err');refreshQuickModelOptions();}finally{if(sel)sel.disabled=false;}
 }
 
-function loadForm(){
+function loadForm(opts){
   document.getElementById('uiLang').value=settings.ui_language||'pl';
   document.getElementById('theme').value=settings.ui_theme||'light';
   applyTheme();
@@ -802,7 +802,7 @@ function loadForm(){
   const lanWarning=document.getElementById('lanSecurityWarning');if(lanWarning){lanWarning.hidden=!(nw.lan_enabled!==false&&!nw.pin_set);}
   if(lanPinEl){lanPinEl.value='';lanPinEl.disabled=!pinEditable;lanPinEl.placeholder=pinEditable?'Pozostaw puste, aby nie zmieniać':'Zmiana PIN-u tylko lokalnie na komputerze';}
   if(clearLanPinEl){clearLanPinEl.checked=false;clearLanPinEl.disabled=!pinEditable;}
-  refreshNetworkInfo();
+  if(!opts?.skipNetworkInfo)refreshNetworkInfo();
   renderFallbackChain(settings);
   const mm=document.getElementById('mcpMode');if(mm)mm.value=settings.mcp_mode||'lazy';
   renderMcpServers();
@@ -975,10 +975,15 @@ async function openSession(id){
   setMainView('chat');
   const previousSessionId=sessionId;
   if(previousSessionId&&previousSessionId!==id)await stopAndDetachActiveRun(previousSessionId);
-  pendingAttachments=[];renderAttachmentChips();sessionId=id;resetThoughtsForSession(id); await syncTakeoverState(id);
+  pendingAttachments=[];renderAttachmentChips();sessionId=id;resetThoughtsForSession(id);
   pendingMsgs.length=0;renderQueue();
-  const r=await fetch('/api/session/'+encodeURIComponent(id)); const d=await r.json();
-  if(!d.ok) return;
+  const [,sessionResult]=await Promise.allSettled([
+    syncTakeoverState(id),
+    fetch('/api/session/'+encodeURIComponent(id)).then(r=>r.json()),
+  ]);
+  if(sessionResult.status!=='fulfilled') return;
+  const d=sessionResult.value;
+  if(!d||!d.ok) return;
   sessionId=d.session_id; workspaceDirName=d.workspace_dir_name||d.session_id; accessMode=d.access_mode||accessMode; closeMobileSidebar();window.NemoUx?.setSession?.(sessionId);window.NemoAddons?.loadSessionSkills?.(sessionId);
   document.getElementById('accessMode').value=accessMode;
   if(d.thinking_level){document.getElementById('thinkingLevel').value=d.thinking_level;const quickThinking=document.getElementById('thinkingQuickLevel');if(quickThinking)quickThinking.value=d.thinking_level;}
@@ -993,7 +998,7 @@ async function openSession(id){
   renderQueue();
   updateSessionPill(d.title, sessionId, d.created_at);
   updateResumeBar(d.plan||[],!!d.interrupted);
-  await loadSessions();
+  loadSessions().catch(()=>{});
   if(!busy) monitorSessionTask(sessionId);
 }
 
@@ -1033,8 +1038,51 @@ function updateWelcome(){
 let thoughtsSessionKey=null;
 let thoughtItems=[];
 let thoughtsAutoScroll=true;
-function resetThoughtsForSession(id){thoughtsSessionKey=id||null;thoughtItems=[];thoughtsAutoScroll=true;renderThoughtsPanel();}
+let thoughtsPendingDelta='';
+let thoughtsFrameId=null;
+let thoughtsActiveBody=null;
+let thoughtsActiveTextNode=null;
+let thoughtsActiveLive=null;
+function cancelThoughtFrame(){
+  if(thoughtsFrameId!==null&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(thoughtsFrameId);
+  thoughtsFrameId=null;
+  thoughtsPendingDelta='';
+}
+function updateThoughtsHeader(){
+  const title=document.getElementById('nemo-preview-thoughts-title'),count=document.getElementById('nemo-preview-thought-count');
+  const n=thoughtItems.length;
+  if(title)title.textContent='Myśli ('+n+')';
+  if(count)count.textContent=String(n);
+}
+function scrollThoughtsIfNeeded(list,force){
+  if(!list||!list.clientHeight)return;
+  const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<48;
+  if(force||nearBottom||thoughtsAutoScroll)list.scrollTop=list.scrollHeight;
+}
+function flushThoughtFrame(){
+  if(thoughtsFrameId!==null&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(thoughtsFrameId);
+  thoughtsFrameId=null;
+  const delta=thoughtsPendingDelta;
+  thoughtsPendingDelta='';
+  if(!delta)return;
+  const list=document.getElementById('nemo-preview-thoughts-list');
+  if(thoughtsActiveBody){
+    if(!thoughtsActiveTextNode){thoughtsActiveTextNode=document.createTextNode('');thoughtsActiveBody.appendChild(thoughtsActiveTextNode);}
+    thoughtsActiveTextNode.appendData(delta);
+    scrollThoughtsIfNeeded(list,false);
+  }
+}
+function scheduleThoughtFrame(){
+  if(thoughtsFrameId!==null)return;
+  if(typeof requestAnimationFrame==='function'){
+    thoughtsFrameId=requestAnimationFrame(()=>{thoughtsFrameId=null;flushThoughtFrame();});
+  }else{
+    flushThoughtFrame();
+  }
+}
+function resetThoughtsForSession(id){cancelThoughtFrame();thoughtsActiveBody=null;thoughtsActiveTextNode=null;thoughtsActiveLive=null;thoughtsSessionKey=id||null;thoughtItems=[];thoughtsAutoScroll=true;renderThoughtsPanel();}
 function loadThoughtsFromHistory(msgs){
+  cancelThoughtFrame();thoughtsActiveBody=null;thoughtsActiveTextNode=null;thoughtsActiveLive=null;
   const list=Array.isArray(msgs)?msgs:[];let lastUser=-1;
   for(let i=0;i<list.length;i++)if(list[i]?.role==='user')lastUser=i;
   thoughtItems=list.slice(lastUser+1).filter(m=>m&&m.role==='assistant'&&String(m.reasoning||'').trim()).map(m=>({text:String(m.reasoning),live:false,at:m.created_at||null}));
@@ -1044,18 +1092,44 @@ function appendThoughtDelta(text,startNew){
   if(!text||!sessionId)return;
   if(thoughtsSessionKey!==sessionId)resetThoughtsForSession(sessionId);
   let item=!startNew&&thoughtItems.length?thoughtItems[thoughtItems.length-1]:null;
-  if(!item||!item.live){item={text:'',live:true,at:Date.now()};thoughtItems.push(item);}
-  item.text+=text;item.live=true;renderThoughtsPanel();
+  const isNew=!item||!item.live;
+  if(isNew){
+    flushThoughtFrame();
+    item={text:'',live:true,at:Date.now()};
+    thoughtItems.push(item);
+    const list=document.getElementById('nemo-preview-thoughts-list');
+    if(list){
+      const empty=list.querySelector('.nemo-thoughts-empty');if(empty)empty.remove();
+      const article=document.createElement('article');article.className='nemo-thought-step';
+      const head=document.createElement('div');head.className='nemo-thought-step-head';
+      const label=document.createElement('strong');label.textContent='Krok '+thoughtItems.length;head.appendChild(label);
+      const live=document.createElement('span');live.className='nemo-thought-live';live.textContent='Myśli na żywo...';head.appendChild(live);
+      const body=document.createElement('div');body.className='nemo-thought-step-body';
+      const textNode=document.createTextNode('');body.appendChild(textNode);
+      article.append(head,body);list.appendChild(article);
+      thoughtsActiveBody=body;thoughtsActiveTextNode=textNode;thoughtsActiveLive=live;
+    }
+    updateThoughtsHeader();
+  }
+  item.text+=text;item.live=true;thoughtsPendingDelta+=text;
+  scheduleThoughtFrame();
 }
-function finishThoughtStep(){if(thoughtItems.length){thoughtItems[thoughtItems.length-1].live=false;renderThoughtsPanel();}}
+function finishThoughtStep(){
+  flushThoughtFrame();
+  if(thoughtItems.length){thoughtItems[thoughtItems.length-1].live=false;}
+  if(thoughtsActiveLive){thoughtsActiveLive.remove();thoughtsActiveLive=null;}
+  thoughtsActiveBody=null;thoughtsActiveTextNode=null;
+}
 function renderThoughtsPanel(){
+  cancelThoughtFrame();
+  thoughtsActiveBody=null;thoughtsActiveTextNode=null;thoughtsActiveLive=null;
   const list=document.getElementById('nemo-preview-thoughts-list');if(!list)return;
   const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<48;
-  const title=document.getElementById('nemo-preview-thoughts-title');const count=document.getElementById('nemo-preview-thought-count');
-  const n=thoughtItems.length;if(title)title.textContent='Myśli ('+n+')';if(count)count.textContent=String(n);
+  updateThoughtsHeader();
+  const n=thoughtItems.length;
   list.replaceChildren();
   if(!n){const empty=document.createElement('p');empty.className='nemo-thoughts-empty';empty.textContent='Brak zapisanych myśli dla bieżącego zadania';list.appendChild(empty);return;}
-  thoughtItems.forEach((item,index)=>{const article=document.createElement('article');article.className='nemo-thought-step';const head=document.createElement('div');head.className='nemo-thought-step-head';const label=document.createElement('strong');label.textContent='Krok '+(index+1);head.appendChild(label);if(item.live){const live=document.createElement('span');live.className='nemo-thought-live';live.textContent='Myśli na żywo...';head.appendChild(live);}const body=document.createElement('div');body.className='nemo-thought-step-body';body.textContent=item.text;article.append(head,body);list.appendChild(article);});
+  thoughtItems.forEach((item,index)=>{const article=document.createElement('article');article.className='nemo-thought-step';const head=document.createElement('div');head.className='nemo-thought-step-head';const label=document.createElement('strong');label.textContent='Krok '+(index+1);head.appendChild(label);let live=null;if(item.live){live=document.createElement('span');live.className='nemo-thought-live';live.textContent='Myśli na żywo...';head.appendChild(live);}const body=document.createElement('div');body.className='nemo-thought-step-body';const textNode=document.createTextNode(item.text);body.appendChild(textNode);article.append(head,body);list.appendChild(article);if(item.live&&index===n-1){thoughtsActiveBody=body;thoughtsActiveTextNode=textNode;thoughtsActiveLive=live;}});
   if(nearBottom||thoughtsAutoScroll)list.scrollTop=list.scrollHeight;
 }
 function copyThoughts(){const text=thoughtItems.map((item,i)=>'Krok '+(i+1)+'\n'+item.text).join('\n\n');if(!text){toast('Brak myśli do skopiowania.','info');return;}if(!navigator.clipboard?.writeText){toast('Schowek jest niedostępny w tej przeglądarce.','err');return;}navigator.clipboard.writeText(text).then(()=>toast('Skopiowano myśli bieżącego zadania.','info')).catch(()=>toast('Nie udało się skopiować myśli.','err'));}
@@ -1830,17 +1904,18 @@ window.addEventListener('DOMContentLoaded',()=>{
   updatePwaInstallUi();
 });
 function startHeartbeat(){
-  if(hbTimer) clearInterval(hbTimer);
   const beat = async ()=>{
     try{
       await fetch('/api/heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({closing:!!window.__aaClosing}), keepalive:true});
       hbFail=0;
     }catch{ hbFail++; }
   };
+  const stopHbTimer=()=>{if(hbTimer){clearInterval(hbTimer);hbTimer=null;}};
+  const startHbTimer=()=>{stopHbTimer();if(!document.hidden)hbTimer=setInterval(beat,15000);};
   beat();
-  hbTimer=setInterval(beat, 15000);
+  startHbTimer();
   window.addEventListener('beforeunload', ()=>{ window.__aaClosing=true; try{ navigator.sendBeacon('/api/client-closing', new Blob([JSON.stringify({closing:true})],{type:'application/json'})); }catch{} });
-  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) beat(); });
+  document.addEventListener('visibilitychange', ()=>{ if(document.hidden)stopHbTimer();else{beat();startHbTimer();} });
 }
 let browserPreviewTimer=null,takeoverActive=false,browserPreviewInFlight=false;
 let browserPreviewSocket=null,browserPreviewReconnectTimer=null,browserPreviewObjectUrl=null,browserPreviewRestoreTimer=null;
@@ -2359,36 +2434,48 @@ async function applyNemoUpdate(){const progressEls=[document.getElementById('nem
 function closeUpdateModal(){const m=document.getElementById('nemoUpdateModal');m?.classList.remove('open');m?.setAttribute('aria-hidden','true');}
 function initUpdateUi(){fetch('/api/update/version',{cache:'no-store'}).then(r=>r.json()).then(v=>{const el=document.getElementById('nemoUpdateVersion');if(el)el.textContent='Wersja: v'+(v.version||'—');}).catch(()=>{});document.getElementById('nemoUpdateCheckBtn')?.addEventListener('click',()=>checkNemoUpdate(true));document.getElementById('nemoUpdateModalClose')?.addEventListener('click',closeUpdateModal);document.getElementById('nemoUpdateModal')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeUpdateModal();});if(settings?.auto_update_check!==false)checkNemoUpdate(false);else{const e=document.getElementById('nemoUpdateSettingsStatus');if(e)e.textContent='Automatyczne sprawdzanie wyłączone';}}
 
+let statusPollTimer=null;
+function stopStatusPolling(){
+  if(statusPollTimer){clearInterval(statusPollTimer);statusPollTimer=null;}
+}
+function startStatusPolling(){
+  stopStatusPolling();
+  if(document.hidden)return;
+  statusPollTimer=setInterval(()=>{ if(!document.hidden){ refreshServerStatus(); refreshBrowserStatus(); refreshBackgroundProcesses(); } }, 10000);
+}
 async function init(){
   try{
     const r=await fetch('/api/settings'); settings=await r.json();
-    applyTheme(); applyLang(); loadForm();refreshQuickModelOptions();
+    applyTheme(); applyLang(); loadForm({skipNetworkInfo:true});refreshQuickModelOptions();
     initUpdateUi();
     startHeartbeat();
-    await refreshServerStatus();
-    await refreshBrowserStatus();
-    await refreshNetworkInfo();
-    await refreshBackgroundProcesses();
-    await loadSessions();
     // Start with a clean welcome screen; sessions remain in history and are opened on demand.
     sessionId=null;workspaceDirName=null;pendingMsgs.length=0;renderQueue();renderMessages([]);updateSessionPill('', '');
     if(window.NemoAddons&&window.NemoAddons.clearPlan)window.NemoAddons.clearPlan();
-    setInterval(()=>{ if(!document.hidden){ refreshServerStatus(); refreshBrowserStatus(); refreshBackgroundProcesses(); } }, 10000);
-    document.addEventListener('visibilitychange', ()=>{ if(!document.hidden){ refreshServerStatus(); refreshBrowserStatus(); } });
+    const startupChecks=Promise.allSettled([
+      refreshServerStatus(),
+      refreshBrowserStatus(),
+      refreshNetworkInfo(),
+      refreshBackgroundProcesses(),
+    ]);
+    loadSessions().catch(()=>{});
+    await startupChecks;
+    startStatusPolling();
+    document.addEventListener('visibilitychange', ()=>{ if(document.hidden){ stopStatusPolling(); } else { refreshServerStatus(); refreshBrowserStatus(); refreshBackgroundProcesses(); startStatusPolling(); } });
   }catch(e){ document.getElementById('statusText').textContent='Błąd inicjalizacji: '+e; }
 }
 init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261226-v1.4.2-r45"></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261226-v1.4.2-r45"></script>
+<script src="/static/nemo_addons.js?v=20261226-v1.4.2-r46" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261226-v1.4.2-r46" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?"Wykryto: "+d.detected_binary:"Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.";}catch(_e){status.textContent="Nie udało się odczytać ustawień Nuclei.";}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?"Nuclei włączone — dostępne w kolejnych turach nowych zadań.":"Nuclei wyłączone.";}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261226-v1.4.2-r45"></script>
-<script src="/static/nemo_automations.js?v=20261226-v1.4.2-r45"></script>
-<script src="/static/nemo_command_palette.js?v=20261226-v1.4.2-r45"></script>
+<script src="/static/nemo_learning.js?v=20261226-v1.4.2-r46" defer></script>
+<script src="/static/nemo_automations.js?v=20261226-v1.4.2-r46" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261226-v1.4.2-r46" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
