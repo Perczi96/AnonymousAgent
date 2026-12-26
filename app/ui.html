@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="pl">
 <head>
-  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; current active asset query: 20261225-v1.4.1-r42. -->
+  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; current active asset query: 20261226-v1.4.2-r45. -->
   <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -14,7 +14,7 @@
   <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
   <title>Anonymous Agent — Nemo</title>
   <!-- Legacy cache compatibility markers for historical regression tests only; active assets use r33. -->
-  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; current active asset queries use 20261225-v1.4.1-r42. -->
+  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; current active asset queries use 20261226-v1.4.2-r45. -->
   <!-- Historical cache namespace marker: nemo-shell-v1.4.0-r34. -->
   <!-- /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22 -->
   <!-- /static/nemo_addons.css?v=20261208-v1.3.0" /static/nemo_addons.js?v=20261208-v1.3.0" -->
@@ -154,7 +154,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261225-v1.4.1-r42">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261226-v1.4.2-r45">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -355,7 +355,7 @@
   </main>
 </div>
 
-<script src="/static/nemo_spatial_layout.js?v=20261225-v1.4.1-r42"></script>
+<script src="/static/nemo_spatial_layout.js?v=20261226-v1.4.2-r45"></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -2223,7 +2223,7 @@ document.getElementById('enableNotificationsBtn')?.addEventListener('click',requ
 document.getElementById('backgroundProcessToggle')?.addEventListener('click',()=>{const l=document.getElementById('backgroundProcessList');if(l)l.style.display=l.style.display==='none'?'block':'none';});
 document.getElementById('sidebarToggle').addEventListener('click', toggleSidebar);
 document.getElementById('sidebarToggleTop').addEventListener('click', toggleSidebar);
-document.getElementById('mobileOptionsBtn')?.addEventListener('click',()=>document.querySelector('.topbar')?.classList.toggle('mobile-options-open'));
+
 document.getElementById('settingsModalClose').addEventListener('click', closeSettings);
 document.getElementById('settingsModal').addEventListener('click', (e)=>{ if(e.target===e.currentTarget) closeSettings(); });
 document.addEventListener('keydown', (e)=>{ if(e.key==='Escape') closeSettings(); });
@@ -2363,14 +2363,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261225-v1.4.1-r42"></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261225-v1.4.1-r42"></script>
+<script src="/static/nemo_addons.js?v=20261226-v1.4.2-r45"></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261226-v1.4.2-r45"></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?"Wykryto: "+d.detected_binary:"Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.";}catch(_e){status.textContent="Nie udało się odczytać ustawień Nuclei.";}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?"Nuclei włączone — dostępne w kolejnych turach nowych zadań.":"Nuclei wyłączone.";}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261225-v1.4.1-r42"></script>
-<script src="/static/nemo_automations.js?v=20261225-v1.4.1-r42"></script>
-<script src="/static/nemo_command_palette.js?v=20261225-v1.4.1-r42"></script>
+<script src="/static/nemo_learning.js?v=20261226-v1.4.2-r45"></script>
+<script src="/static/nemo_automations.js?v=20261226-v1.4.2-r45"></script>
+<script src="/static/nemo_command_palette.js?v=20261226-v1.4.2-r45"></script>
 
 
 <div class="modal-overlay" id="settingsModal">

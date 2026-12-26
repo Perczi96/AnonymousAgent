@@ -27,15 +27,15 @@
   const r={brand:sidebar.querySelector('.brand'),sidebarToggleTop:el('sidebarToggleTop'),mobileOptions:el('mobileOptionsBtn'),newSession:el('newSessionBtn'),views:el('viewSwitch'),search:el('historySearch')?.closest('.search-row'),sessions:el('sessionsList'),settings:el('settingsBtn'),shutdown:el('shutdownBtn'),access:el('accessMode')?.closest('.topbar-select-label'),model:el('quickModelSelect')?.closest('.topbar-model-group'),status:el('statusText'),session:el('sessionInfo'),environment:document.querySelector('.environment-wrap'),timer:el('taskTimer'),takeover:el('takeoverInlineBtn'),preview:el('browserPreviewBtn'),activity:el('liveActivityDetails')};
   const shell=document.createElement('header');shell.id='nemoSpatialShell';shell.className='nemo-spatial-shell';
   shell.innerHTML=[
-   '<div class="nemo-top-pill nemo-brand-pill"><div class="nemo-brand-mark"><img src="/static/nemo-mask-logo.jpg" alt="Anonymous mask"></div><div class="nemo-brand-copy"><strong>ANONYMOUS</strong><span>AGENT · NEMO</span></div><span class="nemo-pill-separator"></span><button id="nemoSessionTrigger" class="nemo-session-trigger" type="button" aria-expanded="false"><i class="nemo-live-dot"></i><span id="nemoSessionLabel">Sesja</span><span class="material-symbols-outlined">expand_more</span></button><div id="nemoSessionDropdown" class="nemo-session-dropdown" hidden></div><div id="nemoBrandActions"></div></div>',
+   '<div class="nemo-top-pill nemo-brand-pill"><div class="nemo-brand-mark"><img src="/static/nemo-mask-logo.jpg" alt="Anonymous mask"></div><div class="nemo-brand-copy"><strong>ANONYMOUS</strong><span>AGENT · NEMO</span></div><span class="nemo-pill-separator"></span><button id="nemoSessionTrigger" class="nemo-session-trigger" type="button" aria-expanded="false" aria-controls="nemoSessionDropdown"><i class="nemo-live-dot"></i><span id="nemoSessionLabel">☰ Sesje</span><span class="material-symbols-outlined">expand_more</span></button><div id="nemoSessionBackdrop" class="nemo-session-backdrop" hidden></div><div id="nemoSessionDropdown" class="nemo-session-dropdown" role="dialog" aria-label="Historia sesji" hidden><div class="nemo-session-drawer-head"><strong>HISTORIA SESJI</strong><button id="nemoSessionClose" type="button" aria-label="Zamknij sesje">×</button></div></div><div id="nemoBrandActions"></div></div>',
    '<nav class="nemo-top-pill nemo-mode-pill" aria-label="Główna nawigacja"><div id="nemoModeMount"></div><button id="nemoSubagentsNavBtn" type="button" class="nemo-nav-extra"><span class="material-symbols-outlined">hub</span><span>Subagenci</span><span id="nemoSubagentCount">0</span></button><button id="nemoAutomationsNavBtn" type="button" class="nemo-nav-extra"><span class="material-symbols-outlined">account_tree</span><span>Automatyzacje</span></button></nav>',
    '<div class="nemo-top-pill nemo-system-pill"><span class="nemo-telemetry-readout"><i class="nemo-live-dot"></i><span id="nemoTelemetryText">SYSTEM READY</span></span><span class="nemo-pill-separator"></span><div id="nemoModelMount"></div><div id="nemoStatusMount"></div><div id="nemoEnvironmentMount"></div><div id="nemoTimerMount"></div><div id="nemoTakeoverMount"></div><div id="nemoPreviewMount"></div><div id="nemoSettingsMount"></div></div>'
   ].join('');
-  top.replaceWith(shell);move(r.sidebarToggleTop,sidebar);move(r.mobileOptions,sidebar);
+  top.replaceWith(shell);move(r.sidebarToggleTop,sidebar);
   move(r.access,document.querySelector('.composer-tools-row'));move(r.session,shell.querySelector('#nemoSessionTrigger'));move(r.views,shell.querySelector('#nemoModeMount'));
   if(el('chatViewBtn'))el('chatViewBtn').textContent='Operacje';
   if(el('analyticsViewBtn'))el('analyticsViewBtn').textContent='Analityka';move(r.model,shell.querySelector('#nemoModelMount'));move(r.status,shell.querySelector('#nemoStatusMount'));move(r.environment,shell.querySelector('#nemoEnvironmentMount'));move(r.timer,shell.querySelector('#nemoTimerMount'));move(r.takeover,shell.querySelector('#nemoTakeoverMount'));move(r.preview,shell.querySelector('#nemoPreviewMount'));move(r.settings,shell.querySelector('#nemoSettingsMount'));
-  if(r.search||r.sessions){const dd=el('nemoSessionDropdown'),h=document.createElement('div');h.className='nemo-session-dropdown-head';h.textContent='HISTORIA SESJI';dd.appendChild(h);move(r.newSession,dd);move(r.search,dd);move(r.sessions,dd);shell.querySelector('.nemo-brand-pill').appendChild(dd);}
+  if(r.search||r.sessions){const dd=el('nemoSessionDropdown');move(r.newSession,dd);move(r.search,dd);move(r.sessions,dd);shell.querySelector('.nemo-brand-pill').appendChild(el('nemoSessionBackdrop'));shell.querySelector('.nemo-brand-pill').appendChild(dd);}
   if(r.shutdown){const b=document.createElement('button');b.id='nemoShutdownQuick';b.type='button';b.className='nemo-icon-action';b.title='Zamknij aplikację';b.setAttribute('aria-label','Zamknij aplikację');b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M6.2 5.8a8 8 0 1 0 11.6 0"/></svg>';shell.querySelector('#nemoSettingsMount').appendChild(b);b.addEventListener('click',()=>r.shutdown.click());}
   const mission=document.createElement('section');mission.id='nemoMissionStage';mission.className='nemo-mission-stage';
   mission.innerHTML=[
@@ -81,11 +81,49 @@
   const welcome=el('welcomeScreen');if(welcome&&!chat.querySelector('.msg'))welcome.style.display='flex';
   main.insertBefore(mission,panel||chat);move(r.activity,mission.querySelector('#nemoTelemetryMount'));
   if(chat){const h=document.createElement('div');h.id='nemo-output-heading';h.className='nemo-output-heading';h.innerHTML='<span class="material-symbols-outlined">dataset</span><div><strong>Wyniki i komunikacja</strong><small>RAPORTY · ODPOWIEDZI · NARZĘDZIA</small></div><span class="nemo-output-live"><i class="nemo-live-dot"></i> LIVE</span>';main.insertBefore(h,chat);}
-  if(composer){const strip=document.createElement('section');strip.id='nemoBrowserStrip';strip.className='nemo-browser-strip';strip.innerHTML='<div class="nemo-browser-left"><span class="material-symbols-outlined">language</span><div><strong id="nemoBrowserEngine">Przeglądarka robocza</strong><small id="nemoBrowserState">Stan połączenia: sprawdzanie</small></div><span class="nemo-pill-separator"></span><span class="material-symbols-outlined">lock</span><span id="nemoBrowserAddress">Brak aktywnej strony</span></div><button type="button" id="nemoBrowserOpenBtn"><span class="material-symbols-outlined">open_in_full</span> Podgląd przeglądarki</button>';main.insertBefore(strip,composer);
+  if(composer){
+   const optionTools=document.querySelector('.composer-tools-row'),options=r.mobileOptions;
+   if(optionTools&&!el('nemoOptionsPanel')){
+    const sheet=document.createElement('section');sheet.id='nemoOptionsPanel';sheet.className='nemo-options-panel';sheet.setAttribute('aria-label','Opcje kompozytora');
+    const head=document.createElement('div');head.className='nemo-options-head';head.innerHTML='<strong>Opcje</strong><button id="nemoOptionsClose" type="button" aria-label="Zamknij opcje">×</button>';
+    sheet.appendChild(head);optionTools.parentNode.insertBefore(sheet,optionTools);sheet.appendChild(optionTools);
+    if(options){options.setAttribute('aria-controls','nemoOptionsPanel');options.setAttribute('aria-expanded','false');options.textContent='Opcje · Myślenie';composer.insertBefore(options,sheet);}
+   }
+   const strip=document.createElement('section');strip.id='nemoBrowserStrip';strip.className='nemo-browser-strip';strip.innerHTML='<div class="nemo-browser-left"><span class="material-symbols-outlined">language</span><div><strong id="nemoBrowserEngine">Przeglądarka robocza</strong><small id="nemoBrowserState">Stan połączenia: sprawdzanie</small></div><span class="nemo-pill-separator"></span><span class="material-symbols-outlined">lock</span><span id="nemoBrowserAddress">Brak aktywnej strony</span></div><button type="button" id="nemoBrowserOpenBtn"><span class="material-symbols-outlined">open_in_full</span> Podgląd przeglądarki</button>';main.insertBefore(strip,composer);
    const tools=document.querySelector('.composer-tools-row');if(tools){const access=tools.querySelector('.topbar-select-label');if(access)access.classList.add('nemo-dock-access');const extra=document.createElement('span');extra.className='nemo-dock-token-readout';extra.innerHTML='<span class="material-symbols-outlined">memory</span><span id="nemoDockTokenText">KONTEKST LOKALNY</span>';tools.appendChild(extra);}}
   const nav=el('nemoModeMount')?.parentElement,subBtn=el('nemoSubagentsNavBtn'),autoBtn=el('nemoAutomationsNavBtn'),analyticsBtn=el('analyticsViewBtn');if(nav&&subBtn&&analyticsBtn)nav.insertBefore(analyticsBtn,autoBtn);if(subBtn)subBtn.innerHTML='<span>Subagenci</span><span id="nemoSubagentCount">0</span>';if(autoBtn)autoBtn.textContent='Automatyzacje';
-  const trigger=el('nemoSessionTrigger'),dd=el('nemoSessionDropdown');trigger?.addEventListener('click',()=>{const open=dd.hidden;dd.hidden=!open;trigger.setAttribute('aria-expanded',String(open));});
-  document.addEventListener('click',e=>{if(!e.target.closest('.nemo-brand-pill')){if(dd)dd.hidden=true;if(trigger)trigger.setAttribute('aria-expanded','false');}});
+  const trigger=el('nemoSessionTrigger'),dd=el('nemoSessionDropdown'),sessionBackdrop=el('nemoSessionBackdrop');
+  const closeSessions=(restore=true)=>{if(!dd)return;dd.hidden=true;sessionBackdrop.hidden=true;shell.classList.remove('nemo-sessions-open');trigger?.setAttribute('aria-expanded','false');if(restore)trigger?.focus();};
+  const openSessions=()=>{if(!dd)return;dd.hidden=false;sessionBackdrop.hidden=false;shell.classList.add('nemo-sessions-open');trigger?.setAttribute('aria-expanded','true');el('nemoSessionClose')?.focus();};
+  trigger?.addEventListener('click',()=>dd?.hidden?openSessions():closeSessions(false));
+  el('nemoSessionClose')?.addEventListener('click',()=>closeSessions());
+  sessionBackdrop?.addEventListener('click',()=>closeSessions());
+  el('sessionsList')?.addEventListener('click',()=>closeSessions());
+  el('newSessionBtn')?.addEventListener('click',()=>closeSessions());
+  document.addEventListener('click',e=>{if(!e.target.closest('.nemo-brand-pill')&&!dd?.hidden)closeSessions(false);});
+  const options=el('mobileOptionsBtn'),optionsPanel=el('nemoOptionsPanel');
+  const closeOptions=(restore=true)=>{composer?.classList.remove('nemo-options-open');options?.setAttribute('aria-expanded','false');if(restore)options?.focus();};
+  options?.addEventListener('click',()=>{const open=!composer.classList.contains('nemo-options-open');composer.classList.toggle('nemo-options-open',open);options.setAttribute('aria-expanded',String(open));if(open)el('nemoOptionsClose')?.focus();});
+  el('nemoOptionsClose')?.addEventListener('click',()=>closeOptions());
+  document.addEventListener('pointerdown',e=>{if(composer?.classList.contains('nemo-options-open')&&!e.target.closest('#nemoOptionsPanel')&&!e.target.closest('#mobileOptionsBtn'))closeOptions(false);});
+  const syncThinkingLabel=()=>{const q=el('thinkingQuickLevel'),label=options;if(q&&label){const names={off:'Wył.',auto:'Auto',low:'Niskie',medium:'Średnie',high:'Wysokie',max:'Maks.'};label.textContent='Opcje • '+(names[q.value]||q.value);}};
+  el('thinkingQuickLevel')?.addEventListener('change',syncThinkingLabel);el('thinkingLevel')?.addEventListener('change',syncThinkingLabel);syncThinkingLabel();
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(dd&&!dd.hidden){e.preventDefault();closeSessions();}else if(composer?.classList.contains('nemo-options-open')){e.preventDefault();closeOptions();}}});
+  // One shared responsive query for the mobile shell, including low landscape iPhones.
+  const mobileShellQuery='(max-width: 760px), (max-width: 980px) and (max-height: 520px) and (orientation: landscape)';
+  const mobileShellMedia=window.matchMedia(mobileShellQuery);
+  // iOS WebKit: visualViewport resize only; rAF batches height updates. Never follow scroll or move body.
+  const syncVisualViewport=()=>{
+   const rootStyle=document.documentElement.style;
+   if(!mobileShellMedia.matches||!window.visualViewport){rootStyle.removeProperty('--nemo-visual-height');return;}
+   rootStyle.setProperty('--nemo-visual-height',Math.round(window.visualViewport.height)+'px');
+  };
+  mobileShellMedia.addEventListener?.('change',syncVisualViewport);
+  if(window.visualViewport){let viewportFrame=0;window.visualViewport.addEventListener('resize',()=>{
+   if(viewportFrame)cancelAnimationFrame(viewportFrame);
+   viewportFrame=requestAnimationFrame(()=>{viewportFrame=0;syncVisualViewport();});
+  },{passive:true});}
+  syncVisualViewport();
   el('nemoBrowserOpenBtn')?.addEventListener('click',()=>el('browserPreviewBtn')?.click());
   const mirror=()=>{const s=el('browserStatus'),e=el('environmentEngineName'),a=el('browserAddressText'),st=el('statusText'),ti=el('taskTimer'),ss=el('sessionInfo');
    if(el('nemoBrowserState')&&s)el('nemoBrowserState').textContent=s.textContent||'Stan nieznany';if(el('nemoBrowserEngine')&&e)el('nemoBrowserEngine').textContent=e.textContent||'Przeglądarka robocza';if(el('nemoBrowserAddress')&&a)el('nemoBrowserAddress').textContent=a.textContent||'Brak aktywnej strony';if(el('nemoTelemetryText')&&st)el('nemoTelemetryText').textContent=(st.textContent||'').trim().toUpperCase();if(el('nemoTraceStatus'))el('nemoTraceStatus').textContent=window.__nemoBusy?'W TOKU':'GOTOWY';if(el('nemoMissionSession')&&ss&&ss.textContent.trim())el('nemoMissionSession').textContent=ss.textContent.trim().toUpperCase();if(el('nemoMissionStatus'))el('nemoMissionStatus').innerHTML=window.__nemoBusy?'<i class="nemo-live-dot"></i> WYKONYWANIE':'<i class="nemo-live-dot"></i> ONLINE';if(el('nemoDockTokenText')&&ti&&ti.textContent.trim())el('nemoDockTokenText').textContent='CZAS ZADANIA · '+ti.textContent.trim();};
