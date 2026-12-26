@@ -141,6 +141,7 @@ class AnalyticsStore:
             "duration_ms": _integer(entry.get("duration_ms")),
             "steps": _integer(entry.get("steps")),
             "prompt_tokens": _integer(entry.get("prompt_tokens")),
+            "cached_tokens": min(_integer(entry.get("prompt_tokens")), _integer(entry.get("cached_tokens"))),
             "completion_tokens": _integer(entry.get("completion_tokens")),
             "total_tokens": _integer(entry.get("total_tokens")),
             "tokens_estimated": bool(entry.get("tokens_estimated", False)),
@@ -208,6 +209,9 @@ class AnalyticsStore:
                 tool_ok[name] += _integer(counts.get("ok"))
                 tool_errors[name] += _integer(counts.get("errors"))
         calls = sum(tools.values())
+        total_prompt = sum(_integer(row.get("prompt_tokens")) for row in rows)
+        total_cached = sum(min(_integer(row.get("prompt_tokens")), _integer(row.get("cached_tokens"))) for row in rows)
+        cache_hit_rate = round(total_cached * 100.0 / total_prompt, 1) if total_prompt > 0 else None
         return {
             "tasks_total": tasks,
             "tasks_ok": ok_tasks,
@@ -215,6 +219,9 @@ class AnalyticsStore:
             "tool_calls_ok": sum(tool_ok.values()),
             "tool_success_pct": round(sum(tool_ok.values()) * 100 / calls, 1) if calls else None,
             "avg_duration_ms": round(sum(durations) / len(durations)) if durations else None,
+            "prompt_tokens": total_prompt,
+            "cached_tokens": total_cached,
+            "cache_hit_rate": cache_hit_rate,
             "total_tokens": sum(_integer(row.get("total_tokens")) for row in rows),
             "avg_tokens_per_run": round(sum(_integer(row.get("total_tokens")) for row in rows) / tasks) if tasks else 0,
             "_tools": (tools, tool_ok, tool_errors),
@@ -305,6 +312,7 @@ class AnalyticsStore:
         return {
             "range": range_name,
             "has_data": bool(current_rows),
+            "cache_hit_rate": current_metrics["cache_hit_rate"],
             "kpi": current_metrics,
             "activity_buckets": buckets,
             "peak": max(bucket_values, default=0),

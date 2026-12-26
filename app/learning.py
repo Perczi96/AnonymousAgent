@@ -155,9 +155,16 @@ class LearningStore:
    terms=profile_terms[profile]
    def profile_allowed(rule):
     scope=scope_text(rule)
+    rule_text=str(rule.get("rule") or "").casefold()
+    if "data/memory.json" in rule_text or "memory.json" in scope:
+     return False
     if scope in global_terms:
      return True
+    if any(term in scope for term in ("memory", "pamięć", "pamiec")):
+     return False
     if profile in {"readonly", "staging_files"} and any(term in scope for term in ("write", "network", "browser", "http", "shell")):
+     return False
+    if profile == "research" and any(term in scope for term in ("write", "shell", "staging", "file_edit")):
      return False
     return any(term in scope for term in terms)
    enabled=[r for r in enabled if profile_allowed(r)]

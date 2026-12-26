@@ -37,7 +37,7 @@ def message_payload(m: Any) -> dict:
         nm=getattr(tc,'name',None) or getattr(fn,'name',None) or ''
         args=getattr(tc,'arguments',None)
         if args is None: args=getattr(fn,'arguments',None)
-        if isinstance(args,dict): args=json.dumps(args,ensure_ascii=False,separators=(',',':'))
+        if isinstance(args,dict): args=json.dumps(args,ensure_ascii=False,sort_keys=True,separators=(',',':'))
         if args is None: args=''
         calls.append(sanitize_text_tree({'id':getattr(tc,'id',''),'type':'function','function':{'name':nm,'arguments':str(args)}}))
     if calls: out['tool_calls']=calls
@@ -49,7 +49,7 @@ def _strip_think(text: str) -> str:
     return text.strip()
 
 def estimate_messages_tokens(messages: list[Any]) -> int:
-    raw=json.dumps([message_payload(m) for m in (messages or [])],ensure_ascii=False,separators=(',',':'))
+    raw=json.dumps([message_payload(m) for m in (messages or [])],ensure_ascii=False,sort_keys=True,separators=(',',':'))
     return estimate_tokens(raw)
 
 _PAYLOAD_CACHE: dict[tuple[Any, ...], dict] = {}
@@ -73,7 +73,7 @@ def estimate_payload(messages: list[Any], tools: list[dict] | None = None, syste
     first_sig = _msg_sig(msgs[0]) if msgs else ("", 0, "")
     last_sig = _msg_sig(msgs[-1]) if msgs else ("", 0, "")
     tools_names = tuple(str((t.get('function') or {}).get('name', '')) for t in tool_list)
-    tools_len = len(json.dumps(tool_list, ensure_ascii=False, separators=(',', ':'))) if tool_list else 0
+    tools_len = len(json.dumps(tool_list, ensure_ascii=False, sort_keys=True, separators=(',', ':'))) if tool_list else 0
     sp_digest = _hashlib.blake2b(str(system_prompt or '').encode('utf-8', 'ignore'), digest_size=8).hexdigest() if system_prompt else ""
     last_digest = _hashlib.blake2b(f"{first_sig}|{last_sig}|{total_raw_chars}".encode('utf-8', 'ignore'), digest_size=8).hexdigest()
     cache_key = (len(msgs), last_digest, len(tool_list), hash(tools_names), tools_len, sp_digest)
@@ -88,11 +88,11 @@ def estimate_payload(messages: list[Any], tools: list[dict] | None = None, syste
     for t in tool_list:
         if str((t.get('function') or {}).get('name','')).startswith(('mcp__','mcp_')):mcp.append(t)
         else:built.append(t)
-    built_raw = json.dumps(built,ensure_ascii=False,separators=(',',':'))
-    mcp_raw = json.dumps(mcp,ensure_ascii=False,separators=(',',':'))
-    hist_raw = json.dumps(history,ensure_ascii=False,separators=(',',':'))
+    built_raw = json.dumps(built,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    mcp_raw = json.dumps(mcp,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    hist_raw = json.dumps(history,ensure_ascii=False,sort_keys=True,separators=(',',':'))
     parts={'system_memory':{'chars':memory_chars,'tokens':estimate_tokens(memory_text) if memory_chars else 0},'system_prompt':{'chars':max(0,sys_chars-memory_chars),'tokens':estimate_tokens('x'*(max(0,sys_chars-memory_chars)))},'builtin_tools':{'count':len(built),'chars':len(built_raw),'tokens':estimate_tokens(built_raw)},'mcp_tools':{'count':len(mcp),'chars':len(mcp_raw),'tokens':estimate_tokens(mcp_raw)},'history':{'messages':len(history),'chars':len(hist_raw),'tokens':estimate_tokens(hist_raw)}}
-    total_raw=json.dumps({'messages':serialized_msgs,'tools':tool_list},ensure_ascii=False,separators=(',',':'))
+    total_raw=json.dumps({'messages':serialized_msgs,'tools':tool_list},ensure_ascii=False,sort_keys=True,separators=(',',':'))
     parts['total']={'chars':len(total_raw),'tokens':estimate_tokens(total_raw)}
     if len(_PAYLOAD_CACHE) >= _PAYLOAD_CACHE_MAX:
         _PAYLOAD_CACHE.pop(next(iter(_PAYLOAD_CACHE)), None)

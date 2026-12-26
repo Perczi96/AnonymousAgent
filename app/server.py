@@ -77,15 +77,20 @@ def _record_run_analytics(sess: Any, session_id: str, message_start: int, starte
                     counts["errors"] += 1
 
     steps = len(turns) or max(0, int(default_steps or 0))
-    real_prompt = real_completion = real_total = usage_steps = 0
+    real_prompt = real_cached = real_completion = real_total = usage_steps = 0
     for turn in turns:
         usage = turn.get("usage") if isinstance(turn.get("usage"), dict) else {}
         prompt = max(0, int(usage.get("prompt_tokens") or 0))
+        details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+        cached = max(0, int(usage.get("cached_tokens") or details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or usage.get("cache_read_input_tokens") or 0))
+        if prompt > 0:
+            cached = min(cached, prompt)
         completion = max(0, int(usage.get("completion_tokens") or 0))
         total = max(0, int(usage.get("total_tokens") or (prompt + completion)))
         if prompt or completion or total:
             usage_steps += 1
             real_prompt += prompt
+            real_cached += cached
             real_completion += completion
             real_total += total
     missing_usage = max(0, len(turns) - usage_steps)
@@ -132,6 +137,7 @@ def _record_run_analytics(sess: Any, session_id: str, message_start: int, starte
         "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
         "steps": steps,
         "prompt_tokens": prompt_tokens,
+        "cached_tokens": real_cached,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
         "tokens_estimated": tokens_estimated,
@@ -2180,7 +2186,10 @@ def create_app() -> FastAPI:
         sess.plan_first = bool(body.get("plan_first", getattr(sess, "plan_first", False)))
         sess.exact_mode = bool(body.get("exact_mode", getattr(sess, "exact_mode", False)))
         attach_ids=body.get("attachment_ids") if isinstance(body.get("attachment_ids"),list) else []
-        attachments=[a for a in (getattr(sess,"attachments",[]) or []) if a.get("id") in attach_ids]
+        attachments=sorted(
+            (a for a in (getattr(sess,"attachments",[]) or []) if a.get("id") in attach_ids),
+            key=lambda a: (str(a.get("workspace_rel_path") or a.get("name") or ""), str(a.get("id") or "")),
+        )
         attach_blocks=[]; image_paths=[]; vision_label=""
         if attachments:
             try:
@@ -2193,11 +2202,14 @@ def create_app() -> FastAPI:
         for a in attachments:
             workspace_rel = a.get("workspace_rel_path") or Path(str(a.get("path") or a.get("name") or "plik")).name
             if a.get("text"):
-                attach_blocks.append(f"\n\n[Załącznik: {a.get('name')} | plik w workspace: {workspace_rel} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
-            elif a.get("kind")=="image": attach_blocks.append(f"\n[Obraz: {a.get('name')} | plik w workspace: {workspace_rel}]")
+                attach_blocks.append(f"[Załącznik: {a.get('name')} | plik w workspace: {workspace_rel} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
+            elif a.get("kind")=="image": attach_blocks.append(f"[Obraz: {a.get('name')} | plik w workspace: {workspace_rel}]")
         vision_summary=""
         vision_pending=any(a.get("kind")=="image" for a in attachments)
-        base_text=text+"".join(attach_blocks)
+        if attach_blocks:
+            base_text = "\n\n".join(attach_blocks) + ("\n\n" + text if text else "")
+        else:
+            base_text = text
         # Ephemeral only: actual provider used in this run; never persisted into session history.
         sess._analytics_provider_history = []
         if bool(body.get("plan_first", False)):
