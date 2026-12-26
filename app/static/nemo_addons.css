@@ -2364,3 +2364,130 @@ html,body{max-width:100%;overflow-x:clip}
 @media (min-width:761px){
  .composer-inner>#input{box-sizing:border-box!important;height:44px!important;min-height:44px!important;max-height:48px!important;padding:10px 12px!important;line-height:22px!important;overflow-y:hidden!important}
 }
+
+/* r46: Mobile UI Part B — Settings modal, single-row tabs, numeric inputs, provider stats cards, LAN QR limit. */
+#providerStatsContainer{min-width:0;max-width:100%}
+#saveHint[data-state="error"]{color:#F87171!important}
+#saveHint[data-state="ok"]{color:#4ADE80!important}
+@media (max-width:760px), (max-width:980px) and (max-height:520px) and (orientation:landscape){
+ #settingsModal{padding:0!important;overflow:hidden!important;align-items:stretch!important;justify-content:stretch!important}
+ #settingsModal .modal{
+  display:flex!important;flex-direction:column!important;
+  width:100%!important;max-width:100%!important;
+  height:100vh!important;height:100dvh!important;max-height:100dvh!important;
+  margin:0!important;border-radius:0!important;border-left:0!important;border-right:0!important;
+  overflow:hidden!important;box-sizing:border-box!important;
+ }
+ #settingsModal .modal-header{
+  flex:0 0 auto!important;
+  padding:calc(10px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 10px max(14px,env(safe-area-inset-left))!important;
+  gap:10px!important;
+ }
+ #settingsModal .modal-header h2{font-size:18px!important;line-height:1.2!important;min-width:0}
+ #settingsModal .modal-close{
+  width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important;
+  flex:0 0 44px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  font-size:24px!important;touch-action:manipulation;
+ }
+ #settingsModal .modal-tabs{
+  flex:0 0 auto!important;
+  display:flex!important;flex-wrap:nowrap!important;align-items:center!important;
+  overflow-x:auto!important;overflow-y:hidden!important;
+  scrollbar-width:none!important;-ms-overflow-style:none!important;
+  -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;touch-action:pan-x;
+  white-space:nowrap!important;gap:6px!important;
+  padding:8px max(12px,env(safe-area-inset-right)) 8px max(12px,env(safe-area-inset-left))!important;
+ }
+ #settingsModal .modal-tabs::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
+ #settingsModal .modal-tab{
+  flex:0 0 auto!important;min-height:44px!important;height:44px!important;
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  padding:0 14px!important;font-size:13px!important;line-height:1!important;
+  white-space:nowrap!important;text-align:center!important;touch-action:manipulation;
+ }
+ #settingsModal .modal-tab-panel{
+  display:none!important;flex:1 1 auto!important;min-height:0!important;min-width:0!important;
+  overflow-y:auto!important;overflow-x:hidden!important;
+  -webkit-overflow-scrolling:touch;overscroll-behavior:contain;
+  padding:14px max(14px,env(safe-area-inset-right)) 20px max(14px,env(safe-area-inset-left))!important;
+  box-sizing:border-box!important;
+ }
+ #settingsModal .modal-tab-panel.active{display:block!important}
+ #settingsModal input:not([type="checkbox"]):not([type="radio"]),
+ #settingsModal select,
+ #settingsModal textarea{
+  font-size:16px!important;min-width:0!important;max-width:100%!important;box-sizing:border-box!important;
+ }
+ #settingsModal input:not([type="checkbox"]):not([type="radio"]),
+ #settingsModal select{min-height:44px!important}
+ #settingsModal .inline-check{min-height:44px!important;align-items:center!important}
+ #settingsModal .inline-check input{min-width:20px!important;min-height:20px!important;width:20px!important;height:20px!important;flex:0 0 20px!important}
+ #settingsModal button{min-height:44px!important;touch-action:manipulation}
+ #tab-model .row{
+  display:grid!important;grid-template-columns:minmax(0,1fr)!important;
+  gap:10px!important;width:100%!important;min-width:0!important;
+ }
+ #tab-model .row>div{
+  flex:1 1 100%!important;width:100%!important;min-width:0!important;max-width:100%!important;
+ }
+ #tab-model .row input[type="number"],
+ #tab-model #temperature,
+ #tab-model #maxTokens,
+ #tab-model #llmTimeout,
+ #tab-model #contextWindow{
+  width:100%!important;min-width:0!important;max-width:100%!important;
+  font-size:16px!important;font-variant-numeric:tabular-nums;padding:10px 12px!important;
+ }
+ #tab-model .vision-add-row{display:flex!important;flex-direction:column!important;gap:8px!important;width:100%!important}
+ #tab-model .vision-add-row select,
+ #tab-model .vision-add-row input,
+ #tab-model .vision-add-row button{width:100%!important;max-width:100%!important;min-width:0!important}
+ #tab-model #apiKeyToggle,#tab-model #apiKeyClear{align-self:flex-start!important}
+ #settingsModal .fallback-grid{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:10px!important}
+ #providerStatsContainer{overflow:visible!important;width:100%!important;max-width:100%!important}
+ #providerStatsContainer .provider-stats-table,
+ #providerStatsContainer .provider-stats-table tbody{display:block!important;width:100%!important;max-width:100%!important;border:0!important;background:transparent!important}
+ #providerStatsContainer .provider-stats-table thead{display:none!important}
+ #providerStatsContainer .provider-stats-table tr{
+  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px 10px!important;
+  margin:0 0 10px!important;padding:10px 12px!important;
+  border:1px solid #23385C!important;border-radius:12px!important;background:#080B10!important;
+  min-width:0!important;box-sizing:border-box!important;
+ }
+ #providerStatsContainer .provider-stats-table td{
+  display:flex!important;flex-direction:column!important;gap:2px!important;
+  padding:2px 0!important;border:0!important;min-width:0!important;
+  font-size:12px!important;line-height:1.35!important;overflow-wrap:anywhere!important;word-break:break-word!important;
+ }
+ #providerStatsContainer .provider-stats-table td::before{
+  content:attr(data-label);font-size:10px!important;font-weight:600!important;color:#94A3B8!important;letter-spacing:.02em;
+ }
+ #providerStatsContainer .provider-stats-table td.stat-provider{
+  grid-column:1 / -1!important;padding-bottom:6px!important;border-bottom:1px solid #23385C!important;
+  font-size:13px!important;font-weight:600!important;color:#14F1D9!important;
+ }
+ #providerStatsContainer .provider-stats-table td.stat-error,
+ #providerStatsContainer .provider-stats-table td.stat-date{grid-column:1 / -1!important}
+ .network-info-box{min-width:0!important;max-width:100%!important;overflow:hidden!important;box-sizing:border-box!important}
+ .network-info-box a{overflow-wrap:anywhere!important;word-break:break-all!important}
+ #networkQr,.network-qr{
+  max-width:min(220px,70vw)!important;width:100%!important;margin:10px auto!important;box-sizing:border-box!important;
+ }
+ #networkQr svg,.network-qr svg{
+  display:block!important;width:100%!important;max-width:min(220px,70vw)!important;height:auto!important;box-sizing:border-box!important;
+ }
+ #settingsModal .modal-footer{
+  flex:0 0 auto!important;flex-wrap:wrap!important;gap:8px!important;
+  position:static!important;
+  padding:10px max(14px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))!important;
+ }
+ #settingsModal .modal-footer #saveHint{flex:1 1 180px!important;min-width:0!important;font-size:12px!important;line-height:1.35!important;overflow-wrap:anywhere!important}
+ #settingsModal .modal-footer #saveBtn{flex:0 0 auto!important;min-height:44px!important;padding:0 18px!important}
+}
+@media (min-width:560px) and (max-width:980px) and (max-height:520px) and (orientation:landscape){
+ #tab-model .row{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ #settingsModal .modal-header{padding-top:calc(6px + env(safe-area-inset-top))!important;padding-bottom:6px!important}
+ #settingsModal .modal-tabs{padding-top:5px!important;padding-bottom:5px!important}
+ #settingsModal .modal-footer{padding-top:6px!important;padding-bottom:calc(6px + env(safe-area-inset-bottom))!important}
+}
+

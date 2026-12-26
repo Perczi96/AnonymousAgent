@@ -348,12 +348,20 @@
       await refreshContext();
     }
   }
+  function stopContextTimer(){
+    if(state.ctxTimer){clearInterval(state.ctxTimer);state.ctxTimer=null;}
+  }
   function startContextTimer(){
-    if(state.ctxTimer) clearInterval(state.ctxTimer);
+    stopContextTimer();
+    if(document.hidden) return;
     state.ctxTimer = setInterval(function(){
       if(sessionId && !document.hidden) refreshContext();
     }, 15000);
   }
+  doc.addEventListener('visibilitychange', function(){
+    if(document.hidden){ stopContextTimer(); }
+    else { if(sessionId) refreshContext(); startContextTimer(); }
+  });
 
   function fillFormFromSettings(s){
     if(!s) return;
