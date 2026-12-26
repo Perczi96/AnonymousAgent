@@ -2453,14 +2453,30 @@ class NemoSession:
 
     def update_settings(self, app_settings: dict[str, Any], access_mode: Optional[str] = None, thinking_level: Optional[str] = None, llm_config: Optional[dict[str, Any]] = None, exact_mode: Optional[bool] = None, touch: bool = False) -> None:
         self.app_settings = app_settings
+        changed = False
         prev_lang = getattr(self, "lang", "pl")
-        self.lang = app_settings.get("ui_language", "pl")
-        self.custom_prompt = app_settings.get("custom_system_prompt", "") or ""
-        self.system_prompt_enabled = bool(app_settings.get("system_prompt_enabled", True))
-        self.reinject_every = max(1, int(app_settings.get("reinject_every", 5) or 5))
+        new_lang = app_settings.get("ui_language", "pl")
+        if new_lang != prev_lang:
+            self.lang = new_lang
+            changed = True
+        new_custom = app_settings.get("custom_system_prompt", "") or ""
+        if new_custom != getattr(self, "custom_prompt", ""):
+            self.custom_prompt = new_custom
+            changed = True
+        new_sys_enabled = bool(app_settings.get("system_prompt_enabled", True))
+        if new_sys_enabled != getattr(self, "system_prompt_enabled", True):
+            self.system_prompt_enabled = new_sys_enabled
+            changed = True
+        new_reinject = max(1, int(app_settings.get("reinject_every", 5) or 5))
+        if new_reinject != getattr(self, "reinject_every", 5):
+            self.reinject_every = new_reinject
+            changed = True
         try:
             if self.user_msg_count == 0 and self.title in {"Nowa sesja", "New session", ""}:
-                self.title = "Nowa sesja" if self.lang == "pl" else "New session"
+                new_title = "Nowa sesja" if self.lang == "pl" else "New session"
+                if new_title != self.title:
+                    self.title = new_title
+                    changed = True
         except Exception:
             pass
         rebuild_tools = False
@@ -2477,19 +2493,23 @@ class NemoSession:
         if access_mode and access_mode != self.access_mode:
             self.access_mode = access_mode
             rebuild_tools = True
+            changed = True
         # default_thinking_level is a creation default only. Refreshing global settings
         # must not overwrite a session's explicit thinking_level.
         desired_thinking = thinking_level
         if desired_thinking is not None and str(desired_thinking) != str(getattr(self, "thinking_level", "off")):
             self.thinking_level = str(desired_thinking)
             rebuild_llm = True
-        if exact_mode is not None:
+            changed = True
+        if exact_mode is not None and bool(exact_mode) != bool(getattr(self, "exact_mode", False)):
             self.exact_mode = bool(exact_mode)
+            changed = True
         if llm_config is not None:
             new_llm = copy.deepcopy(llm_config)
             if new_llm != getattr(self, "llm_config", None):
                 self.llm_config = new_llm
                 rebuild_llm = True
+                changed = True
         try:
             if rebuild_llm:
                 self.llm = create_llm(self._llm_settings(), data_dir=self.data_dir)
@@ -2499,10 +2519,17 @@ class NemoSession:
             pass
         if rebuild_tools:
             self.tools = self._build_tools()
+        prev_sys = str(getattr(self.messages[0], "content", "") or "") if getattr(self, "messages", None) else ""
+        prev_dyn = str(getattr(self.messages[1], "content", "") or "") if getattr(self, "messages", None) and len(self.messages) > 1 else ""
         self._ensure_system_prompt()
         if hasattr(self, "root") and hasattr(self, "messages"):
             self._refresh_learning_rules()
-        self.save(touch=touch)
+        new_sys = str(getattr(self.messages[0], "content", "") or "") if getattr(self, "messages", None) else ""
+        new_dyn = str(getattr(self.messages[1], "content", "") or "") if getattr(self, "messages", None) and len(self.messages) > 1 else ""
+        if new_sys != prev_sys or new_dyn != prev_dyn:
+            changed = True
+        if touch or changed:
+            self.save(touch=touch)
 
     def reset(self, keep_system: bool = True) -> None:
         self.archived_messages = []

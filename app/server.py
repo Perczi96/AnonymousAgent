@@ -891,6 +891,115 @@ def _log_http_exception(request: Request | str, exc: BaseException) -> None:
         pass
 
 
+_GZIP_CONTENT_TYPES = (
+    b"text/html",
+    b"text/javascript",
+    b"application/javascript",
+    b"text/css",
+    b"application/json",
+    b"image/svg+xml",
+)
+_GZIP_MIN_BYTES = 1024
+
+
+class GZipSSEBypassMiddleware:
+    """GZip compressible text responses >= 1024 B; strictly pass SSE streams unbuffered."""
+
+    def __init__(self, app, min_size: int = _GZIP_MIN_BYTES):
+        self.app = app
+        self.min_size = min_size
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "")
+        query_raw = scope.get("query_string") or b""
+        is_versioned_static = path.startswith("/static/") and (b"v=" in query_raw)
+        accept_enc = _scope_header(scope, b"accept-encoding").lower()
+        wants_gzip = "gzip" in accept_enc
+        method = str(scope.get("method") or "GET").upper()
+        can_compress_method = method in {"GET", "POST"}
+
+        start_message = None
+        passthrough = False
+        body_parts: list[bytes] = []
+
+        def _apply_static_cache(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+            if not is_versioned_static:
+                return headers
+            filtered = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
+            filtered.append((b"cache-control", b"public, max-age=31536000, immutable"))
+            return filtered
+
+        async def send_wrapper(message):
+            nonlocal start_message, passthrough
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                raw_headers = list(message.get("headers") or [])
+                raw_headers = _apply_static_cache(raw_headers)
+                status = int(message.get("status") or 200)
+                ctype = b""
+                cenc = b""
+                for k, v in raw_headers:
+                    kl = k.lower()
+                    if kl == b"content-type":
+                        ctype = v.lower()
+                    elif kl == b"content-encoding":
+                        cenc = v.lower()
+                is_sse = b"text/event-stream" in ctype
+                compressible = (
+                    wants_gzip
+                    and can_compress_method
+                    and status in (200, 201, 206)
+                    and not is_sse
+                    and not cenc
+                    and any(t in ctype for t in _GZIP_CONTENT_TYPES)
+                )
+                if not compressible:
+                    passthrough = True
+                    msg = dict(message)
+                    msg["headers"] = raw_headers
+                    await send(msg)
+                    return
+                start_message = dict(message)
+                start_message["headers"] = raw_headers
+                return
+
+            if msg_type == "http.response.body":
+                if passthrough or start_message is None:
+                    await send(message)
+                    return
+                chunk = message.get("body") or b""
+                if chunk:
+                    body_parts.append(chunk)
+                if message.get("more_body", False):
+                    return
+                import gzip as _gzip
+                full_body = b"".join(body_parts)
+                headers = list(start_message.get("headers") or [])
+                if len(full_body) >= self.min_size:
+                    compressed = _gzip.compress(full_body, compresslevel=5)
+                    if len(compressed) < len(full_body):
+                        headers = [(k, v) for k, v in headers if k.lower() not in (b"content-length", b"content-encoding")]
+                        headers.append((b"content-encoding", b"gzip"))
+                        headers.append((b"content-length", str(len(compressed)).encode("ascii")))
+                        if not any(k.lower() == b"vary" for k, _ in headers):
+                            headers.append((b"vary", b"Accept-Encoding"))
+                        start_message["headers"] = headers
+                        await send(start_message)
+                        await send({"type": "http.response.body", "body": compressed, "more_body": False})
+                        return
+                await send(start_message)
+                await send({"type": "http.response.body", "body": full_body, "more_body": False})
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Anonymous Agent")
 
@@ -1022,9 +1131,22 @@ def create_app() -> FastAPI:
     async def pwa_svg_icon():
         return Response((ROOT/"app"/"static"/"nemo-icon.svg").read_text(encoding="utf-8"),media_type="image/svg+xml")
 
+    _ui_cache: dict[str, Any] = {"key": None, "html": ""}
+
     @app.get("/", response_class=HTMLResponse)
     async def index():
-        html = (ROOT / "app" / "ui.html").read_text(encoding="utf-8")
+        ui_path = ROOT / "app" / "ui.html"
+        try:
+            st = ui_path.stat()
+            sig = (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            sig = None
+        if sig is not None and _ui_cache["key"] == sig and _ui_cache["html"]:
+            return HTMLResponse(_ui_cache["html"])
+        html = await asyncio.to_thread(ui_path.read_text, encoding="utf-8")
+        if sig is not None:
+            _ui_cache["key"] = sig
+            _ui_cache["html"] = html
         return HTMLResponse(html)
 
     _SECRET_PLACEHOLDER = "__NEMO_SECRET_STORED__"
@@ -1465,8 +1587,8 @@ def create_app() -> FastAPI:
     @app.get("/api/sessions")
     async def list_sessions(q: str | None = None):
         if q and q.strip():
-            return {"sessions": session_persist.search_sessions(ROOT, q)}
-        return {"sessions": session_persist.list_sessions(ROOT)}
+            return {"sessions": await asyncio.to_thread(session_persist.search_sessions, ROOT, q)}
+        return {"sessions": await asyncio.to_thread(session_persist.list_sessions, ROOT)}
 
     @app.get("/api/recipes")
     async def list_browser_recipes():
@@ -2634,7 +2756,7 @@ def create_app() -> FastAPI:
     @app.get("/api/desktop/state")
     async def desktop_state_endpoint():
         from app.tools.virtual_desktop import get_virtual_desktop
-        state=get_virtual_desktop().status()
+        state=await asyncio.to_thread(get_virtual_desktop().status)
         cfg=_desktop_config_read()
         state.update({"enabled":cfg.get("enabled",False),"width":cfg.get("width",state.get("width",1280)),"height":cfg.get("height",state.get("height",720)),"idle_minutes":cfg.get("idle_minutes",15),"requires_lan_pin":True})
         return state
@@ -2664,13 +2786,13 @@ def create_app() -> FastAPI:
         try:
             manager.idle_minutes=cfg.get("idle_minutes",15)
             manager.workspace=_desktop_workspace_for_payload(body if isinstance(body, dict) else None)
-            return manager.start(cfg.get("width",1280),cfg.get("height",720))
+            return await asyncio.to_thread(manager.start, cfg.get("width",1280), cfg.get("height",720))
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
 
     @app.post("/api/desktop/stop")
     async def desktop_stop_endpoint():
         from app.tools.virtual_desktop import get_virtual_desktop
-        return get_virtual_desktop().stop()
+        return await asyncio.to_thread(get_virtual_desktop().stop)
 
     @app.post("/api/desktop/launch")
     async def desktop_launch_endpoint(req: Request):
@@ -2679,27 +2801,32 @@ def create_app() -> FastAPI:
             b=await req.json()
             m=get_virtual_desktop()
             m.workspace=_desktop_workspace_for_payload(b if isinstance(b, dict) else None)
-            result=m.launch_app(b.get("command"),b.get("args",[]))
+            result=await asyncio.to_thread(m.launch_app, b.get("command"), b.get("args",[]))
             return result
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
 
     @app.post("/api/desktop/window/focus")
     async def desktop_focus_endpoint(req: Request):
         from app.tools.virtual_desktop import get_virtual_desktop
-        try: return get_virtual_desktop().focus_window((await req.json()).get("window_id"))
+        try:
+            b = await req.json()
+            return await asyncio.to_thread(get_virtual_desktop().focus_window, b.get("window_id"))
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
 
     @app.post("/api/desktop/window/close")
     async def desktop_close_endpoint(req: Request):
         from app.tools.virtual_desktop import get_virtual_desktop
-        try: return get_virtual_desktop().close_window((await req.json()).get("window_id"))
+        try:
+            b = await req.json()
+            return await asyncio.to_thread(get_virtual_desktop().close_window, b.get("window_id"))
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
 
     @app.get("/api/desktop/screenshot")
     async def desktop_screenshot_endpoint():
         from app.tools.virtual_desktop import get_virtual_desktop
         try:
-            f=get_virtual_desktop().capture_frame(); return Response(f["bytes"],media_type="image/jpeg",headers={"X-Frame-Width":str(f["width"]),"X-Frame-Height":str(f["height"]),"X-Frame-SHA256":f["sha256"],"Cache-Control":"no-store"})
+            f=await asyncio.to_thread(get_virtual_desktop().capture_frame)
+            return Response(f["bytes"],media_type="image/jpeg",headers={"X-Frame-Width":str(f["width"]),"X-Frame-Height":str(f["height"]),"X-Frame-SHA256":f["sha256"],"Cache-Control":"no-store"})
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
 
     @app.post("/api/desktop/action")
@@ -2711,13 +2838,15 @@ def create_app() -> FastAPI:
         try:
             if action=="takeover": m._touch(); m.human_control=True; return {"ok":True,"human_control":True}
             if action=="release": m._touch(); m.human_control=False; return {"ok":True,"human_control":False}
-            if action=="click": return m.click(payload.get("x"),payload.get("y"),payload.get("button","left"),payload.get("clicks",1))
-            if action=="move": return m.move(payload.get("x"),payload.get("y"))
-            if action=="drag": return m.drag(payload.get("x1"),payload.get("y1"),payload.get("x2"),payload.get("y2"))
-            if action=="scroll": return m.scroll(payload.get("x"),payload.get("y"),payload.get("delta_y",1))
-            if action=="type_text": return m.type_text(payload.get("text",""))
-            if action=="press_key": return m.press_key(payload.get("key",""))
-            if action=="inspect": return m.inspect_screen()
+            if action=="click": return await asyncio.to_thread(m.click, payload.get("x"), payload.get("y"), payload.get("button","left"), payload.get("clicks",1))
+            if action=="move": return await asyncio.to_thread(m.move, payload.get("x"), payload.get("y"))
+            if action=="drag": return await asyncio.to_thread(m.drag, payload.get("x1"), payload.get("y1"), payload.get("x2"), payload.get("y2"))
+            if action=="scroll": return await asyncio.to_thread(m.scroll, payload.get("x"), payload.get("y"), payload.get("delta_y",1))
+            if action=="type_text": return await asyncio.to_thread(m.type_text, payload.get("text",""))
+            if action=="press_key": return await asyncio.to_thread(m.press_key, payload.get("key",""))
+            if action=="inspect":
+                m.workspace=_desktop_workspace_for_payload(b if isinstance(b, dict) else None)
+                return await asyncio.to_thread(m.inspect_screen)
             return JSONResponse({"ok":False,"error":"Nieznana akcja pulpitu."},status_code=400)
         except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
 
@@ -3008,15 +3137,17 @@ def create_app() -> FastAPI:
 
     @app.get("/api/session/{session_id}/context")
     async def session_context(session_id: str):
-        from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, prune_tool_outputs
-        from app.reasoning_config import context_window_for_model
-        data = session_persist.load_session_data(ROOT, session_id)
-        if not data:
-            return JSONResponse({"ok": False, "error": "Session not found"}, status_code=404)
-        _, sess = get_or_create_session(session_id)
+        from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, prune_tool_outputs, message_payload, _role, estimate_tokens
+        from app.reasoning_config import context_window_for_model, sanitize_context_window
+        with SESSION_LOCK:
+            sess = SESSIONS.get(session_id)
+        if sess is None:
+            data = await asyncio.to_thread(session_persist.load_session_data, ROOT, session_id)
+            if not data:
+                return JSONResponse({"ok": False, "error": "Session not found"}, status_code=404)
+            _, sess = get_or_create_session(session_id)
         llm = getattr(sess, "llm_config", None) or settings_store.data.get("llm") or {}
         model = (llm.get("model") or "")
-        from app.reasoning_config import sanitize_context_window
         override = sanitize_context_window((llm.get("context_window") or 0), 0)
         default_cw = context_window_for_model(model)
         window = override if override > 0 else default_cw
@@ -3024,7 +3155,9 @@ def create_app() -> FastAPI:
         tools=compact_tool_params(sess.tools.to_params() if getattr(sess,"tools",None) else [])
         send_msgs=prune_tool_outputs(msgs,recent_results=2,max_chars=1400,recent_max_chars=6000)
         breakdown=estimate_payload(send_msgs,tools)
-        breakdown["history_raw"]=estimate_payload(msgs,tools)["history"]
+        raw_history = [message_payload(m) for m in msgs if _role(m) != "system"]
+        raw_hist_json = json.dumps(raw_history, ensure_ascii=False, separators=(",", ":"))
+        breakdown["history_raw"] = {"messages": len(raw_history), "chars": len(raw_hist_json), "tokens": estimate_tokens(raw_hist_json)}
         est=breakdown["total"]["tokens"]
         usage=getattr(sess,"last_usage",{}) or {}
         actual=int(usage.get("prompt_tokens") or 0)
@@ -3304,5 +3437,6 @@ def create_app() -> FastAPI:
     async def _stop_local_automation_scheduler():
         await automation_scheduler.stop()
 
+    app.add_middleware(GZipSSEBypassMiddleware)
     app.add_middleware(NemoApiSecurityMiddleware)
     return app

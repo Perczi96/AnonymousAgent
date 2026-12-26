@@ -47,14 +47,34 @@ class AnalyticsStore:
         self.path = Path(path)
         self.max_entries = max(1, int(max_entries))
         self._lock = threading.RLock()
+        self._cache_key: tuple[int, int] | None = None
+        self._cache_rows: list[dict[str, Any]] | None = None
+        self._line_count: int | None = None
+
+    def _stat_key(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
 
     def _read_unlocked(self) -> list[dict[str, Any]]:
         if not self.path.exists():
+            self._cache_key = None
+            self._cache_rows = []
+            self._line_count = 0
             return []
+        key = self._stat_key()
+        if key is not None and key == self._cache_key and self._cache_rows is not None:
+            return list(self._cache_rows)
         rows: list[dict[str, Any]] = []
+        raw_lines = 0
         try:
             with self.path.open("r", encoding="utf-8") as handle:
                 for line in handle:
+                    if not line.strip():
+                        continue
+                    raw_lines += 1
                     try:
                         item = json.loads(line)
                     except (json.JSONDecodeError, TypeError):
@@ -63,14 +83,19 @@ class AnalyticsStore:
                         rows.append(item)
         except OSError:
             return []
-        return rows[-self.max_entries :]
+        trimmed = rows[-self.max_entries :]
+        self._cache_key = key
+        self._cache_rows = list(trimmed)
+        self._line_count = raw_lines
+        return list(trimmed)
 
     def _atomic_write_unlocked(self, rows: list[dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        trimmed = rows[-self.max_entries :]
         fd, tmp_name = tempfile.mkstemp(prefix=".analytics-", suffix=".tmp", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                for row in rows[-self.max_entries :]:
+                for row in trimmed:
                     handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -85,6 +110,9 @@ class AnalyticsStore:
                 os.unlink(tmp_name)
             except FileNotFoundError:
                 pass
+        self._cache_key = self._stat_key()
+        self._cache_rows = list(trimmed)
+        self._line_count = len(trimmed)
 
     @staticmethod
     def normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
@@ -121,10 +149,31 @@ class AnalyticsStore:
 
     def record(self, entry: dict[str, Any]) -> dict[str, Any]:
         safe = self.normalize_entry(entry)
+        line = json.dumps(safe, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self._lock:
-            rows = self._read_unlocked()
-            rows.append(safe)
-            self._atomic_write_unlocked(rows)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            key = self._stat_key()
+            if self._line_count is None or key != self._cache_key:
+                rows = self._read_unlocked()
+            else:
+                rows = list(self._cache_rows or [])
+            if (self._line_count or 0) < self.max_entries:
+                existed = self.path.exists()
+                with self.path.open("a", encoding="utf-8") as handle:
+                    handle.write(line)
+                    handle.flush()
+                if not existed:
+                    try:
+                        os.chmod(self.path, 0o600)
+                    except OSError:
+                        pass
+                rows.append(safe)
+                self._cache_rows = rows[-self.max_entries :]
+                self._cache_key = self._stat_key()
+                self._line_count = (self._line_count or 0) + 1
+            else:
+                rows.append(safe)
+                self._atomic_write_unlocked(rows)
         return safe
 
     def reset(self) -> None:
@@ -133,7 +182,7 @@ class AnalyticsStore:
 
     def rows(self) -> list[dict[str, Any]]:
         with self._lock:
-            return list(self._read_unlocked())
+            return [dict(r) for r in self._read_unlocked()]
 
     @staticmethod
     def _local_zone():

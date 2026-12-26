@@ -603,7 +603,7 @@ try:
             m=get_virtual_desktop()
             try:
                 if action=='status':
-                    state=m.status(); state['note']='To jest Twój izolowany pulpit. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if state.get('running') else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.'
+                    state=await asyncio.to_thread(m.status); state['note']='To jest Twój izolowany pulpit. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if state.get('running') else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.'
                     return ToolResult(output=str(state))
                 # Resolve the shared config from the actual session workspace ancestry.
                 # Session workspaces can be nested differently after restore/branching.
@@ -628,7 +628,7 @@ try:
                     if str(command).lower() in {'xfce4-terminal','xterm','gnome-terminal','konsole','mate-terminal','thunar','nemo','nautilus','pcmanfm','dolphin'}: return ToolResult.fail('Agent nie uruchamia terminala ani menedżera plików. Uruchom je ręcznie w panelu Pulpit.')
                     m.workspace=self.workspace
                     result=await asyncio.to_thread(m.launch_app,command,kw.get('args',[]))
-                elif action=='list_windows': result=m.list_windows()
+                elif action=='list_windows': result=await asyncio.to_thread(m.list_windows)
                 elif action=='focus_window': result=await asyncio.to_thread(m.focus_window,kw.get('window_id'))
                 elif action=='close_window': result=await asyncio.to_thread(m.close_window,kw.get('window_id'))
                 elif action=='inspect_screen':
