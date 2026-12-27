@@ -2491,3 +2491,25 @@ html,body{max-width:100%;overflow-x:clip}
  #settingsModal .modal-footer{padding-top:6px!important;padding-bottom:calc(6px + env(safe-area-inset-bottom))!important}
 }
 
+/* v1.5: Analytics Cache Hit Rate KPI, Site Filter tab, and global reduced motion */
+@media(min-width:1200px){
+ .analytics-kpis{grid-template-columns:repeat(5,minmax(0,1fr))}
+}
+@media(min-width:701px) and (max-width:1199px){
+ .analytics-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+.analytics-kpi-cache .analytics-kpi-hint{display:block;margin-top:6px;color:#7C8DA6;font-size:10px;line-height:1.3;font-weight:400}
+#tab-site-filter textarea{width:100%;min-height:140px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.45;resize:vertical;box-sizing:border-box}
+#tab-site-filter select{width:100%;max-width:100%;box-sizing:border-box}
+#settingsModal .modal-tabs{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#settingsModal .modal-tabs::-webkit-scrollbar{display:none}
+#settingsModal .modal-tab{flex:0 0 auto;white-space:nowrap}
+@media (prefers-reduced-motion: reduce){
+ *,*::before,*::after{
+  animation-duration:0.01ms!important;
+  animation-iteration-count:1!important;
+  transition-duration:0.01ms!important;
+  scroll-behavior:auto!important;
+ }
+}
+
