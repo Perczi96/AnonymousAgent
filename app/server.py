@@ -1101,8 +1101,45 @@ class GZipSSEBypassMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
+def _ui_lang() -> str:
+    raw = str((settings_store.data or {}).get("ui_language") or "pl").strip().lower()
+    return "en" if raw == "en" else "pl"
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="Anonymous Agent")
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async def _refresh_models():
+            try:
+                llm = settings_store.data.get("llm") or {}
+                provider = settings_store.data.get("provider") or {}
+                base = str(llm.get("base_url") or provider.get("base_url") or "").strip()
+                key = str(llm.get("api_key") or provider.get("api_key") or "")
+                if not base:
+                    return
+                models = await provider_models.fetch_provider_models(base, key)
+                if models:
+                    cache = settings_store.data.setdefault("models_cache", {})
+                    if isinstance(cache, dict):
+                        cache[base.rstrip("/")] = models
+                        settings_store.save()
+            except Exception:
+                return
+
+        if os.environ.get("NEMO_SKIP_PROVIDER_WARMUP") != "1":
+            asyncio.create_task(_refresh_models())
+        scheduler = getattr(_app.state, "automation_scheduler", None)
+        if scheduler is not None and os.environ.get("NEMO_DISABLE_AUTOMATION_SCHEDULER") != "1":
+            await scheduler.start()
+        try:
+            yield
+        finally:
+            if scheduler is not None:
+                await scheduler.stop()
+
+    app = FastAPI(title="Anonymous Agent", lifespan=lifespan)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -1115,10 +1152,12 @@ def create_app() -> FastAPI:
         network=settings_store.data.get("app_network") or {}
         pin_hash=str(network.get("pin_hash") or "")
         if (request.url.path.startswith("/api/browser/remote/") or request.url.path.startswith("/api/desktop/")) and not _is_local_host(client) and not pin_hash:
-            return JSONResponse({
-                "ok": False,
-                "error": "Zdalne sterowanie przeglądarką lub pulpitem z sieci LAN wymaga ustawienia kodu PIN w Ustawieniach → Sieć LAN."
-            }, status_code=403)
+            msg = (
+                "Remote browser or desktop control over LAN requires configuring a PIN in Settings → LAN Network."
+                if _ui_lang() == "en"
+                else "Zdalne sterowanie przeglądarką lub pulpitem z sieci LAN wymaga ustawienia kodu PIN w Ustawieniach → Sieć LAN."
+            )
+            return JSONResponse({"ok": False, "error": msg}, status_code=403)
         if not _is_local_host(client) and pin_hash:
             if request.url.path not in ("/api/lan-auth", "/api/lan-logout", "/manifest.webmanifest",
                                         "/static/nemo-icon.svg", "/static/nemo-icon-180.png",
@@ -1128,7 +1167,12 @@ def create_app() -> FastAPI:
                 expected=_pin_cookie_value()
                 if not expected or not hmac.compare_digest(cookie, expected):
                     if request.url.path.startswith("/api/"):
-                        return JSONResponse({"ok":False,"error":"lan_pin_required"},status_code=401)
+                        pin_msg = (
+                            "LAN PIN authentication is required."
+                            if _ui_lang() == "en"
+                            else "Wymagane uwierzytelnienie kodem PIN sieci LAN."
+                        )
+                        return JSONResponse({"ok":False,"error":"lan_pin_required","message":pin_msg},status_code=401)
                     page="""<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'><meta name=theme-color content='#101318'><title>Nemo — PIN</title><style>body{margin:0;min-height:100dvh;background:#101318;color:#e8edf4;font:16px system-ui;display:grid;place-items:center;padding:env(safe-area-inset-top) 20px env(safe-area-inset-bottom)}main{width:min(340px,100%);background:#171c23;border:1px solid #303b49;border-radius:18px;padding:24px;box-sizing:border-box}input,button{font:inherit;width:100%;box-sizing:border-box;padding:13px;border-radius:9px;margin-top:10px}input{background:#202833;color:white;border:1px solid #354354}button{background:#245fc5;color:white;border:0}#err{color:#ef6268}</style></head><body><main><h2>🔒 Nemo</h2><p>Wpisz PIN dostępu do sieci lokalnej.</p><input id=pin type=password inputmode=numeric autocomplete=one-time-code maxlength=8 placeholder='PIN (4–8 znaków)'><button id=go>Odblokuj</button><p id=err></p><script>async function login(){let p=document.getElementById('pin').value;let r=await fetch('/api/lan-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:p})});if(r.ok)location.reload();else document.getElementById('err').textContent='Nieprawidłowy PIN';}document.getElementById('go').onclick=login;document.getElementById('pin').onkeydown=e=>{if(e.key==='Enter')login();}</script></main></body></html>"""
                     return HTMLResponse(page,status_code=401)
         return await call_next(request)
@@ -1362,6 +1406,12 @@ def create_app() -> FastAPI:
                 if mode not in ("app", "tab"):
                     return JSONResponse({"ok": False, "error": "ui_window_mode musi mieć wartość app albo tab."}, status_code=400)
                 settings_store.data["ui_window_mode"] = mode
+            if "ui_language" in body:
+                ui_lang = str(body.get("ui_language") or "pl").strip().lower()
+                if ui_lang not in ("pl", "en"):
+                    return JSONResponse({"ok": False, "error": "ui_language musi mieć wartość pl albo en."}, status_code=400)
+                body = {**body, "ui_language": ui_lang}
+                settings_store.data["ui_language"] = ui_lang
             if "enable_clipboard_tool" in body:
                 settings_store.data["enable_clipboard_tool"] = bool(body.get("enable_clipboard_tool"))
             if "allow_browser_session_storage_read" in body:
@@ -1579,12 +1629,19 @@ def create_app() -> FastAPI:
             extracted = extract_sessions(ROOT, limit)
             sessions = extracted["sessions"]
             ids = extracted["session_ids"]
+            ui_lang = _ui_lang()
             if len(ids) < 2 and not extracted["explicit_durable_instruction"]:
-                return JSONResponse({"ok": True, "proposals": [], "message": "Za mało historii do wiarygodnego rozpoznania powtarzalnych wzorców. Potrzebne są co najmniej 2 sesje albo wyraźna trwała instrukcja użytkownika."})
+                too_few_msg = (
+                    "Not enough history to reliably detect recurring patterns. At least 2 sessions or an explicit durable user instruction are required."
+                    if ui_lang == "en"
+                    else "Za mało historii do wiarygodnego rozpoznania powtarzalnych wzorców. Potrzebne są co najmniej 2 sesje albo wyraźna trwała instrukcja użytkownika."
+                )
+                return JSONResponse({"ok": True, "proposals": [], "message": too_few_msg})
             from nanomuse.config import LLMSettings
             from nanomuse.llm.factory import create_llm
             from nanomuse.schema import Message
             from app.reasoning_config import resolve_thinking, normalize_level
+            from app.learning import build_learning_analysis_prompt
             cfg = dict(settings_store.data.get("llm") or {})
             provider = str(cfg.get("provider") or "openai")
             model = str(cfg.get("model") or "gpt-4o-mini")
@@ -1603,24 +1660,9 @@ def create_app() -> FastAPI:
                 tool_mode="auto", vision="off", pass_reasoning=pass_reasoning, extra_body=extra)
             llm = create_llm(model_cfg, data_dir=ROOT / "data")
             safe_context = redact_text(json.dumps(extracted, ensure_ascii=False), 60000)
-            system_prompt = (
-                "Jesteś modułem refleksji lokalnego agenta Nemo. Analizujesz wyłącznie dostarczone, zredagowane dane sesji. "
-                "Nie zmieniasz zasad samodzielnie: tworzysz tylko propozycje do jawnej akceptacji użytkownika. "
-                "Zwróć WYŁĄCZNIE JSON: {\"proposals\":[...]}. Maksymalnie 5 propozycji. "
-                "Szukaj tylko konkretnych, powtarzalnych wzorców widocznych w co najmniej 2 różnych sesjach, "
-                "chyba że user message zawiera jednoznaczną trwałą instrukcję (np. zapamiętaj, od teraz zawsze). "
-                "Wszystkie opisowe pola przeznaczone dla użytkownika: current_behavior, proposed_rule, rationale "
-                "oraz opisy w evidence muszą być generowane WYŁĄCZNIE po polsku. Nazwy narzędzi, komend i serwisów "
-                "(np. shell, Cloudflare, browser_click) mogą pozostać w oryginale. "
-                "Kategorie type: preference, rule, skill, failure_pattern, fact. Każda propozycja wymaga: type, scope, "
-                "current_behavior, proposed_rule, rationale, evidence jako lista {session_id, description}, "
-                "confidence 0..1, impact low|medium|high. Evidence musi wskazywać wyłącznie przekazane ID sesji. "
-                "Odrzucaj banały, pojedyncze incydenty i sprzeczne/niepewne wnioski. NIGDY nie proponuj zmian tożsamości, "
-                "promptu systemowego, bezpieczeństwa, uprawnień, dostępu do plików/sieci, LAN PIN ani wyłączania zabezpieczeń. "
-                "Nie powtarzaj sekretów ani tokenów. Jeśli brak mocnych wniosków, zwróć pustą listę."
-            )
+            system_prompt, user_prefix = build_learning_analysis_prompt(ui_lang)
             try:
-                response = await llm.ask([Message.system(system_prompt), Message.user("Przeanalizuj dane sesji i zaproponuj wyłącznie zasady poparte dowodami.\n" + safe_context)], tools=None, tool_choice="none")
+                response = await llm.ask([Message.system(system_prompt), Message.user(user_prefix + safe_context)], tools=None, tool_choice="none")
                 raw_content = getattr(response, "content", None)
                 if not raw_content:
                     try: raw_content = getattr(response.to_message(), "content", None)
@@ -1638,7 +1680,10 @@ def create_app() -> FastAPI:
                 proposals = [p for p in proposals if len({e.get("session_id") for e in p.get("evidence", [])}) >= 2 or bool({e.get("session_id") for e in p.get("evidence", [])} & durable_ids)]
                 added = learning_store.add_proposals(proposals, set(ids))
                 learning_store.finish_cycle(ids)
-                message = (f"Dodano {len(added)} propozycji do poczekalni. Żadna nie jest aktywna bez Twojej akceptacji." if added else "Analiza zakończona. Nie znaleziono wystarczająco powtarzalnych, nowych wzorców do zaproponowania.")
+                if ui_lang == "en":
+                    message = (f"Added {len(added)} proposals for review. None are active without your approval." if added else "Analysis finished. No sufficiently recurring new patterns were found to propose.")
+                else:
+                    message = (f"Dodano {len(added)} propozycji do poczekalni. Żadna nie jest aktywna bez Twojej akceptacji." if added else "Analiza zakończona. Nie znaleziono wystarczająco powtarzalnych, nowych wzorców do zaproponowania.")
                 return {"ok": True, "proposals": added, "message": message, "stats": learning_store.stats(sessions)}
             except Exception as exc:
                 import httpx
@@ -3176,8 +3221,8 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     async def health():
-        from app.tools.bwrap_sandbox import get_bwrap_status
-        sb_status = await asyncio.to_thread(get_bwrap_status)
+        from app.tools.bwrap_sandbox import get_bwrap_status, localize_bwrap_status
+        sb_status = localize_bwrap_status(await asyncio.to_thread(get_bwrap_status), _ui_lang())
         return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo", "workspace_sandbox": sb_status}
 
     # --- Feature pack: addons API (moduły: reasoning_config, skills, approvals, context_compress) ---
@@ -3450,25 +3495,7 @@ def create_app() -> FastAPI:
     except Exception:
         pass
 
-    @app.on_event("startup")
-    async def _warm_active_provider_model_cache():
-        async def _refresh():
-            try:
-                llm=settings_store.data.get("llm") or {}
-                provider=settings_store.data.get("provider") or {}
-                base=str(llm.get("base_url") or provider.get("base_url") or "").strip()
-                key=str(llm.get("api_key") or provider.get("api_key") or "")
-                if not base:return
-                models=await provider_models.fetch_provider_models(base,key)
-                if models:
-                    cache=settings_store.data.setdefault("models_cache",{})
-                    if isinstance(cache,dict):
-                        cache[base.rstrip("/")]=models
-                        settings_store.save()
-            except Exception:
-                return
-        if os.environ.get("NEMO_SKIP_PROVIDER_WARMUP") != "1":
-            asyncio.create_task(_refresh())
+    # Provider model cache warmup is handled by FastAPI lifespan above.
 
     # Local automations: REST-only control plane; deliberately not registered as LLM tools.
     from app.automations import AutomationStore, AutomationRunner, AutomationScheduler
@@ -3566,14 +3593,7 @@ def create_app() -> FastAPI:
         if automation_id in automation_runner.active: return JSONResponse({"ok": False, "error": "automation_running"}, status_code=409)
         return {"ok": True, "deleted": automation_store.delete(automation_id)}
 
-    @app.on_event("startup")
-    async def _start_local_automation_scheduler():
-        if os.environ.get("NEMO_DISABLE_AUTOMATION_SCHEDULER") != "1":
-            await automation_scheduler.start()
-
-    @app.on_event("shutdown")
-    async def _stop_local_automation_scheduler():
-        await automation_scheduler.stop()
+    # Automation scheduler startup/shutdown is handled by FastAPI lifespan above.
 
     app.add_middleware(GZipSSEBypassMiddleware)
     app.add_middleware(NemoApiSecurityMiddleware)

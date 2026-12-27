@@ -1278,7 +1278,12 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
             "Never mark a step done until its deliverable exists and has been verified by reading the file or checking the actual action result; otherwise keep it in_progress/retry/failed."
         )
     # Immutable messages[0]: no volatile date/time injected here (nor in _build_dynamic_context_block(), which holds custom prompt, active skills, and learned rules).
-    parts = [base, env, access, browser, plan_rule, "Pliki zapisane w workspace tej sesji dostają automatycznie przycisk pobierania w czacie; nie proś o użycie cat."]
+    download_hint = (
+        "Pliki zapisane w workspace tej sesji dostają automatycznie przycisk pobierania w czacie; nie proś o użycie cat."
+        if lang == "pl"
+        else "Files saved in this session's workspace automatically get a download button in chat; do not ask the user to run cat."
+    )
+    parts = [base, env, access, browser, plan_rule, download_hint]
     custom = (custom or "").strip()
     if custom:
         parts.append(f"{custom_label}\n{custom}")

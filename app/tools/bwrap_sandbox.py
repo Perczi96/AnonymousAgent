@@ -282,6 +282,32 @@ def get_bwrap_status(*, force_refresh: bool = False) -> dict[str, Any]:
         return dict(_STATUS_CACHE)
 
 
+def localize_bwrap_status(status: dict[str, Any], lang: str = "pl") -> dict[str, Any]:
+    """Return a copy of bwrap status with user-facing reason localized to 'pl' or 'en'."""
+    out = dict(status or {})
+    if str(lang or "pl").strip().lower() != "en":
+        return out
+    reason = str(out.get("reason") or "")
+    low = reason.lower()
+    if not out.get("supported_os", True):
+        out["reason"] = "Bubblewrap isolation is available only on Linux (fallback mode)."
+    elif not out.get("binary"):
+        out["reason"] = "bwrap binary not found in PATH (fallback mode without namespace isolation)."
+    elif out.get("active"):
+        if out.get("network_sandbox_available"):
+            out["reason"] = "Bubblewrap (bwrap) workspace isolation is active and healthy."
+        else:
+            out["reason"] = "Bubblewrap (bwrap) workspace isolation (network=False) is active, but the network=True profile failed its smoke test."
+    elif "rtm_newaddr" in low or "loopback" in low:
+        suffix = " network=True mode remains available (filesystem isolation without --unshare-net)." if out.get("network_sandbox_available") else ""
+        out["reason"] = f"bwrap cannot create network isolation (netns/RTM_NEWADDR error).{suffix}"
+    elif "apparmor" in low or "user namespaces" in low:
+        out["reason"] = "bwrap is installed, but the OS/AppArmor blocks unprivileged user namespaces (fallback mode)."
+    elif reason:
+        out["reason"] = "bwrap smoke test failed (fallback mode without namespace isolation)."
+    return out
+
+
 class BwrapWorkspaceSandbox:
     """Drop-in sandbox wrapper matching nanomuse's `.active` / `.wrap()` contract."""
 
