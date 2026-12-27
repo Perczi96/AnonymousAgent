@@ -109,7 +109,7 @@ def test_thinking_quick_switch_is_two_way_with_model_settings():
     assert "original.addEventListener('change',()=>{quick.value=original.value;});" in ui
     assert "fetch('/api/thinking'" in ui
     assert "if(!r.ok||!d.ok)throw new Error" in ui
-    assert "toast('Nie udało się zapisać poziomu myślenia:" in ui
+    assert "toast(nt('thinking_save_err'" in ui
 
 
 def test_multiline_legacy_vision_block_is_moved_out_of_user_bubble():

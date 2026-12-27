@@ -118,6 +118,7 @@ def test_r46_parallel_startup_defer_and_hidden_tab_polling_pause():
     assert "loadSessions().catch(()=>{})" in open_fn
 
     for script_name in (
+        "nemo_i18n.js",
         "nemo_spatial_layout.js",
         "nemo_addons.js",
         "nemo_virtual_desktop.js",
@@ -125,7 +126,7 @@ def test_r46_parallel_startup_defer_and_hidden_tab_polling_pause():
         "nemo_automations.js",
         "nemo_command_palette.js",
     ):
-        assert re.search(rf'<script[^>]+src="/static/{re.escape(script_name)}\?v=20261226-v1\.4\.2-r46"[^>]*\bdefer\b', html)
+        assert re.search(rf'<script[^>]+src="/static/{re.escape(script_name)}\?v=20261227-v1\.4\.2-r47"[^>]*\bdefer\b', html)
 
     assert "stopContextTimer()" in addons_js
     assert "visibilitychange" in addons_js
@@ -141,9 +142,9 @@ def test_r46_cache_version_historical_markers_and_hygiene():
     auto_js = (ROOT / "app/static/nemo_automations.js").read_text(encoding="utf-8")
     sw = (ROOT / "app/static/nemo-sw.js").read_text(encoding="utf-8")
 
-    assert "const CACHE='nemo-shell-v1.4.2-r46'" in sw
-    assert "20261226-v1.4.2-r46" in html and "20261226-v1.4.2-r46" in sw
-    assert "nemo_addons.css?v=20261226-v1.4.2-r46" in html
+    assert "const CACHE='nemo-shell-v1.4.2-r47'" in sw
+    assert "20261227-v1.4.2-r47" in html and "20261227-v1.4.2-r47" in sw
+    assert "nemo_addons.css?v=20261227-v1.4.2-r47" in html
     assert not re.search(r'(?:href|src)="[^"]*\?v=20261226-v1\.4\.2-r45"', html)
 
     for marker in (
@@ -152,6 +153,7 @@ def test_r46_cache_version_historical_markers_and_hygiene():
         "20261226-v1.4.2-r43",
         "20261226-v1.4.2-r44",
         "20261226-v1.4.2-r45",
+        "20261226-v1.4.2-r46",
     ):
         assert marker in html and marker in sw
     for marker in (
@@ -160,6 +162,7 @@ def test_r46_cache_version_historical_markers_and_hygiene():
         "nemo-shell-v1.4.2-r43",
         "nemo-shell-v1.4.2-r44",
         "nemo-shell-v1.4.2-r45",
+        "nemo-shell-v1.4.2-r46",
     ):
         assert marker in sw
 

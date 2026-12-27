@@ -95,7 +95,7 @@ def test_quick_thinking_ui_uses_persistent_endpoint_and_surfaces_http_errors():
     assert "if(!r.ok||!d.ok)throw new Error" in ui
     assert "settings.default_thinking_level=previousLevel" in ui
     assert "quick.value=previousLevel" in ui
-    assert "toast('Nie udało się zapisać poziomu myślenia:" in ui
+    assert "toast(nt('thinking_save_err'" in ui
     assert "changeThinking(quick.value)" in ui
     assert "addEventListener('change', ()=>changeThinking())" in ui
     assert "typeof selectedLevel==='string'" in ui
