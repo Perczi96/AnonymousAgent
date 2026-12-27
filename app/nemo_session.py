@@ -2129,8 +2129,8 @@ class NemoSession:
         except Exception:
             pass
         try:
-            web_fetch_tool = WebFetch()
-            web_fetch_tool.description = "Reads the supplied URL and returns page content; a fetched page is a read source, unlike search snippets."
+            from app.tools.nemo_tools import NemoWebFetch
+            web_fetch_tool = NemoWebFetch(root=self.root)
             tools.add(web_fetch_tool)
         except Exception:
             pass

@@ -1255,7 +1255,7 @@ def create_app() -> FastAPI:
     def _is_secret_field(key: Any) -> bool:
         from app.redaction import is_secret_key
         normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
-        if normalized in {"auth", "pin_hash", "pin_salt", "pin_iterations", "pin_hash_algo"}:
+        if normalized in {"allow_browser_session_storage_read", "auth", "pin_hash", "pin_salt", "pin_iterations", "pin_hash_algo"}:
             return normalized == "auth"
         return is_secret_key(normalized)
 
@@ -1309,6 +1309,9 @@ def create_app() -> FastAPI:
         data.setdefault("subagent_default_mode", "research")
         data.setdefault("subagent_model", "")
         data.setdefault("enable_clipboard_tool", False)
+        data.setdefault("allow_browser_session_storage_read", False)
+        from app.site_filter import normalize_site_filter
+        data["site_filter"] = normalize_site_filter(data.get("site_filter"), strict=False)
         raw_profiles=settings_store.data.get("provider_profiles") or {}
         safe_profiles=data.get("provider_profiles") or {}
         for pid, raw_profile in raw_profiles.items():
@@ -1361,6 +1364,14 @@ def create_app() -> FastAPI:
                 settings_store.data["ui_window_mode"] = mode
             if "enable_clipboard_tool" in body:
                 settings_store.data["enable_clipboard_tool"] = bool(body.get("enable_clipboard_tool"))
+            if "allow_browser_session_storage_read" in body:
+                settings_store.data["allow_browser_session_storage_read"] = bool(body.get("allow_browser_session_storage_read"))
+            if "site_filter" in body:
+                from app.site_filter import normalize_site_filter
+                try:
+                    settings_store.data["site_filter"] = normalize_site_filter(body.get("site_filter"), strict=True)
+                except ValueError as exc:
+                    return JSONResponse({"ok": False, "error": _safe_api_error(exc, 240)}, status_code=400)
             if "browser_engine" in body and str(body.get("browser_engine") or "cdp").lower() not in {"cdp", "bidi"}:
                 return JSONResponse({"ok": False, "error": "browser_engine musi mieć wartość cdp albo bidi."}, status_code=400)
             if "browser_bidi_browser" in body and str(body.get("browser_bidi_browser") or "firefox").lower() not in {"tor", "firefox"}:

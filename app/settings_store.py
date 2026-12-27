@@ -113,6 +113,8 @@ def default_settings() -> dict[str, Any]:
             "show_window": False,
             "search_provider": "duckduckgo",
         },
+        "allow_browser_session_storage_read": False,
+        "site_filter": {"mode": "off", "domains": []},
         "browser_engine": "cdp",
         "browser_bidi_browser": "firefox",
         "browser_bidi_port": 9223,

@@ -1072,8 +1072,13 @@ class BrowserOpenTab(BaseTool):
 
     async def execute(self, url: str = "https://www.google.com", **_: Any) -> ToolResult:
         try:
+            target_url = str(url or "https://www.google.com").strip() or "https://www.google.com"
+            from app.site_filter import check_url_allowed
+            allowed, block_reason = check_url_allowed(target_url, root=self._root)
+            if not allowed:
+                return ToolResult.fail(block_reason)
             mgr = get_browser_cdp_manager(self._app_port)
-            target = await mgr.new_tab(url or "https://www.google.com")
+            target = await mgr.new_tab(target_url)
             target_id = str(target.get("id") or "")
             meta = target
             if target_id:
@@ -1123,6 +1128,10 @@ class BrowserNavigate(BaseTool):
                 return ToolResult.fail("Brak URL.")
             if not re.match(r"^https?://|^about:", u, re.I):
                 u = "https://" + u
+            from app.site_filter import check_url_allowed
+            allowed, block_reason = check_url_allowed(u, root=self._root)
+            if not allowed:
+                return ToolResult.fail(block_reason)
             mgr = get_browser_cdp_manager(self._app_port)
             async def _go(sess, target):
                 await _ensure_runtime(sess)
@@ -2092,8 +2101,9 @@ class BrowserWait(BaseTool):
                         }}
                         const rect = el.getBoundingClientRect();
                         const style = window.getComputedStyle(el);
-                        const isVisible = rect.width > 0 && rect.height > 0 && 
-                                         style.display !== 'none' && style.visibility !== 'hidden' && 
+                        const hasLayoutBox = !(el.offsetParent === null && el.getClientRects().length === 0);
+                        const isVisible = hasLayoutBox && rect.width > 0 && rect.height > 0 &&
+                                         style.display !== 'none' && style.visibility !== 'hidden' &&
                                          parseFloat(style.opacity || '1') > 0;
                         if ({str(is_visible).lower()} === isVisible) {{
                             resolve({{success: true}});
@@ -2343,8 +2353,33 @@ class BrowserWaitForText(BaseTool):
                 deadline = time.time() + timeout_s
                 last = False
                 js = """(() => {
-                  try { return (document.body && document.body.innerText || '').toLowerCase(); }
-                  catch(e) { return ''; }
+                  try {
+                    const root = document.body;
+                    if (!root) return '';
+                    const isHidden = (el) => {
+                      let cur = el;
+                      while (cur && cur.nodeType === 1) {
+                        const tag = cur.tagName;
+                        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return true;
+                        const st = window.getComputedStyle(cur);
+                        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0) return true;
+                        if (cur.offsetParent === null && cur.getClientRects().length === 0) return true;
+                        cur = cur.parentElement;
+                      }
+                      return false;
+                    };
+                    const parts = [];
+                    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                    let node;
+                    while ((node = walker.nextNode())) {
+                      const val = (node.nodeValue || '').trim();
+                      if (!val) continue;
+                      const parent = node.parentElement;
+                      if (!parent || isHidden(parent)) continue;
+                      parts.push(val);
+                    }
+                    return parts.join(' ').toLowerCase();
+                  } catch(e) { return ''; }
                 })()"""
                 low_needle = needle.lower()
                 while time.time() < deadline:

@@ -1152,12 +1152,22 @@ function(s){
     async def execute(self, tool_name: str, **kw) -> ToolResult:
         try:
             cfg = _config()
+            if tool_name in {"browser_open_tab", "browser_navigate"}:
+                candidate_url = str(kw.get("url") or ("https://www.google.com" if tool_name == "browser_open_tab" else "")).strip()
+                if candidate_url:
+                    if not candidate_url.startswith(("http://", "https://", "about:")):
+                        candidate_url = "https://" + candidate_url
+                    from app.site_filter import check_url_allowed
+                    allowed, block_reason = check_url_allowed(candidate_url, root=getattr(self, "root", None))
+                    if not allowed:
+                        return ToolResult.fail(block_reason)
             mgr = get_manager(cfg["port"], self.app_port)
             if tool_name == "browser_list_tabs":
                 tabs = await mgr.refresh_contexts()
                 return ToolResult(output="\n".join([f"Liczba kart roboczych: {len(tabs)}"]+[f"[{i}] {t.get('title')}\n    {t.get('url')}" for i,t in enumerate(tabs)]) or "Brak kart roboczych.")
             if tool_name == "browser_open_tab":
-                target = await mgr.new_tab(str(kw.get("url") or "https://www.google.com"))
+                target_url = str(kw.get("url") or "https://www.google.com").strip() or "https://www.google.com"
+                target = await mgr.new_tab(target_url)
                 cur = str(target.get("url") or "")
                 title = str(target.get("title") or "")
                 body_text = ""
@@ -1203,6 +1213,10 @@ function(s){
                 url=str(kw.get("url") or "").strip()
                 if not url: return ToolResult.fail("Brak URL.")
                 if not url.startswith(("http://","https://","about:")): url="https://"+url
+                from app.site_filter import check_url_allowed
+                allowed, block_reason = check_url_allowed(url, root=getattr(self, "root", None))
+                if not allowed:
+                    return ToolResult.fail(block_reason)
                 await c.command("browsingContext.navigate",{"context":cid,"url":url,"wait":"complete"},timeout=65 if ".onion" in url or cfg["kind"] == "tor" else 40)
                 mgr.snapshots.pop(cid,None);mgr.fingerprints.pop(cid,None);mgr.fingerprint_history.pop(cid,None);mgr.revisions.pop(cid,None);mgr._last_url[cid]=url
                 return ToolResult(output=f"Przejdź do strony.\nURL: {url}")
@@ -1284,7 +1298,7 @@ function(s){
                 end=time.monotonic()+seconds
                 while time.monotonic()<end:
                     if selector:
-                        found=await self._eval(c,cid,"function(s){try{const e=document.querySelector(s);if(!e)return false;const r=e.getBoundingClientRect(),st=getComputedStyle(e);return r.width>1&&r.height>1&&st.display!=='none'&&st.visibility!=='hidden'}catch(e){return false}}",[selector])
+                        found=await self._eval(c,cid,"function(s){try{const e=document.querySelector(s);if(!e)return false;const r=e.getBoundingClientRect(),st=getComputedStyle(e);const hasLayout=!(e.offsetParent===null&&e.getClientRects().length===0);return hasLayout&&r.width>1&&r.height>1&&st.display!=='none'&&st.visibility!=='hidden'&&parseFloat(st.opacity||'1')>0}catch(e){return false}}",[selector])
                         if (state=="hidden" and not found) or (state!="hidden" and found): break
                     elif state=="network_idle":
                         quiet_since=time.monotonic()
@@ -1306,9 +1320,22 @@ function(s){
             if tool_name == "browser_wait_for_text":
                 text=str(kw.get("text") or "");end=time.monotonic()+max(.5,min(60,float(kw.get("timeout_seconds") or 10)))
                 want=bool(kw.get("appear",True))
+                visible_text_js = (
+                    "function(){try{const root=document.body;if(!root)return '';"
+                    "const isHidden=el=>{let cur=el;while(cur&&cur.nodeType===1){"
+                    "const tag=cur.tagName;if(tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT'||tag==='TEMPLATE')return true;"
+                    "const st=getComputedStyle(cur);"
+                    "if(st.display==='none'||st.visibility==='hidden'||parseFloat(st.opacity||'1')<=0)return true;"
+                    "if(cur.offsetParent===null&&cur.getClientRects().length===0)return true;"
+                    "cur=cur.parentElement;}return false;};"
+                    "const parts=[];const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n;"
+                    "while((n=w.nextNode())){const v=(n.nodeValue||'').trim();if(!v)continue;"
+                    "const p=n.parentElement;if(!p||isHidden(p))continue;parts.push(v);}"
+                    "return parts.join(' ');}catch(e){return '';}}"
+                )
                 while time.monotonic()<end:
-                    body=await self._eval(c,cid,"function(){return document.body?.innerText||''}")
-                    if (text in str(body))==want: return ToolResult(output=f"Warunek tekstu spełniony: {text[:100]}")
+                    body=await self._eval(c,cid,visible_text_js)
+                    if (text.lower() in str(body).lower())==want: return ToolResult(output=f"Warunek tekstu spełniony: {text[:100]}")
                     await asyncio.sleep(.25)
                 return ToolResult.fail("Przekroczono czas oczekiwania na tekst.")
             if tool_name == "browser_fill_form":
@@ -1714,17 +1741,28 @@ async def browser_new_tab_engine(url: str = "about:blank", app_port: int | None 
     return {"ok": bool(getattr(result,"ok",False)), "output": getattr(result,"output",""), "error": getattr(result,"error",None)}
 
 
-async def browser_eval_js_bidi(script: str, app_port: int | None = None) -> ToolResult:
+async def browser_eval_js_bidi(
+    script: str,
+    app_port: int | None = None,
+    *,
+    root: Path | None = None,
+    allow_session_storage_read: bool | None = None,
+) -> ToolResult:
     try:
         from app.tools.network_tap import browser_eval_session_access_blocked, redact_eval_output
-        if browser_eval_session_access_blocked(script):
+        if allow_session_storage_read is None:
+            from app.tools.nemo_tools import _read_allow_session_storage_setting
+            allow_read = _read_allow_session_storage_setting(root)
+        else:
+            allow_read = bool(allow_session_storage_read)
+        if not allow_read and browser_eval_session_access_blocked(script):
             return ToolResult.fail("browser_session_secret_blocked: Odczyt cookies/localStorage/sessionStorage z zalogowanej przeglądarki jest zablokowany dla ochrony sesji użytkownika przed wyciekiem do API LLM. Jeśli strona wymaga zalogowania, poproś użytkownika o użycie «Przejmij kontrolę».")
         mgr=get_manager(_config()["port"],app_port);c=await mgr.connect();target=await mgr.target(None)
         from app.tools.browser_cdp import _wrap_eval_script
         wrapped = _wrap_eval_script(str(script or ""))
         value=await c.call_function(target["id"],"function(){return "+wrapped+"}",timeout=15)
-        safe = redact_eval_output(value)
-        output = json.dumps(safe,ensure_ascii=False,default=str)
+        out_val = value if allow_read else redact_eval_output(value)
+        output = json.dumps(out_val,ensure_ascii=False,default=str)
         return ToolResult(output=str(output)[:12000])
     except Exception as exc:
         from app.tools.network_tap import redact_eval_output
