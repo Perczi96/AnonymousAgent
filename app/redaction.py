@@ -14,19 +14,21 @@ SENSITIVE_KEY_RE = re.compile(
     r"api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|"
     r"csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|x[_-]?api[_-]?key|x[_-]?csrf[_-]?token|"
     r"x[_-]?xsrf[_-]?token|token|secret|client[_-]?secret|private[_-]?key|password|passwd|"
-    r"pwd|passphrase|credential|credentials|signature|sig|session(?:[_-]?id)?|jwt|pin)(?:$|[^a-z0-9])"
+    r"pwd|passphrase|credential|credentials|signature|sig|session(?:[_-]?id)?|sessionid|"
+    r"connect\.sid|phpsessid|jsessionid|sid|jwt|pin)(?:$|[^a-z0-9])"
 )
 
 SENSITIVE_ENV_KEY_RE = re.compile(
     r"(?i)(?:api[_-]?key|apikey|token|secret|password|passwd|auth|credential|cookie|"
-    r"csrf|xsrf|private[_-]?key|signature|session[_-]?id|database[_-]?url|dsn|pin_hash|pin_salt|"
+    r"csrf|xsrf|private[_-]?key|signature|session[_-]?id|sessionid|database[_-]?url|dsn|pin_hash|pin_salt|"
     r"openai|anthropic|gemini|nvidia|tavily|brave|searxng|github_token|gh_token|aws_secret)"
 )
 
 _SENSITIVE_QUERY_KEYS = re.compile(
     r"(?i)^(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|"
-    r"token|auth|secret|client[_-]?secret|password|passwd|pwd|cookie|session|session[_-]?id|"
-    r"csrf|xsrf|csrf[_-]?token|xsrf[_-]?token|credential|credentials|signature|sig|key|x-amz-signature|x-amz-security-token)$"
+    r"token|auth|secret|client[_-]?secret|password|passwd|pwd|cookie|session|session[_-]?id|sessionid|"
+    r"connect\.sid|phpsessid|jsessionid|sid|"
+    r"csrf|xsrf|csrf[_-]?token|csrftoken|xsrf[_-]?token|xsrftoken|credential|credentials|signature|sig|key|x-amz-signature|x-amz-security-token)$"
 )
 
 _SECRET_TOKEN_PATTERNS = (
@@ -49,21 +51,25 @@ _HEADER_AND_KV_PATTERNS = (
     re.compile(
         r'(?i)("(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|'
         r'token|secret|client[_-]?secret|private[_-]?key|password|passwd|cookie|set-cookie|'
-        r'authorization|csrf|xsrf|csrf[_-]?token|xsrf[_-]?token|credential|credentials|signature|'
-        r'x-api-key|x-csrf-token|x-xsrf-token)"\s*:\s*")[^"]*(")'
+        r'authorization|csrf|xsrf|csrf[_-]?token|csrftoken|xsrf[_-]?token|xsrftoken|'
+        r'sessionid|connect\.sid|phpsessid|jsessionid|sid|'
+        r'credential|credentials|signature|x-api-key|x-csrf-token|x-xsrf-token)"\s*:\s*")[^"]*(")'
     ),
-    # Generic key=value / key: value pairs
+    # Generic key=value / key: value pairs (covers document.cookie tokens & common session cookies)
     re.compile(
         r"(?i)(\b(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|"
-        r"token|secret|client[_-]?secret|private[_-]?key|password|passwd|csrf(?:[_-]?token)?|"
-        r"xsrf(?:[_-]?token)?|credential(?:s)?|signature|x-api-key|pin)\s*[:=]\s*)"
+        r"token|secret|client[_-]?secret|private[_-]?key|password|passwd|"
+        r"csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|x-csrf-token|x-xsrf-token|"
+        r"session[_-]?id|sessionid|connect\.sid|phpsessid|jsessionid|sid|"
+        r"credential(?:s)?|signature|x-api-key|pin)\s*[:=]\s*)"
         r"(?:\"[^\"]*\"|'[^']*'|[^\s,;&\r\n]+)"
     ),
     # URL query parameters
     re.compile(
         r"(?i)([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|"
-        r"token|auth|secret|client[_-]?secret|password|passwd|cookie|session|session[_-]?id|"
-        r"csrf|xsrf|csrf[_-]?token|xsrf[_-]?token|credential|credentials|signature|sig|key)=)[^&#\s\"']+"
+        r"token|auth|secret|client[_-]?secret|password|passwd|cookie|session|session[_-]?id|sessionid|"
+        r"connect\.sid|phpsessid|jsessionid|sid|"
+        r"csrf|xsrf|csrf[_-]?token|csrftoken|xsrf[_-]?token|xsrftoken|credential|credentials|signature|sig|key)=)[^&#\s\"']+"
     ),
     # URL path segment tokens (e.g., /token/<val>, /api-key/<val>, /webhooks/<id>/<token>, /bot<id>:<token>)
     re.compile(r"(?i)(/(?:token|tokens|api[_-]?key|secret|auth|password|reset-password|invite|webhook|webhooks)/)([A-Za-z0-9._~-]{12,})(?=[/?#\s\"']|$)"),
@@ -206,3 +212,24 @@ def redact_tree(value: Any, *, mask: str = DEFAULT_MASK, sensitive_key_re: re.Pa
     if isinstance(value, str):
         return redact_text(value, mask=mask)
     return value
+
+
+_COOKIE_KV_PAIR_RE = re.compile(r"([A-Za-z0-9._-]{1,64}\s*=\s*)([^\s;,\r\n\"']+)")
+SENSITIVE_PERSIST_NOTICE = "[sensitive browser session/cookie data redacted from persistence]"
+SENSITIVE_SSE_NOTICE = "[Wynik zawierał dane sesji/cookies — zamaskowano w podglądzie]"
+
+
+def redact_sensitive_session_output(
+    value: Any,
+    *,
+    for_ui: bool = False,
+    mask: str = DEFAULT_MASK,
+) -> str:
+    """Redact browser cookies/storage outputs before persistence, archiving, logging, or SSE emission."""
+    text = redact_text(value, mask=mask)
+    if text:
+        # Mask any remaining name=value pairs (e.g. arbitrary document.cookie entries).
+        text = _COOKIE_KV_PAIR_RE.sub(lambda m: f"{m.group(1)}{mask}", text)
+    notice = SENSITIVE_SSE_NOTICE if for_ui else SENSITIVE_PERSIST_NOTICE
+    return f"{notice}\n{text}".strip() if text else notice
+

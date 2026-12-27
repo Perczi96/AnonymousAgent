@@ -129,13 +129,18 @@ async def _run(
     sandbox: Any = None,
     network: bool = True,
     extra_env: dict[str, str] | None = None,
+    workspace_mode: bool = False,
 ) -> ToolResult:
     """Nemo's bounded subprocess runner: closed stdin, capped output and group cleanup."""
     import logging
     import shutil
     from nanomuse.tools.shell import MAX_OUTPUT_BYTES, _NO_NETWORK, decode_output, scrubbed_env
     from app.platform_utils import build_windows_shell_argv, is_windows, win32_creationflags
-    from app.tools.bwrap_sandbox import is_bwrap_init_failure
+    from app.tools.bwrap_sandbox import (
+        DEGRADED_FALLBACK_MARKER,
+        is_bwrap_init_failure,
+        parse_bwrap_info_fd,
+    )
 
     on_win = is_windows()
     env = scrubbed_env()
@@ -143,10 +148,14 @@ async def _run(
     env.setdefault("PYTHONIOENCODING", "utf-8")
     if extra_env:
         env.update(extra_env)
-    boxed = sandbox is not None and sandbox.active
-    if boxed and hasattr(sandbox, "can_wrap"):
+
+    has_sandbox_obj = sandbox is not None
+    if has_sandbox_obj and hasattr(sandbox, "can_wrap"):
         boxed = bool(sandbox.can_wrap(network=network))
+    else:
+        boxed = bool(has_sandbox_obj and getattr(sandbox, "active", False))
     without_network = bool(boxed and getattr(sandbox, "blocks_network", False) and not network)
+    degraded_fallback = bool((has_sandbox_obj or workspace_mode) and not boxed)
 
     if shell:
         if on_win:
@@ -157,33 +166,96 @@ async def _run(
     else:
         unboxed_argv = list(cmd) if not isinstance(cmd, str) else [cmd]
 
-    async def _exec_once(run_argv: list[str], use_shell: bool) -> tuple[int, bytes, int, bytes, int] | ToolResult:
+    def _read_fd_all(fd: int, cap: int = 4096) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
         try:
-            common: dict[str, Any] = dict(
-                cwd=str(cwd),
-                env=env,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            if on_win:
-                flags = win32_creationflags()
-                if flags:
-                    common["creationflags"] = flags
-            else:
-                common["start_new_session"] = True
+            while total < cap:
+                data = os.read(fd, min(1024, cap - total))
+                if not data:
+                    break
+                chunks.append(data)
+                total += len(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        return b"".join(chunks)
+
+    async def _exec_once(
+        run_argv: list[str],
+        use_shell: bool,
+        *,
+        info_r: int | None = None,
+        info_w: int | None = None,
+    ) -> tuple[int, bytes, int, bytes, int, bytes] | ToolResult:
+        common: dict[str, Any] = dict(
+            cwd=str(cwd),
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        if on_win:
+            flags = win32_creationflags()
+            if flags:
+                common["creationflags"] = flags
+        else:
+            common["start_new_session"] = True
+            if info_w is not None:
+                common["pass_fds"] = (info_w,)
+        try:
             proc = await asyncio.create_subprocess_exec(*run_argv, **common)
         except FileNotFoundError as exc:
+            if info_w is not None:
+                try:
+                    os.close(info_w)
+                except OSError:
+                    pass
+            if info_r is not None:
+                try:
+                    os.close(info_r)
+                except OSError:
+                    pass
             return ToolResult.fail(str(exc))
+        except Exception:
+            if info_w is not None:
+                try:
+                    os.close(info_w)
+                except OSError:
+                    pass
+            if info_r is not None:
+                try:
+                    os.close(info_r)
+                except OSError:
+                    pass
+            raise
+
+        # Close write end in parent immediately so info_r hits EOF once bwrap exits/closes it.
+        if info_w is not None:
+            try:
+                os.close(info_w)
+            except OSError:
+                pass
 
         assert proc.stdout is not None and proc.stderr is not None
         out_task = asyncio.create_task(_read_capped_stream(proc.stdout, MAX_OUTPUT_BYTES))
         err_task = asyncio.create_task(_read_capped_stream(proc.stderr, MAX_OUTPUT_BYTES))
         wait_task = asyncio.create_task(proc.wait())
+        info_task = asyncio.create_task(asyncio.to_thread(_read_fd_all, info_r)) if info_r is not None else None
         try:
-            (out, out_total), (err, err_total), _ = await asyncio.wait_for(
-                asyncio.gather(out_task, err_task, wait_task), timeout=timeout
-            )
+            if info_task is not None:
+                (out, out_total), (err, err_total), _, info_bytes = await asyncio.wait_for(
+                    asyncio.gather(out_task, err_task, wait_task, info_task), timeout=timeout
+                )
+            else:
+                (out, out_total), (err, err_total), _ = await asyncio.wait_for(
+                    asyncio.gather(out_task, err_task, wait_task), timeout=timeout
+                )
+                info_bytes = b""
         except asyncio.TimeoutError:
             await _stop_process_group(proc)
             try:
@@ -191,16 +263,21 @@ async def _run(
             except asyncio.TimeoutError:
                 out_task.cancel()
                 err_task.cancel()
+            if info_task is not None and not info_task.done():
+                info_task.cancel()
             transport = getattr(proc, "_transport", None)
             if transport is not None:
                 transport.close()
             return ToolResult.fail(f"timed out after {timeout:.0f}s")
         except asyncio.CancelledError:
             await _stop_process_group(proc)
-            for task in (out_task, err_task, wait_task):
+            tasks = [out_task, err_task, wait_task]
+            if info_task is not None:
+                tasks.append(info_task)
+            for task in tasks:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(out_task, err_task, wait_task, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
             transport = getattr(proc, "_transport", None)
             if transport is not None:
                 transport.close()
@@ -209,39 +286,92 @@ async def _run(
         transport = getattr(proc, "_transport", None)
         if transport is not None:
             transport.close()
-        return (int(proc.returncode or 0), out, out_total, err, err_total)
+        return (int(proc.returncode or 0), out, out_total, err, err_total, info_bytes)
 
     argv = list(unboxed_argv)
     exec_shell = shell
+    info_r: int | None = None
+    info_w: int | None = None
+    used_info_fd = False
     if boxed:
-        wrapped = sandbox.wrap(unboxed_argv, network=network, cwd=cwd)
+        if not on_win:
+            try:
+                info_r, info_w = os.pipe()
+                os.set_inheritable(info_r, False)
+                os.set_inheritable(info_w, True)
+            except OSError:
+                info_r = info_w = None
+        try:
+            wrapped = sandbox.wrap(unboxed_argv, network=network, cwd=cwd, info_fd=info_w)
+            used_info_fd = info_w is not None and "--info-fd" in wrapped
+        except TypeError:
+            # Backward compatibility for custom/legacy sandbox wrappers without info_fd support.
+            wrapped = sandbox.wrap(unboxed_argv, network=network, cwd=cwd)
+            used_info_fd = False
+        if not used_info_fd:
+            if info_w is not None:
+                try:
+                    os.close(info_w)
+                except OSError:
+                    pass
+                info_w = None
+            if info_r is not None:
+                try:
+                    os.close(info_r)
+                except OSError:
+                    pass
+                info_r = None
         if wrapped != unboxed_argv:
             argv = wrapped
             exec_shell = False
         else:
             boxed = False
             without_network = False
+            degraded_fallback = True
+            if info_w is not None:
+                try:
+                    os.close(info_w)
+                except OSError:
+                    pass
+                info_w = None
+            if info_r is not None:
+                try:
+                    os.close(info_r)
+                except OSError:
+                    pass
+                info_r = None
 
-    outcome = await _exec_once(argv, exec_shell)
+    outcome = await _exec_once(argv, exec_shell, info_r=info_r, info_w=info_w)
     if isinstance(outcome, ToolResult):
         return outcome
-    rc, out, out_total, err, err_total = outcome
+    rc, out, out_total, err, err_total, info_bytes = outcome
     stdout = decode_output(out)
     stderr = decode_output(err)
 
-    # Safe per-command fallback only when bwrap itself failed during namespace/mount/net init.
-    if boxed and rc != 0 and is_bwrap_init_failure(stderr, stdout, rc):
+    # Trusted out-of-band handshake check: if bwrap reported child-pid on --info-fd,
+    # the target command ALREADY started inside the sandbox — NEVER retry unboxed,
+    # regardless of stderr content (prevents fake stderr sandbox-escape).
+    child_pid = parse_bwrap_info_fd(info_bytes) if used_info_fd else None
+    should_retry_unboxed = False
+    if boxed and rc != 0:
+        if used_info_fd:
+            should_retry_unboxed = child_pid is None and is_bwrap_init_failure(stderr, stdout, rc)
+        else:
+            should_retry_unboxed = is_bwrap_init_failure(stderr, stdout, rc)
+
+    if should_retry_unboxed:
         logging.getLogger("nemo.bwrap").warning(
-            "bwrap init failed (rc=%s), retrying command without sandbox: %s",
+            "bwrap init failed before handshake (rc=%s), retrying command without sandbox: %s",
             rc,
             stderr.strip()[:200],
         )
         boxed = False
         without_network = False
+        degraded_fallback = True
         retry_outcome = await _exec_once(unboxed_argv, shell)
         if isinstance(retry_outcome, ToolResult):
             return retry_outcome
-        rc, out, out_total, err, err_total = retry_outcome
+        rc, out, out_total, err, err_total, _ = retry_outcome
         stdout = decode_output(out)
         stderr = decode_output(err)
 
@@ -253,6 +383,8 @@ async def _run(
     if err_total > MAX_OUTPUT_BYTES:
         text += f"\n[stderr cut: {err_total} bytes in all, the first {MAX_OUTPUT_BYTES} kept]"
     text += f"\n[exit code {rc}]"
+    if degraded_fallback:
+        text += f"\n{DEGRADED_FALLBACK_MARKER}"
     if rc != 0:
         if without_network and _NO_NETWORK.search(stderr + stdout):
             text += (
@@ -944,7 +1076,26 @@ class EventUI:
         self.emit(ChatEvent("tool_call", {"id": getattr(call, "id", ""), "name": getattr(call, "name", ""), "summary": summary or "", "step": step, "args": args}))
 
     def on_tool_result(self, call: ToolCall, result: ToolResult) -> None:
-        self.emit(ChatEvent("tool_result", {"id": getattr(call, "id", ""), "name": getattr(call, "name", ""), "ok": bool(getattr(result, "ok", False)), "output": result.for_model(3000) if hasattr(result, "for_model") else str(result), "error": getattr(result, "error", None)}))
+        raw_out = result.for_model(3000) if hasattr(result, "for_model") else str(result)
+        raw_err = getattr(result, "error", None)
+        is_sensitive = bool(getattr(result, "_nemo_sensitive_session_data", False))
+        if is_sensitive:
+            from app.redaction import redact_sensitive_session_output
+            out_for_sse = redact_sensitive_session_output(raw_out, for_ui=True)
+            err_for_sse = redact_sensitive_session_output(raw_err, for_ui=True) if raw_err else None
+        else:
+            out_for_sse = raw_out
+            err_for_sse = raw_err
+        payload = {
+            "id": getattr(call, "id", ""),
+            "name": getattr(call, "name", ""),
+            "ok": bool(getattr(result, "ok", False)),
+            "output": out_for_sse,
+            "error": err_for_sse,
+        }
+        if is_sensitive:
+            payload["sensitive"] = True
+        self.emit(ChatEvent("tool_result", payload))
 
     def on_sentinel(self, decision: str, summary: str, reasons: list[str]) -> None:
         self.emit(ChatEvent("sentinel", {"decision": decision, "summary": summary, "reasons": reasons}))
@@ -1135,6 +1286,7 @@ class NemoShell(Shell):
                 sandbox=self.sandbox,
                 network=self._network({"command": command, "network": network}),
                 extra_env=merged,
+                workspace_mode=bool(getattr(self, "_workspace_mode", False)),
             )
         finally:
             if self.bridge is not None:
@@ -1155,7 +1307,16 @@ class NemoPythonExecute(PythonExecute):
         env,grant=bridge_env(self.bridge,self.name,timeout)
         merged=dict(_venv_env());merged.update(env or {})
         try:
-            return await _run([sys.executable,str(script)],self.workspace,timeout,shell=False,sandbox=self.sandbox,network=bool(reach.get("network")) or bool(reach.get("processes")),extra_env=merged)
+            return await _run(
+                [sys.executable, str(script)],
+                self.workspace,
+                timeout,
+                shell=False,
+                sandbox=self.sandbox,
+                network=bool(reach.get("network")) or bool(reach.get("processes")),
+                extra_env=merged,
+                workspace_mode=bool(getattr(self, "_workspace_mode", False)),
+            )
         finally:
             script.unlink(missing_ok=True)
             if self.bridge is not None:self.bridge.release(grant)
@@ -1633,6 +1794,7 @@ class NemoSession:
         self.user_msg_count = 0
         self.messages: list[Message] = []
         self.archived_messages: list[Message] = []
+        self._sensitive_tool_call_ids: set[str] = set()
         self.created_at = time.time()
         self.updated_at = self.created_at
         self.title = "Nowa sesja" if self.lang == "pl" else "New session"
@@ -2093,16 +2255,18 @@ class NemoSession:
             pass
         shell_tool = None
         workspace_sandbox = None
-        if self.access_mode == "workspace":
+        is_workspace_mode = self.access_mode == "workspace"
+        if is_workspace_mode:
             try:
                 from app.tools.bwrap_sandbox import BwrapWorkspaceSandbox
                 candidate_sb = BwrapWorkspaceSandbox(workspace=ws)
-                if candidate_sb.active:
+                if candidate_sb.active or getattr(candidate_sb, "has_any_profile", False) or candidate_sb.can_wrap(network=True) or candidate_sb.can_wrap(network=False):
                     workspace_sandbox = candidate_sb
             except Exception:
                 workspace_sandbox = None
         try:
             shell_tool = NemoShell(workspace=ws)
+            object.__setattr__(shell_tool, "_workspace_mode", is_workspace_mode)
             if workspace_sandbox is not None and not getattr(getattr(shell_tool, "sandbox", None), "active", False):
                 shell_tool.sandbox = workspace_sandbox
             tools.add(shell_tool)
@@ -2110,6 +2274,7 @@ class NemoSession:
             shell_tool = None
         try:
             py_tool = NemoPythonExecute(workspace=ws)
+            object.__setattr__(py_tool, "_workspace_mode", is_workspace_mode)
             if workspace_sandbox is not None and not getattr(getattr(py_tool, "sandbox", None), "active", False):
                 py_tool.sandbox = workspace_sandbox
             tools.add(py_tool)
@@ -3730,9 +3895,33 @@ class NemoSession:
                         str(step.get("status") or "").lower() == "done" for step in (getattr(self, "plan", []) or []) if isinstance(step, dict)
                     ):
                         semantic_boundary_requested = True
+                    is_sensitive_session = bool(getattr(result, "_nemo_sensitive_session_data", False))
+                    if not is_sensitive_session and name == "browser_eval_js":
+                        try:
+                            from app.tools.network_tap import browser_eval_session_access_blocked
+                            if browser_eval_session_access_blocked(str((args or {}).get("script") or "")):
+                                is_sensitive_session = True
+                        except Exception:
+                            pass
+                    if is_sensitive_session:
+                        try:
+                            object.__setattr__(result, "_nemo_sensitive_session_data", True)
+                        except Exception:
+                            pass
                     ui.on_tool_result(tc, result)
                     # --- Track tool calls/results for verification ---
                     try:
+                        from app.redaction import redact_sensitive_session_output
+                        tracked_output = (
+                            redact_sensitive_session_output(result.for_model(3000), for_ui=False)
+                            if is_sensitive_session
+                            else result.for_model(3000)
+                        )
+                        tracked_error = (
+                            redact_sensitive_session_output(getattr(result, "error", None), for_ui=False)
+                            if (is_sensitive_session and getattr(result, "error", None))
+                            else getattr(result, "error", None)
+                        )
                         self._tool_calls_this_turn.append({
                             "name": name,
                             "arguments": getattr(tc, "arguments", {}) or {},
@@ -3741,17 +3930,43 @@ class NemoSession:
                         self._tool_results_this_turn.append({
                             "name": name,
                             "ok": bool(result.ok),
-                            "output": result.for_model(3000),
-                            "error": getattr(result, "error", None),
+                            "output": tracked_output,
+                            "error": tracked_error,
                         })
                     except Exception:
                         pass
                     
                     result = sanitize_text_tree(result)
-                    tool_message=Message.tool(sanitize_text_tree(result.for_model(20000)), getattr(tc, "id", ""), name)
+                    tcid_val = str(getattr(tc, "id", "") or "")
+                    tool_message=Message.tool(sanitize_text_tree(result.for_model(20000)), tcid_val, name)
+                    if is_sensitive_session:
+                        try:
+                            object.__setattr__(tool_message, "_nemo_sensitive_session_data", True)
+                        except Exception:
+                            pass
+                        sids = getattr(self, "_sensitive_tool_call_ids", None)
+                        if not isinstance(sids, set):
+                            sids = set()
+                            self._sensitive_tool_call_ids = sids
+                        if tcid_val:
+                            sids.add(tcid_val)
                     self.messages.append(tool_message)
                     try:
-                        trace_entry.update({"status":"success" if result.ok else "error","ok":bool(result.ok),"output":result.for_model(3000),"error":getattr(result,"error",None)})
+                        from app.redaction import redact_sensitive_session_output
+                        trace_out = (
+                            redact_sensitive_session_output(result.for_model(3000), for_ui=True)
+                            if is_sensitive_session
+                            else result.for_model(3000)
+                        )
+                        trace_err = (
+                            redact_sensitive_session_output(getattr(result, "error", None), for_ui=True)
+                            if (is_sensitive_session and getattr(result, "error", None))
+                            else getattr(result, "error", None)
+                        )
+                        trace_update = {"status":"success" if result.ok else "error","ok":bool(result.ok),"output":trace_out,"error":trace_err}
+                        if is_sensitive_session:
+                            trace_update["sensitive"] = True
+                        trace_entry.update(trace_update)
                     except Exception:pass
                     self.save(touch=False)
                     if getattr(result, "stop", False) or name == "terminate":

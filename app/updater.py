@@ -112,8 +112,8 @@ def _validate_github_zip_url(
     repo_l = repo.strip("/").lower()
     path_l = raw_path.lower()
     decoded_l = decoded_path.lower()
-    raw_tag = str(tag or "").strip().lower()
-    safe_tag = _safe_tag(tag).lower()
+    raw_tag = str(tag or "").strip()
+    safe_tag = _safe_tag(tag)
     tag_candidates = {t for t in (raw_tag, safe_tag) if t}
     if not tag_candidates:
         raise ValueError("Brak oczekiwanego tagu wydania dla weryfikacji URL aktualizacji.")
@@ -123,21 +123,21 @@ def _validate_github_zip_url(
         if not path_l.startswith(prefix):
             ok = False
         else:
-            ref_raw = path_l[len(prefix):]
-            ref_dec = decoded_l[len(prefix):] if decoded_l.startswith(prefix) else ""
+            ref_raw = raw_path[len(prefix):]
+            ref_dec = decoded_path[len(prefix):] if decoded_l.startswith(prefix) else ""
             allowed_refs = set(tag_candidates) | {f"refs/tags/{t}" for t in tag_candidates}
             ok = ref_raw in allowed_refs or (bool(ref_dec) and ref_dec in allowed_refs)
     elif host == "github.com":
         archive_prefix = f"/{repo_l}/archive/"
         release_prefix = f"/{repo_l}/releases/download/"
         if path_l.startswith(archive_prefix):
-            tail_raw = path_l[len(archive_prefix):]
-            tail_dec = decoded_l[len(archive_prefix):] if decoded_l.startswith(archive_prefix) else ""
+            tail_raw = raw_path[len(archive_prefix):]
+            tail_dec = decoded_path[len(archive_prefix):] if decoded_l.startswith(archive_prefix) else ""
             allowed_archives = {f"{t}.zip" for t in tag_candidates} | {f"refs/tags/{t}.zip" for t in tag_candidates}
             ok = tail_raw in allowed_archives or (bool(tail_dec) and tail_dec in allowed_archives)
         elif path_l.startswith(release_prefix):
-            parts_raw = path_l[len(release_prefix):].split("/")
-            parts_dec = decoded_l[len(release_prefix):].split("/") if decoded_l.startswith(release_prefix) else []
+            parts_raw = raw_path[len(release_prefix):].split("/")
+            parts_dec = decoded_path[len(release_prefix):].split("/") if decoded_l.startswith(release_prefix) else []
             ok = (
                 (len(parts_raw) == 2 and parts_raw[0] in tag_candidates and bool(parts_raw[1]))
                 or (len(parts_dec) == 2 and parts_dec[0] in tag_candidates and bool(parts_dec[1]))
@@ -145,15 +145,21 @@ def _validate_github_zip_url(
         else:
             ok = False
     elif host == "codeload.github.com":
-        allowed_codeload = set()
-        for t in tag_candidates:
-            allowed_codeload.update({
-                f"/{repo_l}/zip/{t}",
-                f"/{repo_l}/zip/refs/tags/{t}",
-                f"/{repo_l}/legacy.zip/{t}",
-                f"/{repo_l}/legacy.zip/refs/tags/{t}",
-            })
-        ok = path_l in allowed_codeload or decoded_l in allowed_codeload
+        repo_len = len(repo_l)
+        def _codeload_ok(p: str) -> bool:
+            if not p.lower().startswith(f"/{repo_l}/"):
+                return False
+            rest = p[repo_len + 2:]
+            allowed_rests = set()
+            for t in tag_candidates:
+                allowed_rests.update({
+                    f"zip/{t}",
+                    f"zip/refs/tags/{t}",
+                    f"legacy.zip/{t}",
+                    f"legacy.zip/refs/tags/{t}",
+                })
+            return rest in allowed_rests
+        ok = _codeload_ok(raw_path) or _codeload_ok(decoded_path)
     else:  # objects.githubusercontent.com / release-assets.githubusercontent.com (redirect only)
         ok = allow_redirect_hosts and (
             path_l.startswith("/github-production-release-asset-")

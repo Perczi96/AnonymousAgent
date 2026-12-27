@@ -1,6 +1,7 @@
 """Optional bubblewrap (bwrap) isolation for Linux workspace mode (stdlib only)."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -12,6 +13,8 @@ from typing import Any
 
 _CACHE_LOCK = threading.Lock()
 _STATUS_CACHE: dict[str, Any] | None = None
+
+DEGRADED_FALLBACK_MARKER = "[sandbox: degraded fallback — command ran WITHOUT bwrap isolation]"
 
 _SYSTEM_RO_DIRS = ("/usr", "/lib", "/lib64", "/bin", "/sbin")
 _NETWORK_RO_PATHS = ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl")
@@ -33,6 +36,25 @@ _BWRAP_INIT_FAILURE_TOKENS = (
     "setns",
     "no permissions to create new namespace",
 )
+
+
+def parse_bwrap_info_fd(raw: bytes | str | None) -> int | None:
+    """Return child PID from bwrap --info-fd JSON payload, or None if handshake did not occur."""
+    if not raw:
+        return None
+    try:
+        text = raw.decode("utf-8", errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        text = text.strip()
+        if not text:
+            return None
+        data = json.loads(text)
+        if isinstance(data, dict):
+            pid = data.get("child-pid")
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                return pid
+    except Exception:
+        return None
+    return None
 
 
 def is_bwrap_init_failure(stderr: str, stdout: str = "", returncode: int | None = None) -> bool:
@@ -98,6 +120,7 @@ def _build_bwrap_argv(
     *,
     network: bool = False,
     venv_dir: Path | None = None,
+    info_fd: int | None = None,
 ) -> list[str]:
     ws = Path(workspace).resolve()
     cmd: list[str] = [
@@ -107,6 +130,8 @@ def _build_bwrap_argv(
         "--unshare-ipc",
         "--unshare-uts",
     ]
+    if info_fd is not None:
+        cmd.extend(["--info-fd", str(int(info_fd))])
     if not network:
         cmd.append("--unshare-net")
 
@@ -325,6 +350,11 @@ class BwrapWorkspaceSandbox:
     def active(self) -> bool:
         return bool(get_bwrap_status().get("available"))
 
+    @property
+    def has_any_profile(self) -> bool:
+        """True when at least one isolation profile (network=False or network=True) is usable."""
+        return bool(self.can_wrap(network=False) or self.can_wrap(network=True))
+
     def can_wrap(self, *, network: bool = False) -> bool:
         status = get_bwrap_status()
         if not status.get("binary"):
@@ -333,10 +363,24 @@ class BwrapWorkspaceSandbox:
             return bool(status.get("network_sandbox_available"))
         return bool(status.get("network_isolation_available"))
 
-    def wrap(self, argv: list[str], *, network: bool = False, cwd: Path | None = None) -> list[str]:
+    def wrap(
+        self,
+        argv: list[str],
+        *,
+        network: bool = False,
+        cwd: Path | None = None,
+        info_fd: int | None = None,
+    ) -> list[str]:
         status = get_bwrap_status()
         binary = status.get("binary")
         if not binary or not self.can_wrap(network=network):
             return list(argv)
         ws = Path(cwd).resolve() if cwd else self.workspace
-        return _build_bwrap_argv(str(binary), ws, list(argv), network=network, venv_dir=self.venv_dir)
+        return _build_bwrap_argv(
+            str(binary),
+            ws,
+            list(argv),
+            network=network,
+            venv_dir=self.venv_dir,
+            info_fd=info_fd,
+        )

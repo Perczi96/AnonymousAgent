@@ -164,11 +164,34 @@ def _recent_cut(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> int:
     while cut>0 and _role(messages[cut-1]) in ('tool','assistant') and _tool_calls(messages[cut-1]):cut-=1
     return cut
 
+def _redact_archived_message(m: Any) -> Any:
+    """Return a copy of m with sensitive browser session/cookie content redacted before archiving."""
+    copied = copy.deepcopy(m)
+    is_sensitive = bool(
+        getattr(m, "_nemo_sensitive_session_data", False)
+        or getattr(copied, "_nemo_sensitive_session_data", False)
+        or (isinstance(getattr(copied, "meta", None), dict) and copied.meta.get("sensitive"))
+    )
+    if is_sensitive:
+        from app.redaction import redact_sensitive_session_output
+        content = getattr(copied, "content", None)
+        if content is not None:
+            try:
+                copied.content = redact_sensitive_session_output(content, for_ui=False)
+            except Exception:
+                pass
+        try:
+            object.__setattr__(copied, "_nemo_sensitive_session_data", True)
+        except Exception:
+            pass
+    return copied
+
+
 def messages_to_archive(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> list[Any]:
     cut=_recent_cut(messages,keep_last)
     if cut <= 0 or cut >= len(messages or []):
         return []
-    return [m for m in messages[:cut] if _role(m)!='system']
+    return [_redact_archived_message(m) for m in messages[:cut] if _role(m)!='system']
 
 def _system_kind(text: str) -> str:
     value = str(text or "")
@@ -409,7 +432,7 @@ def full_tool_outputs_pruned(original: list[Any], compacted: list[Any]) -> list[
         if _role(m)!="tool":continue
         tid=str(getattr(m,"tool_call_id","") or "");new=by_id.get(tid)
         if new and len(str(getattr(m,"content","") or ""))>len(str(getattr(new,"content","") or "")):
-            out.append(copy.deepcopy(m))
+            out.append(_redact_archived_message(m))
     return out
 
 
@@ -664,7 +687,7 @@ def _manual_recent_cut(messages: list[Any], keep_turns: int = 2) -> int:
 
 def messages_to_archive_manual(messages: list[Any], keep_turns: int = 2) -> list[Any]:
     cut = _manual_recent_cut(messages, keep_turns)
-    return [copy.deepcopy(m) for m in (messages or [])[:cut] if _role(m) != "system"]
+    return [_redact_archived_message(m) for m in (messages or [])[:cut] if _role(m) != "system"]
 
 
 def _manual_shrink_tool_results(messages: list[Any], limit: int = 700, preserve_latest_turn: bool = False) -> list[Any]:

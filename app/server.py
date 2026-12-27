@@ -1012,7 +1012,10 @@ class GZipSSEBypassMiddleware:
 
         path = str(scope.get("path") or "")
         query_raw = scope.get("query_string") or b""
-        is_versioned_static = path.startswith("/static/") and (b"v=" in query_raw)
+        from urllib.parse import parse_qs as _parse_qs
+        is_versioned_static = path.startswith("/static/") and bool(
+            _parse_qs(query_raw.decode("latin-1", errors="ignore"), keep_blank_values=False).get("v")
+        )
         accept_enc = _scope_header(scope, b"accept-encoding")
         has_range_req = bool(_scope_header(scope, b"range").strip())
         wants_gzip = _accepts_gzip(accept_enc) and not has_range_req
@@ -2741,7 +2744,7 @@ def create_app() -> FastAPI:
         try:
             from app.tools.browser_engine import browser_new_tab_engine
             app_port = _runtime_local_app_port()
-            return await browser_new_tab_engine(url=url, app_port=app_port)
+            return await browser_new_tab_engine(url=url, app_port=app_port, root=ROOT)
         except Exception as e:
             _log_http_exception("POST /api/browser/new_tab", e)
             return JSONResponse({"ok": False, "error": _safe_api_error(e)}, status_code=500)

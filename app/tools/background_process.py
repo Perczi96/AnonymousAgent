@@ -22,7 +22,44 @@ MAX_PROCS_GLOBAL = 20
 MAX_PROCS_PER_SESSION = 6
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_TAIL_READ_BYTES = 256 * 1024
+MAX_FINISHED_LOGS = 30
 LOG_TRUNCATION_MARKER = b"\n[log truncated: MAX_LOG_BYTES reached]\n"
+
+
+def _prune_finished_logs(logdir: Path, keep: int = MAX_FINISHED_LOGS) -> int:
+    """Remove oldest finished background log files above keep limit."""
+    active_paths: set[str] = set()
+    with _LOCK:
+        for rec in _PROCS.values():
+            p = rec.get("process")
+            if p is not None and p.poll() is None:
+                try:
+                    active_paths.add(str(Path(rec["log"]).resolve()))
+                except Exception:
+                    pass
+    try:
+        candidates: list[tuple[float, Path]] = []
+        for entry in Path(logdir).glob("*.log"):
+            try:
+                resolved = str(entry.resolve())
+                if resolved in active_paths:
+                    continue
+                candidates.append((entry.stat().st_mtime, entry))
+            except OSError:
+                continue
+        if len(candidates) <= keep:
+            return 0
+        candidates.sort(key=lambda pair: pair[0])
+        removed = 0
+        for _mtime, path in candidates[:-keep] if keep > 0 else candidates:
+            try:
+                path.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+        return removed
+    except OSError:
+        return 0
 
 
 def _pump_process_output(stream: Any, log_path: Path, max_bytes: int = MAX_LOG_BYTES) -> None:
@@ -229,6 +266,7 @@ class BackgroundProcessTool(BaseTool):
                 self.workspace.mkdir(parents=True, exist_ok=True)
                 logdir = self.root / "data" / "background_logs"
                 logdir.mkdir(parents=True, exist_ok=True)
+                _prune_finished_logs(logdir, MAX_FINISHED_LOGS)
                 pid = uuid.uuid4().hex[:12]
                 logfile = logdir / (pid + ".log")
                 logfile.touch(exist_ok=True)

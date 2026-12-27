@@ -99,15 +99,31 @@ def resolve_workspace_path(
     return candidate
 
 
-def _dump_message(msg: Message) -> dict[str, Any]:
+def _dump_message(msg: Message, sensitive_ids: set[str] | None = None) -> dict[str, Any]:
     sanitize_text_tree(msg)
     try:
-        return sanitize_text_tree(msg.model_dump(mode="json"))
+        dumped = sanitize_text_tree(msg.model_dump(mode="json"))
     except Exception:
         try:
-            return sanitize_text_tree(json.loads(msg.model_dump_json()))
+            dumped = sanitize_text_tree(json.loads(msg.model_dump_json()))
         except Exception:
-            return sanitize_text_tree({"role": getattr(msg, "role", "assistant"), "content": getattr(msg, "content", None)})
+            dumped = sanitize_text_tree({"role": getattr(msg, "role", "assistant"), "content": getattr(msg, "content", None)})
+    if isinstance(dumped, dict):
+        tcid = str(getattr(msg, "tool_call_id", "") or dumped.get("tool_call_id") or "")
+        is_sensitive = bool(
+            getattr(msg, "_nemo_sensitive_session_data", False)
+            or (isinstance(dumped.get("meta"), dict) and dumped["meta"].get("sensitive"))
+            or (sensitive_ids and tcid and tcid in sensitive_ids)
+        )
+        if is_sensitive:
+            from app.redaction import redact_sensitive_session_output
+            if dumped.get("content") is not None:
+                dumped["content"] = redact_sensitive_session_output(dumped.get("content"), for_ui=False)
+            dumped["sensitive"] = True
+            meta = dict(dumped.get("meta") or {}) if isinstance(dumped.get("meta"), dict) else {}
+            meta["sensitive"] = True
+            dumped["meta"] = meta
+    return dumped
 
 
 def _load_message(data: dict[str, Any]) -> Optional[Message]:
@@ -174,11 +190,19 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             setattr(sess, "updated_at", updated_at)
         except Exception:
             pass
+        raw_sensitive_ids = getattr(sess, "_sensitive_tool_call_ids", None) or ()
+        sensitive_ids = {str(x) for x in raw_sensitive_ids if x}
         messages = []
         for m in getattr(sess, "messages", []) or []:
             if isinstance(m, Message):
-                messages.append(_dump_message(m))
+                messages.append(_dump_message(m, sensitive_ids=sensitive_ids))
             elif isinstance(m, dict):
+                if m.get("sensitive") or (isinstance(m.get("meta"), dict) and m["meta"].get("sensitive")) or (str(m.get("tool_call_id") or "") in sensitive_ids):
+                    from app.redaction import redact_sensitive_session_output
+                    m = dict(m)
+                    if m.get("content") is not None:
+                        m["content"] = redact_sensitive_session_output(m.get("content"), for_ui=False)
+                    m["sensitive"] = True
                 messages.append(m)
         title = getattr(sess, "title", "") or ""
         if not title:
@@ -225,7 +249,7 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "subagent_cards": getattr(sess, "subagent_cards", []) or [],
             "last_prompt_estimate": int(getattr(sess,"last_prompt_estimate",0) or 0),
             "messages": messages,
-            "archived_messages": [(_dump_message(m) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],
+            "archived_messages": [(_dump_message(m, sensitive_ids=sensitive_ids) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],
         }
         clean_data = sanitize_text_tree(data)
         _robust_write_json(path, clean_data)
@@ -470,6 +494,8 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
         message_texts: list[tuple[str, str]] = []
         for message in messages:
             if not isinstance(message, dict):
+                continue
+            if message.get("sensitive") or (isinstance(message.get("meta"), dict) and message["meta"].get("sensitive")):
                 continue
             role = message.get("role")
             if hasattr(role, "value"):

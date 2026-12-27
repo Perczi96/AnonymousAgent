@@ -914,13 +914,21 @@ class BrowserEvalJSTool(BaseTool):
             from app.tools.browser_cdp import _is_protected_url, get_browser_cdp_manager
             mgr=get_browser_cdp_manager(self.app_port)
             target=await mgr.get_target(tab_index)
-            if _is_protected_url(str(target.get('url','')),self.app_port):return ToolResult.fail('Karta aplikacji Nemo jest chroniona.')
+            cur_url = str(target.get('url',''))
+            if _is_protected_url(cur_url,self.app_port):return ToolResult.fail('Karta aplikacji Nemo jest chroniona.')
+            from app.site_filter import check_url_allowed
+            allowed, block_reason = check_url_allowed(cur_url, root=self.root)
+            if not allowed:
+                return ToolResult.fail(block_reason)
             _,sess=await mgr._get_session(target)
             from app.tools.browser_cdp import _eval, _wrap_eval_script
             wrapped = _wrap_eval_script(script)
             v = await _eval(sess, wrapped, frame_id=frame_id, timeout=max(1,min(float(timeout),30)))
             out_val = v if allow_storage_read else redact_eval_output(v)
-            return ToolResult(output=out_val if isinstance(out_val,str) else json.dumps(out_val,ensure_ascii=False,default=str))
+            res = ToolResult(output=out_val if isinstance(out_val,str) else json.dumps(out_val,ensure_ascii=False,default=str))
+            if allow_storage_read and browser_eval_session_access_blocked(script):
+                object.__setattr__(res, "_nemo_sensitive_session_data", True)
+            return res
         except Exception as e:
             return ToolResult(output=f'browser_eval_js ERROR: {redact_eval_output(f"{type(e).__name__}: {e}")[:250]}')
 
