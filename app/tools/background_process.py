@@ -153,19 +153,22 @@ def get_process(process_id: str, session_id: str | None = None) -> dict[str, Any
 
 
 def stop_all(timeout=3):
+    from app.platform_utils import is_windows, kill_process_tree_win32
     with _LOCK:
         rows = list(_PROCS.values())
+    on_win = is_windows()
     for r in rows:
         p = r["process"]
         try:
-            if os.name != "nt":
+            if not on_win:
                 os.killpg(p.pid, signal.SIGTERM)
             elif p.poll() is None:
-                p.terminate()
+                if not kill_process_tree_win32(p.pid):
+                    p.terminate()
         except Exception:
             pass
     deadline = time.time() + timeout
-    if os.name != "nt" and rows:
+    if not on_win and rows:
         time.sleep(min(0.75, max(0.0, timeout)))
     for r in rows:
         p = r["process"]
@@ -174,10 +177,11 @@ def stop_all(timeout=3):
         except Exception:
             pass
         try:
-            if os.name != "nt":
+            if not on_win:
                 os.killpg(p.pid, signal.SIGKILL)
             elif p.poll() is None:
-                p.kill()
+                if not kill_process_tree_win32(p.pid):
+                    p.kill()
         except Exception:
             pass
     with _LOCK:
@@ -230,7 +234,11 @@ class BackgroundProcessTool(BaseTool):
                 logfile.touch(exist_ok=True)
                 env = scrub_env(os.environ.copy())
                 env.update(scrub_env(_venv_env()))
-                argv = [os.environ.get("SHELL") or "/bin/sh", "-lc", command] if os.name != "nt" else ["cmd.exe", "/c", command]
+                env.setdefault("PYTHONUTF8", "1")
+                env.setdefault("PYTHONIOENCODING", "utf-8")
+                from app.platform_utils import build_windows_shell_argv, is_windows, win32_creationflags
+                on_win = is_windows()
+                argv = build_windows_shell_argv(command) if on_win else [os.environ.get("SHELL") or "/bin/sh", "-lc", command]
                 if self.sandbox is not None and getattr(self.sandbox, "active", False):
                     argv = self.sandbox.wrap(argv, network=False, cwd=self.workspace)
                 kwargs = {
@@ -242,7 +250,11 @@ class BackgroundProcessTool(BaseTool):
                     "shell": False,
                     "close_fds": True,
                 }
-                if os.name != "nt":
+                if on_win:
+                    flags = win32_creationflags()
+                    if flags:
+                        kwargs["creationflags"] = flags
+                else:
                     kwargs["start_new_session"] = True
                 p = subprocess.Popen(argv, **kwargs)
                 pump = threading.Thread(
@@ -276,27 +288,31 @@ class BackgroundProcessTool(BaseTool):
                 if action == "logs":
                     return ToolResult(output=_read_log_tail(rec["log"], log_lines))
                 if action == "stop":
+                    from app.platform_utils import is_windows, kill_process_tree_win32
+                    on_win = is_windows()
                     p = rec["process"]
                     leader_already_exited = p.poll() is not None
                     try:
-                        if os.name != "nt":
+                        if not on_win:
                             os.killpg(p.pid, signal.SIGTERM)
                         elif not leader_already_exited:
-                            p.terminate()
+                            if not kill_process_tree_win32(p.pid):
+                                p.terminate()
                     except Exception:
                         pass
                     try:
                         p.wait(timeout=4)
                     except Exception:
                         pass
-                    if os.name != "nt":
+                    if not on_win:
                         time.sleep(0.75)
                     # Kill any child that ignored SIGTERM even if the group leader exited.
                     try:
-                        if os.name != "nt":
+                        if not on_win:
                             os.killpg(p.pid, signal.SIGKILL)
                         elif p.poll() is None:
-                            p.kill()
+                            if not kill_process_tree_win32(p.pid):
+                                p.kill()
                     except Exception:
                         pass
                     rec["state"] = "stopped"

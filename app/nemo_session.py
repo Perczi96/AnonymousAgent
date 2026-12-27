@@ -78,14 +78,18 @@ async def _read_capped_stream(stream: asyncio.StreamReader, cap: int) -> tuple[b
 
 async def _stop_process_group(proc: Any, grace: float = 1.25) -> None:
     """Terminate the whole session, then force-kill leftovers even if its leader exited."""
-    if os.name == "nt":
-        try:
-            proc.terminate()
-        except (ProcessLookupError, OSError):
-            pass
+    from app.platform_utils import is_windows, kill_process_tree_win32
+    if is_windows():
+        killed = await asyncio.to_thread(kill_process_tree_win32, proc.pid, timeout=max(2.0, grace * 3))
+        if not killed:
+            try:
+                proc.terminate()
+            except (ProcessLookupError, OSError):
+                pass
         try:
             await asyncio.wait_for(proc.wait(), timeout=grace)
         except asyncio.TimeoutError:
+            await asyncio.to_thread(kill_process_tree_win32, proc.pid, timeout=max(2.0, grace * 2))
             try:
                 proc.kill()
             except (ProcessLookupError, OSError):
@@ -130,9 +134,13 @@ async def _run(
     import logging
     import shutil
     from nanomuse.tools.shell import MAX_OUTPUT_BYTES, _NO_NETWORK, decode_output, scrubbed_env
+    from app.platform_utils import build_windows_shell_argv, is_windows, win32_creationflags
     from app.tools.bwrap_sandbox import is_bwrap_init_failure
 
+    on_win = is_windows()
     env = scrubbed_env()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     if extra_env:
         env.update(extra_env)
     boxed = sandbox is not None and sandbox.active
@@ -141,8 +149,8 @@ async def _run(
     without_network = bool(boxed and getattr(sandbox, "blocks_network", False) and not network)
 
     if shell:
-        if os.name == "nt":
-            unboxed_argv = [os.environ.get("COMSPEC", "cmd.exe"), "/c", str(cmd)]
+        if on_win:
+            unboxed_argv = build_windows_shell_argv(str(cmd))
         else:
             shell_bin = shutil.which("bash") or "/bin/sh"
             unboxed_argv = [shell_bin, "-c", str(cmd)]
@@ -151,19 +159,20 @@ async def _run(
 
     async def _exec_once(run_argv: list[str], use_shell: bool) -> tuple[int, bytes, int, bytes, int] | ToolResult:
         try:
-            common = dict(
+            common: dict[str, Any] = dict(
                 cwd=str(cwd),
                 env=env,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            if os.name != "nt":
-                common["start_new_session"] = True
-            if use_shell and os.name == "nt":
-                proc = await asyncio.create_subprocess_shell(str(cmd), **common)
+            if on_win:
+                flags = win32_creationflags()
+                if flags:
+                    common["creationflags"] = flags
             else:
-                proc = await asyncio.create_subprocess_exec(*run_argv, **common)
+                common["start_new_session"] = True
+            proc = await asyncio.create_subprocess_exec(*run_argv, **common)
         except FileNotFoundError as exc:
             return ToolResult.fail(str(exc))
 

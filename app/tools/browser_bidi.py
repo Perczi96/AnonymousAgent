@@ -737,17 +737,19 @@ async def shutdown_browser_bidi() -> None:
     proc, _PROCESS = _PROCESS, None
     _PROCESS_KIND = ""
     if proc and proc.poll() is None:
+        from app.platform_utils import is_windows, kill_process_tree_win32
+        on_win = is_windows()
         try:
-            if os.name != "nt":
+            if not on_win:
                 os.killpg(proc.pid, signal.SIGTERM)
-            else:
+            elif not kill_process_tree_win32(proc.pid):
                 proc.terminate()
             await asyncio.to_thread(proc.wait, 4)
         except Exception:
             try:
-                if os.name != "nt":
+                if not on_win:
                     os.killpg(proc.pid, signal.SIGKILL)
-                else:
+                elif not kill_process_tree_win32(proc.pid):
                     proc.kill()
             except Exception:
                 pass

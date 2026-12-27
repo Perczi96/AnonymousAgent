@@ -73,8 +73,27 @@ class VirtualDesktop:
     def _touch(self): self.last_activity=time.monotonic()
     def status(self):
         with self._lock:
+            from app.platform_utils import is_windows
+            if is_windows() or os.name != 'posix':
+                return {
+                    'ok': True,
+                    'supported_os': False,
+                    'available': False,
+                    'running': False,
+                    'display': None,
+                    'width': self.width,
+                    'height': self.height,
+                    'windows': [],
+                    'human_control': False,
+                    'idle_minutes': self.idle_minutes,
+                    'method': 'X11/Xvfb (unavailable on Windows)',
+                    'requires_lan_pin': True,
+                    'active_display': None,
+                    'reason': 'Wirtualny pulpit X11 (Xvfb) jest dostępny wyłącznie na Linuxie.',
+                    'note': 'Wirtualny pulpit X11 (Xvfb) nie jest obsługiwany na Windows.',
+                }
             available=bool(shutil.which('Xvfb') and ctypes.util.find_library('X11') and ctypes.util.find_library('Xtst'))
-            return {'ok':True,'available':available,'running':bool(self._proc and self._proc.poll() is None),'display':self.display,'width':self.width,'height':self.height,'windows':self.list_windows(touch=False) if self._proc and self._proc.poll() is None else [],'human_control':self.human_control,'idle_minutes':self.idle_minutes,'method':'libX11 + libXtst','requires_lan_pin':True,'active_display':self.display if self._proc and self._proc.poll() is None else None,'note':(f'To jest Twój izolowany pulpit {self.display}. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if self._proc and self._proc.poll() is None else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.')}
+            return {'ok':True,'supported_os':True,'available':available,'running':bool(self._proc and self._proc.poll() is None),'display':self.display,'width':self.width,'height':self.height,'windows':self.list_windows(touch=False) if self._proc and self._proc.poll() is None else [],'human_control':self.human_control,'idle_minutes':self.idle_minutes,'method':'libX11 + libXtst','requires_lan_pin':True,'active_display':self.display if self._proc and self._proc.poll() is None else None,'note':(f'To jest Twój izolowany pulpit {self.display}. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if self._proc and self._proc.poll() is None else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.')}
 
     def _set_default_wallpaper(self):
         # Paint a low-noise Pillow gradient onto this Xvfb root window only.
@@ -140,6 +159,9 @@ class VirtualDesktop:
 
     def start(self,width=1280,height=720):
         with self._lock:
+            from app.platform_utils import is_windows
+            if is_windows() or os.name != 'posix':
+                raise VirtualDesktopError('Wirtualny pulpit X11 (Xvfb) jest dostępny wyłącznie na Linuxie.')
             if not shutil.which('Xvfb'): raise VirtualDesktopError('Xvfb nie jest zainstalowany w systemie.')
             width=max(640,min(1920,int(width))); height=max(480,min(1200,int(height)))
             if self._proc and self._proc.poll() is None: return self.status()
@@ -179,13 +201,26 @@ class VirtualDesktop:
 
     def _kill_group(self,p):
         if not p: return
+        from app.platform_utils import is_windows, kill_process_tree_win32
+        if is_windows():
+            if p.poll() is None and not kill_process_tree_win32(p.pid):
+                try: p.terminate()
+                except Exception: pass
+            try: p.wait(timeout=1.2)
+            except Exception:
+                if p.poll() is None and not kill_process_tree_win32(p.pid):
+                    try: p.kill()
+                    except Exception: pass
+                try: p.wait(timeout=1)
+                except Exception: pass
+            return
         try:
             if p.poll() is None: os.killpg(p.pid,signal.SIGTERM)
-        except ProcessLookupError: pass
+        except (ProcessLookupError, PermissionError, OSError): pass
         try: p.wait(timeout=1.2)
         except Exception:
             try: os.killpg(p.pid,signal.SIGKILL)
-            except ProcessLookupError: pass
+            except (ProcessLookupError, PermissionError, OSError): pass
             try: p.wait(timeout=1)
             except Exception: pass
 

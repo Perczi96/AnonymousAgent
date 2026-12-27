@@ -3102,17 +3102,22 @@ def create_app() -> FastAPI:
             proc=rec["process"]
             if proc.poll() is not None: return {"ok":True,"state":"exited"}
             try:
-                if os.name!="nt":
+                from app.platform_utils import is_windows, kill_process_tree_win32
+                on_win = is_windows()
+                if not on_win:
                     import signal
                     os.killpg(proc.pid,signal.SIGTERM)
-                else: proc.terminate()
+                elif not kill_process_tree_win32(proc.pid):
+                    proc.terminate()
                 proc.wait(timeout=4)
             except Exception:
                 try:
-                    if os.name!="nt":
+                    from app.platform_utils import is_windows, kill_process_tree_win32
+                    if not is_windows():
                         import signal
                         os.killpg(proc.pid,signal.SIGKILL)
-                    else: proc.kill()
+                    elif not kill_process_tree_win32(proc.pid):
+                        proc.kill()
                 except Exception: pass
             rec["state"]="stopped"
             return {"ok":True,"state":"stopped"}

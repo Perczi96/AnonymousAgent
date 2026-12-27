@@ -21,7 +21,9 @@ def sessions_dir(root: Path) -> Path:
 
 
 def session_path(root: Path, session_id: str) -> Path:
+    from app.platform_utils import sanitize_windows_segment
     safe = "".join(c for c in session_id if c.isalnum() or c in ("-", "_")) or "session"
+    safe = sanitize_windows_segment(safe, fallback="session")
     return sessions_dir(root) / f"{safe}.json"
 
 
