@@ -366,12 +366,27 @@ function workspacePathRegex(){
 }
 function workspaceFileRefs(text){
   const raw=String(text||''),found=new Set();
+  const safeRel=v=>{
+    const rel=String(v||'').replace(/^[./]+(?=\/)/,'').replace(/[),.;:]+$/,'').replace(/^\/+/,'');
+    if(!rel||rel.includes('..')||rel.includes('\\')||rel.includes(':')||rel.startsWith('/'))return '';
+    const parts=rel.split('/');
+    if(parts.some(p=>!p||p==='.'||p==='..'))return '';
+    return rel;
+  };
   const pathRe=workspacePathRegex();let m;
   while((m=pathRe.exec(raw))!==null){
-    const rel=String(m[1]||'').replace(/[),.;:]+$/,'');
-    if(rel&&!rel.split('/').includes('..')&&!rel.includes('\\'))found.add(rel);
+    const rel=safeRel(m[1]);
+    if(rel)found.add(rel);
   }
-  const fileRe=/(?:^|[\s"'([{]|\x60)([A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.(?:md|txt|csv|json|pdf|docx|xlsx|pptx|html|py|js|ts|tsx|jsx|css|sh|sql|xml|toml|yaml|yml|log|rtf|odt|ods|zip|mp4|png|jpe?g|webp))(?:$|[\s"')\]},;:!?]|\x60)/gi;
+  const ext='(?:md|txt|csv|json|pdf|docx|xlsx|pptx|html|py|js|ts|tsx|jsx|css|sh|sql|xml|toml|yaml|yml|log|rtf|odt|ods|zip|mp4|png|jpe?g|webp)';
+  const relFileRe=new RegExp('(?:^|[\\s"\'([{]|\\x60)((?:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\\/){1,5}[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\\.'+ext+')(?=$|[\\s"\')\\]},;:!?]|\\x60)','gi');
+  while((m=relFileRe.exec(raw))!==null){
+    const prefix=raw.slice(Math.max(0,m.index-8),m.index+m[0].length);
+    if(/https?:\/\/|\/\/|workspace\/sessions\//i.test(prefix))continue;
+    const rel=safeRel(m[1]);
+    if(rel)found.add(rel);
+  }
+  const fileRe=new RegExp('(?:^|[\\s"\'([{]|\\x60)([A-Za-z0-9][A-Za-z0-9_.-]{0,127}\\.'+ext+')(?=$|[\\s"\')\\]},;:!?]|\\x60)','gi');
   while((m=fileRe.exec(raw))!==null){
     const name=String(m[1]||'');
     if(name&&!name.includes('..')&&!name.includes('/')&&!name.includes('\\'))found.add(name);
@@ -783,6 +798,11 @@ function loadForm(opts){
   const cct=document.getElementById('contextCompressThreshold');if(cct)cct.value=Math.min(120000,Math.max(12000,parseInt(settings.llm?.compress_token_budget||30000,10)||30000));
   const cca=document.getElementById('contextCompressAuto');if(cca)cca.checked=settings.llm?.compress_auto_enabled!==false;
   const autoUpdate=document.getElementById('nemoAutoUpdateCheck');if(autoUpdate)autoUpdate.checked=settings.auto_update_check!==false;
+  const clipTool=document.getElementById('enableClipboardTool');if(clipTool)clipTool.checked=settings.enable_clipboard_tool===true;
+  const sessStorage=document.getElementById('allowBrowserSessionStorageRead');if(sessStorage)sessStorage.checked=settings.allow_browser_session_storage_read===true;
+  const sf=(settings.site_filter&&typeof settings.site_filter==='object')?settings.site_filter:{};
+  const sfMode=document.getElementById('siteFilterMode');if(sfMode)sfMode.value=(['off','blacklist','whitelist'].includes(sf.mode)?sf.mode:'off');
+  const sfDomains=document.getElementById('siteFilterDomains');if(sfDomains)sfDomains.value=Array.isArray(sf.domains)?sf.domains.filter(Boolean).join('\n'):'';
   const nw=settings.app_network||{};
   const browserCfg=settings.browser||{};
   const agentEngine=document.getElementById('agentBrowserEngine');if(agentEngine)agentEngine.value=settings.browser_engine==='bidi'?(settings.browser_bidi_browser==='tor'?'tor':'firefox'):'cdp';
@@ -850,6 +870,13 @@ async function saveSettings(){
   settings.mcp_servers=getMcpServers();
   settings.mcp_mode=document.getElementById('mcpMode')?.value||'lazy';
   settings.auto_update_check=document.getElementById('nemoAutoUpdateCheck')?.checked!==false;
+  settings.enable_clipboard_tool=document.getElementById('enableClipboardTool')?.checked===true;
+  settings.allow_browser_session_storage_read=document.getElementById('allowBrowserSessionStorageRead')?.checked===true;
+  const sfModeRaw=document.getElementById('siteFilterMode')?.value||'off';
+  const sfModeVal=['off','blacklist','whitelist'].includes(sfModeRaw)?sfModeRaw:'off';
+  const sfDomainsRaw=document.getElementById('siteFilterDomains')?.value||'';
+  const sfDomainsList=sfDomainsRaw.split(/\r?\n/).map(d=>d.trim()).filter(Boolean);
+  settings.site_filter={mode:sfModeVal,domains:sfDomainsList};
   settings.browser=settings.browser||{};
   settings.browser.preferred_browser=document.getElementById('browserChoice')?.value||'auto';
   const workerChoice=document.getElementById('agentBrowserEngine')?.value||'cdp';
@@ -2492,6 +2519,19 @@ document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.ge
       <div class="modal-tab" data-tab="app">Aplikacja</div>
       <div class="modal-tab" data-tab="memory">Pamięć</div>
       <div class="modal-tab" data-tab="subagents">Subagenci</div>
+      <div class="modal-tab" data-tab="site-filter">Dostęp do stron</div>
+    </div>
+    <div id="tab-site-filter" class="modal-tab-panel">
+      <h3>Dostęp do stron (filtr domen)</h3>
+      <label for="siteFilterMode">Tryb filtra domen</label>
+      <select id="siteFilterMode">
+        <option value="off">Wyłączony</option>
+        <option value="blacklist">Czarna lista (blokuj domeny)</option>
+        <option value="whitelist">Biała lista (zezwalaj tylko na domeny)</option>
+      </select>
+      <label for="siteFilterDomains">Lista domen (jedna domena na linię)</label>
+      <textarea id="siteFilterDomains" rows="7" placeholder="bank.pl&#10;mail.google.com" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <p class="hint" id="siteFilterHint">Domyślnie filtr jest wyłączony (zero wbudowanej cenzury; działa w locie bez restartu w przeglądarce i <code>web_fetch</code>). Puste linie są automatycznie usuwane przy zapisie.</p>
     </div>
     <div id="tab-subagents" class="modal-tab-panel">
       <h3>Subagenci</h3>
@@ -2633,6 +2673,7 @@ document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.ge
       <section class="app-network-section" id="nemoContextSettings"><h3>Kontekst i kompresja</h3><label>Limit wywołań narzędzi na jedno zadanie (10–200): <input id="maxToolCallsPerTask" type="number" min="10" max="200" step="1" value="30" /></label><div class="hint">Chroni przed zapętleniem agenta. Po osiągnięciu limitu Nemo zatrzyma się i pokaże przycisk Kontynuuj.</div><label>Próg automatycznej kompresji (tokeny): <input id="contextCompressThreshold" type="number" min="12000" max="120000" step="1000" value="30000"/></label><label><input id="contextCompressAuto" type="checkbox" checked/> Włącz automatyczną kompresję</label><div class="hint">Auto-kompresja działa wyłącznie po przekroczeniu progu tokenowego (domyślnie 30 000; zakres 12–120 tys.). Liczba wiadomości nie uruchamia jej samodzielnie. Ręczne „Kompresuj rozmowę” działa niezależnie od tego przełącznika.</div></section>
       <section class="app-network-section" id="nemoNucleiSettings"><h3>Nuclei — skaner bezpieczeństwa</h3><label class="inline-check"><input id="nemoNucleiEnabled" type="checkbox"/> Włącz narzędzie Nuclei dla głównego agenta</label><label>Ścieżka do binarki (opcjonalnie): <input id="nemoNucleiBinaryPath" type="text" autocomplete="off" placeholder="Autodetekcja: ~/go/bin/nuclei"/></label><div class="hint" id="nemoNucleiStatus">Sprawdzanie Nuclei…</div><button id="nemoNucleiSave" class="small" type="button">Zapisz ustawienia Nuclei</button><p class="hint">Domyślnie wyłączone. Narzędzie nie jest udostępniane profilom subagentów. Aktualizacja szablonów jest osobną, jawną akcją.</p></section>
       <section class="app-network-section" id="nemoVirtualDesktopSettings"><h3>Wirtualny pulpit X11 (Xvfb)</h3><label class="inline-check"><input id="nemoVirtualDesktopEnabled" type="checkbox"/> Włącz dla agenta</label><label>Rozdzielczość: <select id="nemoVirtualDesktopResolution"><option value="1280x720">1280 × 720</option><option value="1024x600">1024 × 600</option></select></label><label>Limit bezczynności (minuty): <input id="nemoVirtualDesktopIdle" type="number" min="1" max="120" value="15"/></label><div class="hint" id="nemoVirtualDesktopStatus">Sprawdzanie Xvfb…</div><button id="nemoVirtualDesktopSave" class="small" type="button">Zapisz pulpit</button><p class="hint">Domyślnie wyłączony. Nie uruchamia Xvfb ani nie zajmuje pamięci, dopóki go jawnie nie uruchomisz.</p></section>
+      <section class="app-network-section" id="nemoClipboardSettings"><h3>Narzędzie schowka (clipboard)</h3><label class="inline-check" for="enableClipboardTool"><input id="enableClipboardTool" type="checkbox"/> Włącz narzędzie schowka (<code>clipboard</code>)</label><p class="hint" id="clipboardToolHint">Domyślnie wyłączone. Nie rozszerza bazowych 36 narzędzi (zachowuje stabilny cache prefiksu), dopóki jest wyłączone.</p></section>
       <section class="app-network-section" id="nemoUpdateSettings">
         <h3>Wersja i aktualizacje</h3>
         <div class="hint" id="nemoUpdateVersion">Wersja: —</div>
@@ -2664,6 +2705,8 @@ document.addEventListener("DOMContentLoaded",async()=>{const enabled=document.ge
         </label>
         <p class="hint" id="torOpsecNote" hidden>Tor Browser kieruje przez sieć Tor wyłącznie ruch przeglądarki (w tym .onion). Zapytania do zewnętrznych API modeli AI nadal idą bezpośrednio z Twojego łącza — dla pełnej prywatności użyj lokalnego modelu (np. Ollama).</p>
         <p class="hint">CDP działa jak dotychczas. Tor/Firefox uruchamiają osobną przeglądarkę roboczą przez WebDriver BiDi na 127.0.0.1:9223; okno Nemo i PWA pozostają niezależne.</p>
+        <label class="inline-check" for="allowBrowserSessionStorageRead"><input id="allowBrowserSessionStorageRead" type="checkbox" /> Zezwól <code>browser_eval_js</code> na odczyt cookies, localStorage i sessionStorage</label>
+        <p class="hint" id="browserSessionStorageHint">Domyślnie wyłączone dla bezpieczeństwa. Po włączeniu model może czytać dane sesji otwartej karty (logi i analityka nadal są redagowane).</p>
       </section>
       <section class="app-network-section">
         <h3>Dostęp z telefonu (iPhone / LAN)</h3>

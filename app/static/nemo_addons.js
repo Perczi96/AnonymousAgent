@@ -966,6 +966,15 @@
       }
       analyticsSetText('analyticsTokens',analyticsCompact(k.total_tokens));
       analyticsSetText('analyticsTokensAvg',analyticsCompact(k.avg_tokens_per_run)+' / zadanie');
+      var hitRate = (data.cache_hit_rate != null ? Number(data.cache_hit_rate) : (k.cache_hit_rate != null ? Number(k.cache_hit_rate) : null));
+      var promptTok = Number(k.prompt_tokens || 0);
+      var cachedTok = Number(k.cached_tokens || 0);
+      if((hitRate == null || !Number.isFinite(hitRate)) && promptTok > 0 && Number.isFinite(cachedTok)){
+        hitRate = Math.round(Math.min(promptTok, Math.max(0, cachedTok)) * 1000 / promptTok) / 10;
+      }
+      var hasCacheRate = hitRate != null && Number.isFinite(hitRate);
+      analyticsSetText('analyticsCacheHitRate', hasCacheRate ? hitRate.toLocaleString('pl-PL',{maximumFractionDigits:1}) + '%' : '—');
+      analyticsSetText('analyticsCacheTokens', (promptTok > 0 || cachedTok > 0) ? (analyticsCompact(cachedTok) + ' / ' + analyticsCompact(promptTok) + ' tok') : '—');
       if(!has) return;
       analyticsRenderActivity(data);
       analyticsRenderTools(data.top_tools || []);
