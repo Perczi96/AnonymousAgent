@@ -66,6 +66,8 @@ def _matching_windows(profile_marker: str, process_pid: int | None = None) -> li
 
 def window_is_minimized(wid: str) -> bool:
     """Detect EWMH hidden / ICCCM iconic state without focusing the window."""
+    if os.name != "posix" or not os.environ.get("DISPLAY"):
+        return False
     try:
         result = subprocess.run(["xprop", "-id", wid, "_NET_WM_STATE", "WM_STATE"],
                                 capture_output=True, text=True, timeout=1.0, check=False)
@@ -77,11 +79,15 @@ def window_is_minimized(wid: str) -> bool:
 
 def profile_windows_minimized(profile_marker: str) -> list[str]:
     """Return worker window IDs currently hidden/minimized by the X11 WM."""
+    if os.name != "posix" or not os.environ.get("DISPLAY"):
+        return []
     return [wid for wid in _matching_windows(profile_marker) if window_is_minimized(wid)]
 
 
 def _map_window_without_activation(wid: str) -> bool:
     """Ask X11 to map an iconic client without issuing an activation request."""
+    if os.name != "posix" or not os.environ.get("DISPLAY"):
+        return False
     try:
         import ctypes
         import ctypes.util
@@ -113,6 +119,8 @@ def restore_profile_windows_in_background(profile_marker: str) -> list[str]:
     EWMH BELOW is applied immediately afterwards. The previously active Nemo
     window is restored only if the WM unexpectedly changed focus.
     """
+    if os.name != "posix" or not os.environ.get("DISPLAY"):
+        return []
     restored: list[str] = []
     active = active_x11_window()
     for wid in profile_windows_minimized(profile_marker):
@@ -186,6 +194,8 @@ def guard_profile_windows(profile_marker: str, previous_active: str | None = Non
 
 def raise_profile_windows(profile_marker: str) -> list[str]:
     """Remove the background hint and raise the worker only for explicit user action."""
+    if os.name != "posix" or not os.environ.get("DISPLAY"):
+        return []
     matched = _matching_windows(profile_marker)
     for wid in matched:
         try:

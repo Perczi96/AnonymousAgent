@@ -21,7 +21,9 @@ def sessions_dir(root: Path) -> Path:
 
 
 def session_path(root: Path, session_id: str) -> Path:
+    from app.platform_utils import sanitize_windows_segment
     safe = "".join(c for c in session_id if c.isalnum() or c in ("-", "_")) or "session"
+    safe = sanitize_windows_segment(safe, fallback="session")
     return sessions_dir(root) / f"{safe}.json"
 
 
@@ -385,34 +387,35 @@ def _remove_index_entry(root: Path, path: Path) -> None:
 
 def list_sessions(root: Path) -> list[dict[str, Any]]:
     sdir = sessions_dir(root)
-    entries = _load_index(root)
-    dirty = False
-    seen_files: set[str] = set()
-    items = []
-    for p in sdir.glob("*.json"):
-        seen_files.add(p.name)
-        sig = _stat_sig(p)
-        if sig is None:
-            continue
-        cached = entries.get(p.name)
-        if cached and cached.get("mtime_ns") == sig[0] and cached.get("size") == sig[1] and isinstance(cached.get("meta"), dict):
-            items.append(dict(cached["meta"]))
-            continue
-        try:
-            data = sanitize_text_tree(json.loads(p.read_text(encoding="utf-8")))
-            meta = _extract_meta(p, data)
-            entries[p.name] = {"mtime_ns": sig[0], "size": sig[1], "meta": meta}
+    with _INDEX_LOCK:
+        entries = _load_index(root)
+        dirty = False
+        seen_files: set[str] = set()
+        items = []
+        for p in sdir.glob("*.json"):
+            seen_files.add(p.name)
+            sig = _stat_sig(p)
+            if sig is None:
+                continue
+            cached = entries.get(p.name)
+            if cached and cached.get("mtime_ns") == sig[0] and cached.get("size") == sig[1] and isinstance(cached.get("meta"), dict):
+                items.append(dict(cached["meta"]))
+                continue
+            try:
+                data = sanitize_text_tree(json.loads(p.read_text(encoding="utf-8")))
+                meta = _extract_meta(p, data)
+                entries[p.name] = {"mtime_ns": sig[0], "size": sig[1], "meta": meta}
+                dirty = True
+                items.append(dict(meta))
+            except Exception:
+                continue
+        stale = [name for name in list(entries.keys()) if name not in seen_files]
+        if stale:
+            for name in stale:
+                entries.pop(name, None)
             dirty = True
-            items.append(dict(meta))
-        except Exception:
-            continue
-    stale = [name for name in list(entries.keys()) if name not in seen_files]
-    if stale:
-        for name in stale:
-            entries.pop(name, None)
-        dirty = True
-    if dirty:
-        _write_index(root, entries)
+        if dirty:
+            _write_index(root, entries)
     items.sort(key=lambda x: float(x.get("updated_at") or x.get("created_at") or 0), reverse=True)
     return items
 

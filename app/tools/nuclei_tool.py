@@ -34,14 +34,26 @@ async def run_argv(argv, timeout, limit=8*1024*1024):
         await asyncio.gather(*tasks)
     except (asyncio.TimeoutError,asyncio.CancelledError) as exc:
         timed_out=isinstance(exc,asyncio.TimeoutError)
-        try: os.killpg(proc.pid,signal.SIGTERM)
-        except ProcessLookupError: pass
-        try: await asyncio.wait_for(proc.wait(),timeout=1.5)
-        except Exception:
-            try: os.killpg(proc.pid,signal.SIGKILL)
-            except ProcessLookupError: pass
-            try: await proc.wait()
-            except Exception: pass
+        from app.platform_utils import is_windows, kill_process_tree_win32
+        if is_windows():
+            if not kill_process_tree_win32(proc.pid):
+                try: proc.terminate()
+                except (ProcessLookupError, OSError): pass
+            try: await asyncio.wait_for(proc.wait(),timeout=1.5)
+            except Exception:
+                try: proc.kill()
+                except (ProcessLookupError, OSError): pass
+                try: await proc.wait()
+                except Exception: pass
+        else:
+            try: os.killpg(proc.pid,signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError): pass
+            try: await asyncio.wait_for(proc.wait(),timeout=1.5)
+            except Exception:
+                try: os.killpg(proc.pid,signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError): pass
+                try: await proc.wait()
+                except Exception: pass
         for task in tasks:
             if not task.done(): task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)

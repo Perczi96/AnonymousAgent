@@ -1,6 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
+chcp 65001 >nul
 echo ========================================
 echo  Anonymous Agent - Nemo
 echo ========================================

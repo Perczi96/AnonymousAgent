@@ -198,11 +198,14 @@ def test_active_rule_limit_is_enforced(tmp_path):
 def test_reflection_prompt_requires_polish_and_session_count_declension(tmp_path):
     import subprocess
     root = Path(__file__).resolve().parents[1]
+    from app.learning import build_learning_analysis_prompt
     server_source = (root / "app" / "server.py").read_text(encoding="utf-8")
+    assert "build_learning_analysis_prompt" in server_source
+    pl_prompt, _ = build_learning_analysis_prompt("pl")
     for field in ("current_behavior", "proposed_rule", "rationale", "evidence"):
-        assert field in server_source
-    assert "WYŁĄCZNIE po polsku" in server_source
-    assert "browser_click" in server_source and "Cloudflare" in server_source
+        assert field in pl_prompt
+    assert "WYŁĄCZNIE po polsku" in pl_prompt
+    assert "browser_click" in pl_prompt and "Cloudflare" in pl_prompt
     js = (root / "app" / "static" / "nemo_learning.js").read_text(encoding="utf-8")
     runner = "const vm=require('vm'),fs=require('fs');const c={window:{},document:{readyState:'loading',addEventListener(){}}};vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),c);const f=c.window.NemoLearningSessionCount;process.stdout.write([0,1,2,4,5,11,12,14,21,22,24,25,101,102,112].map(f).join('|'));"
     result = subprocess.run(["node", "-e", runner, str(root / "app" / "static" / "nemo_learning.js")],

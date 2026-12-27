@@ -873,6 +873,20 @@ class ClipboardTool(BaseTool):
             return ToolResult.fail('Brak wl-paste/xclip/xsel.')
         except Exception as e:return ToolResult.fail(f'clipboard: {type(e).__name__}: {e}')
 
+def _read_allow_session_storage_setting(root: Path | None) -> bool:
+    """Dynamically read opt-in allow_browser_session_storage_read from data/app_settings.json (default False)."""
+    if root is None:
+        return False
+    cfg_path = Path(root) / "data" / "app_settings.json"
+    if not cfg_path.is_file():
+        return False
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return bool(data.get("allow_browser_session_storage_read", False)) if isinstance(data, dict) else False
+    except Exception:
+        return False
+
+
 class BrowserEvalJSTool(BaseTool):
     name: str = 'browser_eval_js'
     description: str = 'Uruchamia JS na aktywnej karcie roboczej przez wybrany backend CDP lub Firefox/Tor WebDriver BiDi; zwraca wartość. Nie używaj na karcie interfejsu Nemo.'
@@ -882,13 +896,19 @@ class BrowserEvalJSTool(BaseTool):
     app_port:int|None=None
     async def execute(self,script='',tab_index=None,frame_id=None,timeout=10,**_):
         from app.tools.network_tap import browser_eval_session_access_blocked, redact_eval_output
-        if browser_eval_session_access_blocked(script):
+        allow_storage_read = _read_allow_session_storage_setting(self.root)
+        if not allow_storage_read and browser_eval_session_access_blocked(script):
             return ToolResult.fail("browser_session_secret_blocked: Odczyt cookies/localStorage/sessionStorage z zalogowanej przeglądarki jest zablokowany dla ochrony sesji użytkownika przed wyciekiem do API LLM. Jeśli strona wymaga zalogowania, poproś użytkownika o użycie «Przejmij kontrolę».")
         try:
             try:
                 from app.tools.browser_bidi import _config, browser_eval_js_bidi
                 if _config()["engine"] == "bidi":
-                    return await browser_eval_js_bidi(script, self.app_port)
+                    return await browser_eval_js_bidi(
+                        script,
+                        self.app_port,
+                        root=self.root,
+                        allow_session_storage_read=allow_storage_read,
+                    )
             except Exception:
                 pass
             from app.tools.browser_cdp import _is_protected_url, get_browser_cdp_manager
@@ -899,6 +919,89 @@ class BrowserEvalJSTool(BaseTool):
             from app.tools.browser_cdp import _eval, _wrap_eval_script
             wrapped = _wrap_eval_script(script)
             v = await _eval(sess, wrapped, frame_id=frame_id, timeout=max(1,min(float(timeout),30)))
-            safe = redact_eval_output(v)
-            return ToolResult(output=safe if isinstance(safe,str) else json.dumps(safe,ensure_ascii=False,default=str))
-        except Exception as e:return ToolResult(output=f'browser_eval_js ERROR: {redact_eval_output(f"{type(e).__name__}: {e}")[:250]}')
+            out_val = v if allow_storage_read else redact_eval_output(v)
+            return ToolResult(output=out_val if isinstance(out_val,str) else json.dumps(out_val,ensure_ascii=False,default=str))
+        except Exception as e:
+            return ToolResult(output=f'browser_eval_js ERROR: {redact_eval_output(f"{type(e).__name__}: {e}")[:250]}')
+
+
+class NemoWebFetch(BaseTool):
+    """WebFetch wrapper enforcing user site_filter (whitelist/blacklist) across initial URL and redirects."""
+    name: str = "web_fetch"
+    description: str = "Reads the supplied URL and returns page content; a fetched page is a read source, unlike search snippets."
+    parameters: ClassVar[dict] = {
+        "type": "object",
+        "properties": {
+            "url": {"type": "string"},
+            "max_chars": {"type": "integer", "description": "Truncate output (default 8000)."},
+        },
+        "required": ["url"],
+    }
+    risk: RiskLevel = RiskLevel.MODERATE
+    egress: bool = True
+    timeout: float = 30.0
+    root: Path | None = None
+    transport: Any = None
+
+    async def execute(self, url: str = "", max_chars: int = 8_000, **_: Any) -> ToolResult:
+        import httpx
+        from nanomuse.tools.base import int_arg
+        from nanomuse.tools.web import MAX_BODY_BYTES, MAX_REDIRECTS, USER_AGENT, _is_private_host, _to_text, host_of, read_capped
+        from app.site_filter import check_url_allowed
+
+        cur_url = str(url or "").strip()
+        if not cur_url:
+            return ToolResult.fail("empty url")
+        if not cur_url.lower().startswith(("http://", "https://")):
+            cur_url = "https://" + cur_url
+        if not host_of(cur_url):
+            return ToolResult.fail("invalid url")
+
+        allowed, reason = check_url_allowed(cur_url, root=self.root)
+        if not allowed:
+            return ToolResult.fail(reason)
+
+        max_chars = int_arg(max_chars, 8_000, 500, 60_000)
+        headers = {"User-Agent": USER_AGENT, "Accept-Language": "en,zh;q=0.8"}
+        try:
+            async with httpx.AsyncClient(
+                follow_redirects=False, timeout=self.timeout, headers=headers, transport=self.transport
+            ) as client:
+                resp = None
+                for _ in range(MAX_REDIRECTS + 1):
+                    allowed_hop, hop_reason = check_url_allowed(cur_url, root=self.root)
+                    if not allowed_hop:
+                        return ToolResult.fail(hop_reason)
+                    host = host_of(cur_url)
+                    if not host:
+                        raise PermissionError("invalid url")
+                    if await asyncio.to_thread(_is_private_host, host):
+                        raise PermissionError(f"refusing to fetch private/internal host '{host}'")
+                    r = await client.send(client.build_request("GET", cur_url), stream=True)
+                    try:
+                        if r.is_redirect and "location" in r.headers:
+                            cur_url = str(r.next_request.url) if r.next_request else str(r.headers["location"])
+                            allowed_next, next_reason = check_url_allowed(cur_url, root=self.root)
+                            if not allowed_next:
+                                return ToolResult.fail(next_reason)
+                            continue
+                        body = await read_capped(r, MAX_BODY_BYTES)
+                    finally:
+                        await r.aclose()
+                    kept = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in ("content-encoding", "content-length")]
+                    resp = httpx.Response(r.status_code, headers=kept, content=body, request=r.request)
+                    break
+                if resp is None:
+                    raise PermissionError(f"more than {MAX_REDIRECTS} redirects")
+        except PermissionError as exc:
+            return ToolResult.fail(str(exc))
+        except httpx.HTTPError as exc:
+            return ToolResult.fail(f"request failed: {exc}")
+        ctype = resp.headers.get("content-type", "")
+        text = await asyncio.to_thread(_to_text, resp, ctype)
+        if resp.status_code >= 400:
+            return ToolResult(output=text[:max_chars], error=f"HTTP {resp.status_code}")
+        if len(text) > max_chars:
+            text = text[:max_chars] + f"\n... [truncated, {len(text)} chars total]"
+        return ToolResult(output=f"URL: {resp.url}\nContent-Type: {ctype}\n\n{text}")
+
