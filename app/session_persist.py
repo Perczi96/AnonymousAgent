@@ -99,6 +99,44 @@ def resolve_workspace_path(
     return candidate
 
 
+_RAW_COOKIE_SESSION_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:cookie|set-cookie)[\"']?\s*[:=]\s*\S"
+    r"|\b(?:sessionid|phpsessid|jsessionid|connect\.sid|csrftoken|xsrf[-_]?token)[\"']?\s*[:=]\s*\S"
+    r"|\bsession[_-]?id\s*=\s*\S"
+    r")"
+)
+
+
+def _has_raw_cookie_or_session_pattern(content: Any) -> bool:
+    if not isinstance(content, str) or not content:
+        return False
+    return bool(_RAW_COOKIE_SESSION_RE.search(content))
+
+
+def _redact_dict_message(m: dict[str, Any], sensitive_ids: set[str] | None = None) -> dict[str, Any]:
+    meta_dict = m.get("meta") if isinstance(m.get("meta"), dict) else None
+    tcid = str(m.get("tool_call_id") or "")
+    content = m.get("content")
+    is_sensitive = bool(
+        m.get("sensitive")
+        or (meta_dict and meta_dict.get("sensitive"))
+        or (sensitive_ids and tcid and tcid in sensitive_ids)
+        or _has_raw_cookie_or_session_pattern(content)
+    )
+    if not is_sensitive:
+        return m
+    from app.redaction import redact_sensitive_session_output
+    out = dict(m)
+    if out.get("content") is not None:
+        out["content"] = redact_sensitive_session_output(out.get("content"), for_ui=False)
+    out["sensitive"] = True
+    meta_copy = dict(meta_dict) if meta_dict is not None else {}
+    meta_copy["sensitive"] = True
+    out["meta"] = meta_copy
+    return out
+
+
 def _dump_message(msg: Message, sensitive_ids: set[str] | None = None) -> dict[str, Any]:
     sanitize_text_tree(msg)
     try:
@@ -114,6 +152,7 @@ def _dump_message(msg: Message, sensitive_ids: set[str] | None = None) -> dict[s
             getattr(msg, "_nemo_sensitive_session_data", False)
             or (isinstance(dumped.get("meta"), dict) and dumped["meta"].get("sensitive"))
             or (sensitive_ids and tcid and tcid in sensitive_ids)
+            or _has_raw_cookie_or_session_pattern(dumped.get("content"))
         )
         if is_sensitive:
             from app.redaction import redact_sensitive_session_output
@@ -197,13 +236,7 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             if isinstance(m, Message):
                 messages.append(_dump_message(m, sensitive_ids=sensitive_ids))
             elif isinstance(m, dict):
-                if m.get("sensitive") or (isinstance(m.get("meta"), dict) and m["meta"].get("sensitive")) or (str(m.get("tool_call_id") or "") in sensitive_ids):
-                    from app.redaction import redact_sensitive_session_output
-                    m = dict(m)
-                    if m.get("content") is not None:
-                        m["content"] = redact_sensitive_session_output(m.get("content"), for_ui=False)
-                    m["sensitive"] = True
-                messages.append(m)
+                messages.append(_redact_dict_message(m, sensitive_ids=sensitive_ids))
         title = getattr(sess, "title", "") or ""
         if not title:
             # derive from first user message
@@ -249,7 +282,12 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "subagent_cards": getattr(sess, "subagent_cards", []) or [],
             "last_prompt_estimate": int(getattr(sess,"last_prompt_estimate",0) or 0),
             "messages": messages,
-            "archived_messages": [(_dump_message(m, sensitive_ids=sensitive_ids) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],
+            "archived_messages": [
+                _dump_message(m, sensitive_ids=sensitive_ids)
+                if isinstance(m, Message)
+                else (_redact_dict_message(m, sensitive_ids=sensitive_ids) if isinstance(m, dict) else m)
+                for m in (getattr(sess, "archived_messages", []) or [])
+            ],
         }
         clean_data = sanitize_text_tree(data)
         _robust_write_json(path, clean_data)

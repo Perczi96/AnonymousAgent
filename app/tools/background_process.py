@@ -152,6 +152,7 @@ def _status(rec):
         "started_at": rec["started_at"],
         "log": str(log_path),
         "log_size": log_size,
+        "sandbox_degraded": bool(rec.get("sandbox_degraded", False)),
     }
 
 
@@ -275,10 +276,30 @@ class BackgroundProcessTool(BaseTool):
                 env.setdefault("PYTHONUTF8", "1")
                 env.setdefault("PYTHONIOENCODING", "utf-8")
                 from app.platform_utils import build_windows_shell_argv, is_windows, win32_creationflags
+                from app.tools.bwrap_sandbox import DEGRADED_FALLBACK_MARKER
                 on_win = is_windows()
-                argv = build_windows_shell_argv(command) if on_win else [os.environ.get("SHELL") or "/bin/sh", "-lc", command]
-                if self.sandbox is not None and getattr(self.sandbox, "active", False):
-                    argv = self.sandbox.wrap(argv, network=False, cwd=self.workspace)
+                unboxed_argv = build_windows_shell_argv(command) if on_win else [os.environ.get("SHELL") or "/bin/sh", "-lc", command]
+                argv = unboxed_argv
+                is_workspace_mode = bool(getattr(self, "_workspace_mode", False))
+                requested_network = False
+                sandbox_boxed = False
+                if self.sandbox is not None and not on_win:
+                    if hasattr(self.sandbox, "can_wrap"):
+                        can_box = bool(self.sandbox.can_wrap(network=requested_network))
+                    else:
+                        can_box = bool(getattr(self.sandbox, "active", False))
+                    if can_box:
+                        try:
+                            wrapped = self.sandbox.wrap(unboxed_argv, network=requested_network, cwd=self.workspace)
+                            if wrapped and wrapped != unboxed_argv:
+                                argv = wrapped
+                                sandbox_boxed = True
+                            elif wrapped:
+                                argv = wrapped
+                        except Exception:
+                            argv = unboxed_argv
+                            sandbox_boxed = False
+                sandbox_degraded = bool(is_workspace_mode and not sandbox_boxed)
                 kwargs = {
                     "cwd": str(self.workspace),
                     "env": env,
@@ -294,7 +315,15 @@ class BackgroundProcessTool(BaseTool):
                         kwargs["creationflags"] = flags
                 else:
                     kwargs["start_new_session"] = True
-                p = subprocess.Popen(argv, **kwargs)
+                try:
+                    p = subprocess.Popen(argv, **kwargs)
+                except OSError:
+                    if not sandbox_boxed:
+                        raise
+                    argv = unboxed_argv
+                    sandbox_boxed = False
+                    sandbox_degraded = bool(is_workspace_mode)
+                    p = subprocess.Popen(argv, **kwargs)
                 pump = threading.Thread(
                     target=_pump_process_output,
                     args=(p.stdout, logfile, MAX_LOG_BYTES),
@@ -313,16 +342,25 @@ class BackgroundProcessTool(BaseTool):
                     "started_at": time.time(),
                     "log": logfile,
                     "max_log_bytes": MAX_LOG_BYTES,
+                    "sandbox_degraded": sandbox_degraded,
                 }
                 with _LOCK:
                     _PROCS[pid] = rec
-                return ToolResult(output=f"Uruchomiono proces {pid}; log: {logfile}")
+                start_out = f"Uruchomiono proces {pid}; log: {logfile}"
+                if sandbox_degraded:
+                    start_out = f"{start_out}\n{DEGRADED_FALLBACK_MARKER}"
+                return ToolResult(output=start_out)
             with _LOCK:
                 rec = _PROCS.get(id)
                 if not rec or (sid and rec.get("session_id") != sid):
                     return ToolResult.fail("Nieznany id procesu.")
                 if action == "status":
-                    return ToolResult(output=str(_status(rec)))
+                    st = _status(rec)
+                    status_out = str(st)
+                    if st.get("sandbox_degraded"):
+                        from app.tools.bwrap_sandbox import DEGRADED_FALLBACK_MARKER
+                        status_out = f"{status_out}\n{DEGRADED_FALLBACK_MARKER}"
+                    return ToolResult(output=status_out)
                 if action == "logs":
                     return ToolResult(output=_read_log_tail(rec["log"], log_lines))
                 if action == "stop":

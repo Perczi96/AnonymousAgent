@@ -926,7 +926,7 @@ class BrowserEvalJSTool(BaseTool):
             v = await _eval(sess, wrapped, frame_id=frame_id, timeout=max(1,min(float(timeout),30)))
             out_val = v if allow_storage_read else redact_eval_output(v)
             res = ToolResult(output=out_val if isinstance(out_val,str) else json.dumps(out_val,ensure_ascii=False,default=str))
-            if allow_storage_read and browser_eval_session_access_blocked(script):
+            if allow_storage_read:
                 object.__setattr__(res, "_nemo_sensitive_session_data", True)
             return res
         except Exception as e:
