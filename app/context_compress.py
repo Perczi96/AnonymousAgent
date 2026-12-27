@@ -167,6 +167,9 @@ def _recent_cut(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> int:
 def _redact_archived_message(m: Any) -> Any:
     """Return a copy of m with sensitive browser session/cookie content redacted before archiving."""
     copied = copy.deepcopy(m)
+    if isinstance(copied, dict):
+        from app.session_persist import _redact_dict_message
+        return _redact_dict_message(copied)
     is_sensitive = bool(
         getattr(m, "_nemo_sensitive_session_data", False)
         or getattr(copied, "_nemo_sensitive_session_data", False)

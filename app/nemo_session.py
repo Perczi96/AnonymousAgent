@@ -2299,7 +2299,14 @@ class NemoSession:
             pass
         try:
             from app.tools.background_process import BackgroundProcessTool
-            tools.add(BackgroundProcessTool(root=self.root, workspace=ws, sandbox=getattr(shell_tool, 'sandbox', None), session_id=str(getattr(self, 'session_id', '') or '')))
+            bg_tool = BackgroundProcessTool(
+                root=self.root,
+                workspace=ws,
+                sandbox=getattr(shell_tool, 'sandbox', None),
+                session_id=str(getattr(self, 'session_id', '') or ''),
+            )
+            object.__setattr__(bg_tool, "_workspace_mode", is_workspace_mode)
+            tools.add(bg_tool)
         except Exception:
             pass
         try:
@@ -3898,8 +3905,9 @@ class NemoSession:
                     is_sensitive_session = bool(getattr(result, "_nemo_sensitive_session_data", False))
                     if not is_sensitive_session and name == "browser_eval_js":
                         try:
+                            from app.tools.nemo_tools import _read_allow_session_storage_setting
                             from app.tools.network_tap import browser_eval_session_access_blocked
-                            if browser_eval_session_access_blocked(str((args or {}).get("script") or "")):
+                            if _read_allow_session_storage_setting(getattr(self, "root", None)) or browser_eval_session_access_blocked(str((args or {}).get("script") or "")):
                                 is_sensitive_session = True
                         except Exception:
                             pass
