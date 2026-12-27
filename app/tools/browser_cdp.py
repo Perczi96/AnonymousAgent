@@ -1089,6 +1089,9 @@ class BrowserOpenTab(BaseTool):
                 target["tab_index"] = next((i for i, tab in enumerate(live_tabs) if str(tab.get("id") or "") == target_id), target.get("tab_index"))
             title = str(target.get("title") or "(nowa karta)")
             cur = str(target.get("url") or url)
+            allowed_after, block_after = check_url_allowed(cur, root=self._root)
+            if not allowed_after:
+                return ToolResult.fail(block_after)
             low_url = cur.lower()
             warning = ""
             if low_url.startswith(("chrome-error://", "about:neterror", "about:certerror", "about:blank")) or not cur:
@@ -1126,9 +1129,9 @@ class BrowserNavigate(BaseTool):
             u = (url or "").strip()
             if not u:
                 return ToolResult.fail("Brak URL.")
-            if not re.match(r"^https?://|^about:", u, re.I):
+            from app.site_filter import _extract_scheme, check_url_allowed
+            if not _extract_scheme(u):
                 u = "https://" + u
-            from app.site_filter import check_url_allowed
             allowed, block_reason = check_url_allowed(u, root=self._root)
             if not allowed:
                 return ToolResult.fail(block_reason)
@@ -1145,6 +1148,9 @@ class BrowserNavigate(BaseTool):
                 meta = await _page_meta(sess)
                 return meta.get("title", ""), meta.get("url", u)
             title, cur = await mgr.with_page(tab_index, _go)
+            allowed_after, block_after = check_url_allowed(str(cur or u), root=self._root)
+            if not allowed_after:
+                return ToolResult.fail(block_after)
             return ToolResult(output=f"Przejdź do strony.\nTytuł: {title or '(bez tytułu)'}\nURL: {cur}")
         except Exception as e:
             msg = _exception_message(e)
@@ -1191,6 +1197,16 @@ class BrowserReadPage(BaseTool):
                 max_chars = 8000
             max_chars = max(500, min(20000, max_chars))
             mgr = get_browser_cdp_manager(self._app_port)
+            try:
+                cur_target = await mgr.get_target(tab_index)
+                cur_url = str((cur_target or {}).get("url") or "")
+            except Exception:
+                cur_url = ""
+            if cur_url:
+                from app.site_filter import check_url_allowed
+                allowed_cur, block_cur = check_url_allowed(cur_url, root=self._root)
+                if not allowed_cur:
+                    return ToolResult.fail(block_cur)
             async def _content_read_result(output: str) -> ToolResult:
                 text = str(output or "")
                 url = ""
@@ -1662,9 +1678,13 @@ class BrowserClick(BaseTool):
             if element_id is None and not (target or "").strip() and not (role or name or label):
                 return ToolResult.fail("Podaj element_id, target lub role/name/label.")
             mgr = get_browser_cdp_manager(self._app_port)
+            from app.site_filter import check_url_allowed
             async def _do(sess, target_obj):
                 await _ensure_runtime(sess)
                 before = await _page_snapshot(sess)
+                allowed_before, block_before = check_url_allowed(str(before.get("url") or target_obj.get("url") or ""), root=self._root)
+                if not allowed_before:
+                    return before, before, False, "", None, None, "site_filter_blocked", {"reason": block_before}
                 # Initialize the frame for every click path; semantic resolution may refine it later.
                 action_frame = frame_id
                 if element_id is not None:
@@ -1706,10 +1726,14 @@ class BrowserClick(BaseTool):
                     if action_frame:ep["contextId"]=await _frame_context(sess,action_frame)
                     rr=await sess.call("Runtime.evaluate",ep,timeout=4);state=((rr.get("result") or {}).get("value"))
                 except Exception:pass
-                changed = (before.get("url") != after.get("url")) or (before.get("title") != after.get("title"))
                 changed = before.get("url") != after.get("url") or before.get("title") != after.get("title")
                 return before, after, changed, selector, state, before_state, method, actionability
             before, after, changed, selector, state, before_state, method, actionability = await mgr.with_page(tab_index, _do)
+            if method == "site_filter_blocked":
+                return ToolResult.fail(str(actionability.get("reason") or "site_filter_blocked"))
+            allowed_after, block_after = check_url_allowed(str(after.get("url") or ""), root=self._root)
+            if not allowed_after:
+                return ToolResult.fail(block_after)
             who = (f"element_id={element_id}, frame_id={frame_id}" if frame_id else f"element_id={element_id}") if element_id is not None else f"target={target!r}"
             if method == "blocked":
                 return ToolResult.fail("Klik przerwany — element zasłonięty: "+json.dumps(actionability.get("obscured_by"),ensure_ascii=False)+". Najpierw rozpoznaj zasłonę i jej kontrolkę.")
@@ -1790,12 +1814,16 @@ class BrowserType(BaseTool):
             if element_id is None and not (target or "").strip() and not (role or name or label):
                 return ToolResult.fail("Podaj element_id, target lub role/name/label.")
             mgr = get_browser_cdp_manager(self._app_port)
+            from app.site_filter import check_url_allowed
             async def _do(sess, target_obj):
                 await _ensure_runtime(sess)
+                before=await _page_snapshot(sess)
+                allowed_before, block_before = check_url_allowed(str(before.get("url") or target_obj.get("url") or ""), root=self._root)
+                if not allowed_before:
+                    return "site_filter_blocked", before, {"url": "", "title": block_before}
                 prepared_id = await _prepare_browser_element_id(sess, mgr, target_obj, element_id, frame_id) if element_id is not None else None
                 selector = await _resolve_target(sess, target, prepared_id, frame_id, role, name, label, exact)
                 selector,action_frame=_unwrap_semantic_frame(selector,frame_id)
-                before=await _page_snapshot(sess)
                 actionability=await _actionability(sess, selector, action_frame)
                 if not actionability.get("ok"): raise RuntimeError("Pole nie jest gotowe: "+json.dumps(actionability,ensure_ascii=False))
                 mode = await _type_into(sess, selector, str(text), bool(clear_first), action_frame)
@@ -1810,6 +1838,11 @@ class BrowserType(BaseTool):
                 after=await _page_snapshot(sess)
                 return mode, before, after
             mode, before, after = await mgr.with_page(tab_index, _do)
+            if mode == "site_filter_blocked":
+                return ToolResult.fail(str(after.get("title") or "site_filter_blocked"))
+            allowed_after, block_after = check_url_allowed(str(after.get("url") or ""), root=self._root)
+            if not allowed_after:
+                return ToolResult.fail(block_after)
             who = f"element_id={element_id}" if element_id is not None else f"target={target!r}"
             return ToolResult(output=f"Wpisano tekst ({mode}) w {who}.\nAktualny URL: {after.get('url','')}\nTytuł: {after.get('title','') or '(bez tytułu)'}\n"+await _delta(before,after))
         except Exception as e:
@@ -1830,8 +1863,12 @@ class BrowserFillForm(BaseTool):
         try:
             if not fields:return ToolResult.fail("Lista fields jest pusta.")
             mgr=get_browser_cdp_manager(self._app_port)
+            from app.site_filter import check_url_allowed
             async def _do(sess,target):
                 await _ensure_runtime(sess);before=await _page_snapshot(sess);rows=[]
+                allowed_before, block_before = check_url_allowed(str(before.get("url") or target.get("url") or ""), root=self._root)
+                if not allowed_before:
+                    return [], "site_filter_blocked", before, {"url": "", "title": block_before}
                 for i,f in enumerate(fields,1):
                     try:
                         field_id = await _prepare_browser_element_id(sess, mgr, target, f.get('element_id'), frame_id) if f.get('element_id') is not None else None
@@ -1871,6 +1908,11 @@ class BrowserFillForm(BaseTool):
                 await _settle_page(sess,1000);after=await _page_snapshot(sess)
                 return rows,submit_result,before,after
             rows,sres,before,after=await mgr.with_page(tab_index,_do)
+            if sres == "site_filter_blocked":
+                return ToolResult.fail(str(after.get("title") or "site_filter_blocked"))
+            allowed_after, block_after = check_url_allowed(str(after.get("url") or ""), root=self._root)
+            if not allowed_after:
+                return ToolResult.fail(block_after)
             summary='\n'.join([f"Pole {r['field']}: {'OK' if r['ok'] else 'BŁĄD'}"+(f" ({r.get('value')})" if r.get('ok') else f" — {r.get('error')}") for r in rows])
             return ToolResult(output="browser_fill_form:\n"+summary+(f"\nsubmit: {sres}" if submit else '')+"\n"+await _delta(before,after))
         except Exception as e:return ToolResult.fail('browser_fill_form: '+_exception_message(e))
@@ -2434,6 +2476,10 @@ class BrowserGoBack(BaseTool):
                 after = await _page_meta(sess)
                 return before, after
             before, after = await mgr.with_page(tab_index, _do)
+            from app.site_filter import check_url_allowed
+            allowed_after, block_after = check_url_allowed(str(after.get("url") or ""), root=self._root)
+            if not allowed_after:
+                return ToolResult.fail(block_after)
             return ToolResult(output=f"Wrócono. URL: {after.get('url','')}\nTytuł: {after.get('title','') or '(bez tytułu)'}")
         except Exception as e:
             msg = _exception_message(e)

@@ -82,8 +82,15 @@ def normalize_site_filter(raw: Any, *, strict: bool = False) -> dict[str, Any]:
     domains: list[str] = []
     seen: set[str] = set()
     for entry in items:
+        raw_entry = str(entry or "").strip()
+        if not raw_entry or raw_entry.startswith("#"):
+            continue
         norm = normalize_domain(entry)
-        if norm and norm not in seen:
+        if not norm:
+            if strict:
+                raise ValueError(f"Nieprawidłowa domena w site_filter.domains: {raw_entry[:80]!r}.")
+            continue
+        if norm not in seen:
             seen.add(norm)
             domains.append(norm)
     return {"mode": mode, "domains": domains}
@@ -154,25 +161,56 @@ def domain_matches(host: str, rule_domain: str) -> bool:
     return h == d or h.endswith("." + d)
 
 
-def format_blocked_message(host: str, mode: str, *, lang: str = "pl", empty_whitelist: bool = False) -> str:
+_DANGEROUS_SCHEMES = frozenset({"file", "chrome", "data", "javascript", "view-source"})
+
+
+def _extract_scheme(url: str) -> str:
+    raw = str(url or "").strip().lower()
+    if not raw:
+        return ""
+    if raw == "about:blank":
+        return "about:blank"
+    m = re.match(r"^([a-z][a-z0-9+.-]*):", raw)
+    if not m:
+        return ""
+    scheme = m.group(1)
+    # Disambiguate host:port (e.g. "localhost:8000" or "example.com:8080/path") from URL schemes.
+    after = raw[len(scheme) + 1:]
+    if not after.startswith("//") and re.match(r"^\d+(?:[/?#]|$)", after):
+        return ""
+    return scheme
+
+
+def format_blocked_message(
+    target: str,
+    mode: str,
+    *,
+    lang: str = "pl",
+    empty_whitelist: bool = False,
+    scheme_blocked: bool = False,
+) -> str:
     """Return a classified site_filter_blocked error message in PL or EN."""
+    if scheme_blocked:
+        if lang == "en":
+            return f"site_filter_blocked: URL scheme '{target}' is blocked by the site filter ({mode})."
+        return f"site_filter_blocked: Schemat URL '{target}' jest zablokowany przez filtr stron użytkownika ({mode})."
     if lang == "en":
         if empty_whitelist:
             return (
-                f"site_filter_blocked: Navigation to '{host}' was blocked because the site filter "
+                f"site_filter_blocked: Navigation to '{target}' was blocked because the site filter "
                 "is in whitelist mode and the allowed domain list is empty."
             )
         if mode == "blacklist":
-            return f"site_filter_blocked: Domain '{host}' is blocked by the user's blacklist filter."
-        return f"site_filter_blocked: Domain '{host}' is not on the user's allowed whitelist."
+            return f"site_filter_blocked: Domain '{target}' is blocked by the user's blacklist filter."
+        return f"site_filter_blocked: Domain '{target}' is not on the user's allowed whitelist."
     if empty_whitelist:
         return (
-            f"site_filter_blocked: Dostęp do domeny '{host}' został zablokowany — "
+            f"site_filter_blocked: Dostęp do domeny '{target}' został zablokowany — "
             "filtr stron jest w trybie białej listy (whitelist), ale lista domen jest pusta."
         )
     if mode == "blacklist":
-        return f"site_filter_blocked: Domena '{host}' jest zablokowana na czarnej liście użytkownika (blacklist)."
-    return f"site_filter_blocked: Domena '{host}' nie znajduje się na białej liście użytkownika (whitelist)."
+        return f"site_filter_blocked: Domena '{target}' jest zablokowana na czarnej liście użytkownika (blacklist)."
+    return f"site_filter_blocked: Domena '{target}' nie znajduje się na białej liście użytkownika (whitelist)."
 
 
 def check_url_allowed(
@@ -187,11 +225,25 @@ def check_url_allowed(
     mode = cfg["mode"]
     if mode == "off":
         return True, ""
-    host = extract_host(url)
+    raw = str(url or "").strip()
+    if not raw:
+        return True, ""
+    ui_lang = _load_ui_language(root, lang)
+    scheme = _extract_scheme(raw)
+    if scheme == "about:blank":
+        return True, ""
+    if mode == "whitelist":
+        if scheme and scheme not in ("http", "https"):
+            return False, format_blocked_message(f"{scheme}:", mode, lang=ui_lang, scheme_blocked=True)
+    elif mode == "blacklist":
+        if scheme in _DANGEROUS_SCHEMES:
+            return False, format_blocked_message(f"{scheme}:", mode, lang=ui_lang, scheme_blocked=True)
+    host = extract_host(raw)
     if not host:
+        if mode == "whitelist":
+            return False, format_blocked_message(scheme + ":" if scheme else raw[:64], mode, lang=ui_lang, scheme_blocked=True)
         return True, ""
     domains = cfg["domains"]
-    ui_lang = _load_ui_language(root, lang)
     matched = any(domain_matches(host, d) for d in domains)
     if mode == "blacklist":
         if matched:

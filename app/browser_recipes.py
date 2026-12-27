@@ -295,16 +295,25 @@ class BrowserEngineAdapter:
 
     async def evaluate(self, declaration: str, args: dict[str, Any] | None = None, timeout: float = 10) -> Any:
         from app.tools.browser_cdp import _is_protected_url
+        from app.site_filter import check_url_allowed
         if self.engine == "bidi":
             _m, client, target, cid = await self._bidi()
-            if _is_protected_url(str(target.get("url") or ""), self.app_port):
+            cur_url = str(target.get("url") or "")
+            if _is_protected_url(cur_url, self.app_port):
                 raise RuntimeError("Nie można wykonywać przepisu na karcie interfejsu Nemo.")
+            allowed, block_reason = check_url_allowed(cur_url, root=self.root)
+            if not allowed:
+                raise RuntimeError(block_reason)
             raw = json.dumps(args or {}, ensure_ascii=False, separators=(",", ":"))
             return await client.call_function(cid, "function(raw){const args=JSON.parse(raw); return (" + declaration + ")(args);}", args=[raw], timeout=timeout)
         manager, _target = await self._cdp()
         async def run(sess, target):
-            if _is_protected_url(str(target.get("url") or ""), self.app_port):
+            cur_url = str(target.get("url") or "")
+            if _is_protected_url(cur_url, self.app_port):
                 raise RuntimeError("Nie można wykonywać przepisu na karcie interfejsu Nemo.")
+            allowed, block_reason = check_url_allowed(cur_url, root=self.root)
+            if not allowed:
+                raise RuntimeError(block_reason)
             raw = json.dumps(args or {}, ensure_ascii=False, separators=(",", ":"))
             expr = "(" + declaration + ")( " + raw + " )"
             response = await sess.call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True, "userGesture": True}, timeout=timeout)
@@ -318,17 +327,29 @@ class BrowserEngineAdapter:
         return await manager.with_page(self.tab_index, run)
 
     async def navigate(self, url: str) -> None:
+        from app.site_filter import check_url_allowed
         target_url = scrub_url(url)
+        allowed, block_reason = check_url_allowed(target_url, root=self.root)
+        if not allowed:
+            raise RuntimeError(block_reason)
         if self.engine == "bidi":
             manager, client, target, cid = await self._bidi()
             await client.command("browsingContext.navigate", {"context": cid, "url": target_url, "wait": "complete"}, timeout=65 if ".onion" in target_url else 40)
             await manager.refresh_contexts()
+            after_url = await self.current_url()
+            allowed_after, block_after = check_url_allowed(after_url, root=self.root)
+            if not allowed_after:
+                raise RuntimeError(block_after)
             return
         manager, target = await self._cdp()
         async def run(sess, _target):
             await sess.call("Page.navigate", {"url": target_url}, timeout=15)
-            from app.tools.browser_cdp import _wait_dom_ready
+            from app.tools.browser_cdp import _page_meta, _wait_dom_ready
             await _wait_dom_ready(sess, 20)
+            meta = await _page_meta(sess)
+            allowed_after, block_after = check_url_allowed(str(meta.get("url") or target_url), root=self.root)
+            if not allowed_after:
+                raise RuntimeError(block_after)
             return True
         await manager.with_page(self.tab_index, run)
 

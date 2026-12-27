@@ -12,6 +12,7 @@ import app.tools.browser_window_guard as guard
 
 
 def test_x11_minimized_detection_handles_hidden_and_icccm_iconic(monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":99")
     outputs = [
         "_NET_WM_STATE(ATOM) = _NET_WM_STATE_HIDDEN, _NET_WM_STATE_BELOW\nWM_STATE(WM_STATE): window state: Iconic",
         "_NET_WM_STATE(ATOM) = _NET_WM_STATE_BELOW\nWM_STATE(WM_STATE): window state: Normal",
@@ -22,6 +23,7 @@ def test_x11_minimized_detection_handles_hidden_and_icccm_iconic(monkeypatch):
 
 
 def test_x11_background_restore_maps_worker_below_without_focus_steal(monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":99")
     calls = []
     states = iter([True, False])
     active = iter(["0xA", "0xA"])
