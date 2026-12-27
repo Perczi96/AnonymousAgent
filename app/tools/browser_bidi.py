@@ -1466,6 +1466,20 @@ function(s){
                     try:
                         inf=await self._find(c,cid,target=str(kw["submit"]),role="button");await self._pointer(c,cid,inf["x"],inf["y"])
                     except Exception as exc: rows.append("submit: "+_exception_message(exc)[:120])
+                # Filling fields can itself trigger navigation (for example, onchange);
+                # submit can also redirect. Check the final URL after either path.
+                await asyncio.sleep(.25)
+                after_url = ""
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or "")
+                except Exception:
+                    pass
+                if after_url:
+                    allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                    if not allowed_after:
+                        await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                        return ToolResult.fail(block_after)
                 after=await self._body_text(c,cid)
                 return ToolResult(output="browser_fill_form:\n"+"\n".join(rows)+"\n"+self._delta(before,after)+self._prompt_note(c))
             if tool_name == "browser_screenshot":

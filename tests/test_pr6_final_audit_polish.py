@@ -418,6 +418,56 @@ def test_bidi_evacuates_tab_on_blocked_redirect_click_and_go_back(tmp_path: Path
         assert any(c.get("url") == "about:blank" for c in evac_calls)
 
 
+@pytest.mark.parametrize("evacuation_fails", [False, True])
+def test_bidi_fill_form_evacuates_blocked_submit_redirect(tmp_path: Path, evacuation_fails: bool):
+    _write_blacklist(tmp_path, "evil.example")
+
+    evac_calls: list[dict] = []
+
+    async def fake_cmd(method, params=None, timeout=None):
+        if method == "browsingContext.navigate" and (params or {}).get("url") == "about:blank":
+            evac_calls.append(dict(params or {}))
+            if evacuation_fails:
+                raise RuntimeError("about:blank navigation failed")
+        return {}
+
+    fake_client = SimpleNamespace(
+        command=AsyncMock(side_effect=fake_cmd),
+        call_function=AsyncMock(return_value={"url": "https://evil.example/after-submit"}),
+    )
+    fake_mgr = SimpleNamespace(
+        snapshots={},
+        fingerprints={},
+        fingerprint_history={},
+        revisions={},
+        _last_url={},
+        ensure_active_context=AsyncMock(),
+        close_tab=AsyncMock(),
+    )
+    disp = BiDiDispatcher(root=tmp_path, workspace=tmp_path / "workspace")
+    target = {"id": "cid-fill-1", "tab_index": 3, "url": "https://allowed.example/form"}
+    fields = [{"target": "#email", "value": "test@example.com", "type": "text"}]
+
+    with patch("app.tools.browser_bidi._config", return_value={"engine": "bidi", "port": 9223, "kind": "firefox"}), \
+         patch("app.tools.browser_bidi.get_manager", return_value=fake_mgr), \
+         patch.object(disp, "_state", AsyncMock(return_value=(fake_mgr, fake_client, target, "cid-fill-1"))), \
+         patch.object(disp, "_body_text", AsyncMock(return_value="form body")), \
+         patch.object(disp, "_find", AsyncMock(return_value={"x": 10, "y": 10, "w": 20, "h": 20, "tag": "input", "type": "text"})), \
+         patch.object(disp, "_pointer", AsyncMock()), \
+         patch.object(disp, "_key", AsyncMock()), \
+         patch.object(disp, "_type_text", AsyncMock()):
+        result = _run(disp.execute("browser_fill_form", fields=fields, submit=True))
+
+    assert not result.ok and "site_filter_blocked" in result.error
+    assert record_tool_error(SimpleNamespace(), "browser_fill_form", {"fields": fields, "submit": True}, result.error).retryable is False
+    assert any(call.get("url") == "about:blank" for call in evac_calls)
+    if evacuation_fails:
+        fake_mgr.close_tab.assert_awaited_once_with(3)
+    else:
+        fake_mgr.close_tab.assert_not_awaited()
+        assert fake_mgr._last_url["cid-fill-1"] == "about:blank"
+
+
 def test_remaining_cdp_tools_block_existing_tab_without_executing(tmp_path: Path):
     _write_blacklist(tmp_path, "evil.example")
     dummy_file = tmp_path / "upload.txt"
