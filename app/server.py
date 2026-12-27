@@ -843,7 +843,7 @@ def _nuclei_config_read() -> dict[str, Any]:
 
 
 def _verify_nuclei_binary(candidate: Path) -> tuple[bool, str]:
-    """Verify binary filename is nuclei/nuclei.exe and responds to -version."""
+    """Verify binary filename is nuclei/nuclei.exe and responds to -version with a real Nuclei signature."""
     import subprocess
     if candidate.name.lower() not in {"nuclei", "nuclei.exe"}:
         return False, "Nazwa pliku binarki musi być 'nuclei' lub 'nuclei.exe'."
@@ -858,12 +858,102 @@ def _verify_nuclei_binary(candidate: Path) -> tuple[bool, str]:
         )
     except Exception as exc:
         return False, f"Nie udało się uruchomić binarki Nuclei (-version): {type(exc).__name__}"
+    if proc.returncode != 0:
+        return False, "Podany plik nie odpowiada poprawnie na flagę -version (kod wyjścia != 0)."
     output = (str(proc.stdout or "") + "\n" + str(proc.stderr or "")).lower()
-    if proc.returncode != 0 and "nuclei" not in output:
-        return False, "Podany plik nie odpowiada poprawnie na flagę -version."
-    if "nuclei" not in output and "version" not in output:
-        return False, "Podany plik nie wygląda na binarkę Nuclei."
+    has_brand = ("nuclei engine version" in output) or ("projectdiscovery" in output and "nuclei" in output)
+    has_semver = bool(re.search(r"\bv?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\b", output))
+    if not (has_brand and has_semver):
+        return False, "Podany plik nie zwraca poprawnej sygnatury wersji Nuclei."
     return True, ""
+
+
+def _safe_api_error(exc: BaseException | str, limit: int = 400) -> str:
+    """Redact potential secrets/credentials before returning error strings from HTTP endpoints."""
+    from app.redaction import redact_text
+    if isinstance(exc, BaseException):
+        raw = str(exc)
+    else:
+        raw = str(exc or "")
+    return redact_text(raw, limit=limit)
+
+
+def _accepts_gzip(accept_encoding: str) -> bool:
+    """Parse HTTP Accept-Encoding header with q-weights; respect gzip;q=0 and *;q=0."""
+    raw = str(accept_encoding or "").strip().lower()
+    if not raw:
+        return False
+    gzip_q: float | None = None
+    wildcard_q: float | None = None
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        pieces = [p.strip() for p in item.split(";")]
+        coding = pieces[0]
+        q_val = 1.0
+        for param in pieces[1:]:
+            if param.startswith("q="):
+                try:
+                    q_val = float(param[2:].strip())
+                except ValueError:
+                    q_val = 0.0
+                break
+        if q_val < 0.0:
+            q_val = 0.0
+        if coding == "gzip":
+            gzip_q = q_val
+        elif coding == "*":
+            wildcard_q = q_val
+    if gzip_q is not None:
+        return gzip_q > 0.0
+    if wildcard_q is not None:
+        return wildcard_q > 0.0
+    return False
+
+
+def _merge_vary_accept_encoding(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+    vary_vals: list[str] = []
+    other: list[tuple[bytes, bytes]] = []
+    for k, v in headers:
+        if k.lower() == b"vary":
+            for token in v.decode("latin-1", errors="ignore").split(","):
+                t = token.strip()
+                if t and t.lower() not in {x.lower() for x in vary_vals}:
+                    vary_vals.append(t)
+        else:
+            other.append((k, v))
+    if "accept-encoding" not in {x.lower() for x in vary_vals}:
+        vary_vals.append("Accept-Encoding")
+    other.append((b"vary", ", ".join(vary_vals).encode("latin-1")))
+    return other
+
+
+def _weaken_etag_for_gzip(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+    out: list[tuple[bytes, bytes]] = []
+    for k, v in headers:
+        if k.lower() == b"etag":
+            raw = v.decode("latin-1", errors="ignore").strip()
+            if raw.startswith("W/") or raw.startswith("w/"):
+                inner = raw[2:].strip()
+                if inner.startswith('"') and inner.endswith('"') and len(inner) >= 2:
+                    tag = inner[1:-1]
+                    if not tag.endswith("-gzip"):
+                        raw = f'W/"{tag}-gzip"'
+                    else:
+                        raw = f'W/"{tag}"'
+                else:
+                    raw = f"W/{inner}"
+            elif raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+                tag = raw[1:-1]
+                raw = f'W/"{tag}-gzip"'
+            else:
+                raw = f'W/"{raw}-gzip"'
+            out.append((k, raw.encode("latin-1")))
+        else:
+            out.append((k, v))
+    return out
+
 
 _DESKTOP_CONFIG_PATH = ROOT / "data" / "virtual_desktop.json"
 def _desktop_config_read() -> dict[str, Any]:
@@ -909,7 +999,7 @@ _GZIP_MIN_BYTES = 1024
 
 
 class GZipSSEBypassMiddleware:
-    """GZip compressible text responses >= 1024 B; strictly pass SSE streams unbuffered."""
+    """GZip compressible text responses >= 1024 B; strictly pass SSE/Range/206 unbuffered."""
 
     def __init__(self, app, min_size: int = _GZIP_MIN_BYTES):
         self.app = app
@@ -923,8 +1013,9 @@ class GZipSSEBypassMiddleware:
         path = str(scope.get("path") or "")
         query_raw = scope.get("query_string") or b""
         is_versioned_static = path.startswith("/static/") and (b"v=" in query_raw)
-        accept_enc = _scope_header(scope, b"accept-encoding").lower()
-        wants_gzip = "gzip" in accept_enc
+        accept_enc = _scope_header(scope, b"accept-encoding")
+        has_range_req = bool(_scope_header(scope, b"range").strip())
+        wants_gzip = _accepts_gzip(accept_enc) and not has_range_req
         method = str(scope.get("method") or "GET").upper()
         can_compress_method = method in {"GET", "POST"}
 
@@ -932,8 +1023,8 @@ class GZipSSEBypassMiddleware:
         passthrough = False
         body_parts: list[bytes] = []
 
-        def _apply_static_cache(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
-            if not is_versioned_static:
+        def _apply_static_cache(headers: list[tuple[bytes, bytes]], status: int) -> list[tuple[bytes, bytes]]:
+            if not is_versioned_static or status not in (200, 304):
                 return headers
             filtered = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
             filtered.append((b"cache-control", b"public, max-age=31536000, immutable"))
@@ -943,22 +1034,26 @@ class GZipSSEBypassMiddleware:
             nonlocal start_message, passthrough
             msg_type = message.get("type")
             if msg_type == "http.response.start":
-                raw_headers = list(message.get("headers") or [])
-                raw_headers = _apply_static_cache(raw_headers)
                 status = int(message.get("status") or 200)
+                raw_headers = list(message.get("headers") or [])
+                raw_headers = _apply_static_cache(raw_headers, status)
                 ctype = b""
                 cenc = b""
+                has_content_range = False
                 for k, v in raw_headers:
                     kl = k.lower()
                     if kl == b"content-type":
                         ctype = v.lower()
                     elif kl == b"content-encoding":
                         cenc = v.lower()
+                    elif kl == b"content-range":
+                        has_content_range = True
                 is_sse = b"text/event-stream" in ctype
                 compressible = (
                     wants_gzip
                     and can_compress_method
-                    and status in (200, 201, 206)
+                    and status in (200, 201)
+                    and not has_content_range
                     and not is_sse
                     and not cenc
                     and any(t in ctype for t in _GZIP_CONTENT_TYPES)
@@ -991,8 +1086,8 @@ class GZipSSEBypassMiddleware:
                         headers = [(k, v) for k, v in headers if k.lower() not in (b"content-length", b"content-encoding")]
                         headers.append((b"content-encoding", b"gzip"))
                         headers.append((b"content-length", str(len(compressed)).encode("ascii")))
-                        if not any(k.lower() == b"vary" for k, _ in headers):
-                            headers.append((b"vary", b"Accept-Encoding"))
+                        headers = _merge_vary_accept_encoding(headers)
+                        headers = _weaken_etag_for_gzip(headers)
                         start_message["headers"] = headers
                         await send(start_message)
                         await send({"type": "http.response.body", "body": compressed, "more_body": False})
@@ -1213,6 +1308,7 @@ def create_app() -> FastAPI:
         data.setdefault("subagent_max_steps", 8)
         data.setdefault("subagent_default_mode", "research")
         data.setdefault("subagent_model", "")
+        data.setdefault("enable_clipboard_tool", False)
         raw_profiles=settings_store.data.get("provider_profiles") or {}
         safe_profiles=data.get("provider_profiles") or {}
         for pid, raw_profile in raw_profiles.items():
@@ -1263,6 +1359,8 @@ def create_app() -> FastAPI:
                 if mode not in ("app", "tab"):
                     return JSONResponse({"ok": False, "error": "ui_window_mode musi mieć wartość app albo tab."}, status_code=400)
                 settings_store.data["ui_window_mode"] = mode
+            if "enable_clipboard_tool" in body:
+                settings_store.data["enable_clipboard_tool"] = bool(body.get("enable_clipboard_tool"))
             if "browser_engine" in body and str(body.get("browser_engine") or "cdp").lower() not in {"cdp", "bidi"}:
                 return JSONResponse({"ok": False, "error": "browser_engine musi mieć wartość cdp albo bidi."}, status_code=400)
             if "browser_bidi_browser" in body and str(body.get("browser_bidi_browser") or "firefox").lower() not in {"tor", "firefox"}:
@@ -1552,7 +1650,7 @@ def create_app() -> FastAPI:
         try: body = await req.json()
         except Exception: body = {}
         try: rule = learning_store.approve(proposal_id, body if isinstance(body, dict) else {})
-        except ValueError as exc: return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except ValueError as exc: return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=400)
         if not rule: return JSONResponse({"ok": False, "error": "proposal_not_found"}, status_code=404)
         return {"ok": True, "rule": rule}
 
@@ -1567,7 +1665,7 @@ def create_app() -> FastAPI:
         except Exception: body = {}
         if not isinstance(body, dict): return JSONResponse({"ok": False, "error": "invalid_body"}, status_code=400)
         try: rule = learning_store.update_rule(rule_id, body)
-        except ValueError as exc: return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except ValueError as exc: return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=400)
         if not rule: return JSONResponse({"ok": False, "error": "rule_not_found"}, status_code=404)
         return {"ok": True, "rule": rule}
 
@@ -1613,7 +1711,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 240)}, status_code=400)
 
     @app.post("/api/recipes")
     async def save_browser_recipe(req: Request):
@@ -1624,7 +1722,7 @@ def create_app() -> FastAPI:
             saved = RecipeStore(ROOT).save(recipe)
             return {"ok": True, "recipe": saved}
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=400)
 
     @app.post("/api/recipes/{recipe_id}/run")
     async def run_browser_recipe(recipe_id: str, req: Request):
@@ -1646,7 +1744,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:260]}"}, status_code=400)
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {_safe_api_error(exc, 260)}"}, status_code=400)
 
     @app.delete("/api/recipes/{recipe_id}")
     async def delete_browser_recipe(recipe_id: str):
@@ -1655,7 +1753,7 @@ def create_app() -> FastAPI:
             deleted = RecipeStore(ROOT).delete(recipe_id)
             return {"ok": True, "deleted": deleted, "recipe_id": recipe_id}
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 240)}, status_code=400)
 
     @app.get("/api/session/{session_id}")
     async def get_session(session_id: str):
@@ -1814,7 +1912,7 @@ def create_app() -> FastAPI:
         try:
             applied = set_session_access_mode(sid, mode)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_api_error(exc)}
         return {"ok": True, "access_mode": applied}
 
     @app.post("/api/thinking")
@@ -1842,7 +1940,7 @@ def create_app() -> FastAPI:
                 settings_store.save()
             except Exception:
                 pass
-            return JSONResponse({"ok": False, "error": f"Nie udało się zapisać poziomu myślenia: {type(exc).__name__}: {exc}"}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(f"Nie udało się zapisać poziomu myślenia: {type(exc).__name__}: {exc}")}, status_code=500)
 
     @app.post("/api/session/thinking")
     async def set_thinking(req: Request):
@@ -1852,7 +1950,7 @@ def create_app() -> FastAPI:
         try:
             applied = set_session_thinking_level(sid, level)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_api_error(exc)}
         return {"ok": True, "thinking_level": applied}
 
     @app.post("/api/session/exact")
@@ -2121,7 +2219,7 @@ def create_app() -> FastAPI:
             try:a=await asyncio.to_thread(prepare_upload,ROOT,sid,f.filename or "plik",raw,f.content_type or "",getattr(sess,"workspace_dir_name",None))
             except Exception as e:
                 rollback_uploads()
-                return JSONResponse({"ok":False,"error":str(e)},status_code=400)
+                return JSONResponse({"ok":False,"error":_safe_api_error(e)},status_code=400)
             prepared.append(a);sess.attachments.append(a);out.append({k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text","text_chars","workspace_rel_path")})
         sess.save(touch=False)
         return {"ok":True,"session_id":sid,"attachments":out}
@@ -2168,7 +2266,7 @@ def create_app() -> FastAPI:
             a={"id":"vision-test","name":"test-1x1.png","kind":"image","path":test_path,"owner_session_id":sid}
             _,_,label=await analyze_images(ROOT,test_settings,(settings.get("llm") or {}),[a],"Odpowiedz tylko: TEST OK",mode="dedicated")
             return {"ok":True,"model":label}
-        except Exception as e:return {"ok":False,"error":str(e)[:600]}
+        except Exception as e:return {"ok":False,"error":_safe_api_error(e, 600)}
         finally:
             try:Path(test_path).unlink(missing_ok=True)
             except Exception:pass
@@ -2250,7 +2348,7 @@ def create_app() -> FastAPI:
                     from app.error_utils import sanitize_error
                     try:
                         await asyncio.to_thread(_record_run_analytics, sess, sid, plan_message_start, plan_started,
-                                                {"error": True, "error_text": str(e), "exception_name": type(e).__name__},
+                                                {"error": True, "error_text": _safe_api_error(e, 900), "exception_name": type(e).__name__},
                                                 None, True, type(e).__name__, 1)
                     except Exception:
                         pass
@@ -2498,7 +2596,7 @@ def create_app() -> FastAPI:
             q.append(text)
         except Exception as e:
             _log_http_exception("POST /api/session/inject", e)
-            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(f"{type(e).__name__}: {e}")}, status_code=500)
         return {"ok": True}
 
     @app.post("/api/heartbeat")
@@ -2575,7 +2673,7 @@ def create_app() -> FastAPI:
             app_port = _runtime_local_app_port()
             return await browser_status_engine(app_port=app_port)
         except Exception as e:
-            return {"connected": False, "tabs": 0, "work_tabs": 0, "error": str(e)}
+            return {"connected": False, "tabs": 0, "work_tabs": 0, "error": _safe_api_error(e)}
 
     @app.post("/api/browser/new_tab")
     async def browser_new_tab(req: Request):
@@ -2590,7 +2688,7 @@ def create_app() -> FastAPI:
             return await browser_new_tab_engine(url=url, app_port=app_port)
         except Exception as e:
             _log_http_exception("POST /api/browser/new_tab", e)
-            return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(e)}, status_code=500)
 
     @app.post("/api/browser/focus-active-tab")
     async def browser_focus_active_tab_endpoint():
@@ -2602,7 +2700,7 @@ def create_app() -> FastAPI:
             return JSONResponse(result, status_code=200 if result.get("ok") else 409)
         except Exception as exc:
             _log_http_exception("POST /api/browser/focus-active-tab", exc)
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=500)
 
     @app.get("/api/browser/screenshot")
     async def browser_screenshot_endpoint(tab_index: int | None = None, quality: int = 55, full_page: bool = False):
@@ -2611,7 +2709,7 @@ def create_app() -> FastAPI:
             app_port = _runtime_local_app_port()
             return await browser_screenshot_engine(app_port=app_port, tab_index=tab_index, quality=quality, full_page=full_page)
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": _safe_api_error(e)}
 
     @app.websocket("/api/browser/live-stream")
     async def browser_live_stream_endpoint(websocket: WebSocket):
@@ -2799,7 +2897,7 @@ def create_app() -> FastAPI:
             manager.idle_minutes=cfg.get("idle_minutes",15)
             manager.workspace=_desktop_workspace_for_payload(body if isinstance(body, dict) else None)
             return await asyncio.to_thread(manager.start, cfg.get("width",1280), cfg.get("height",720))
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=503)
 
     @app.post("/api/desktop/stop")
     async def desktop_stop_endpoint():
@@ -2815,7 +2913,7 @@ def create_app() -> FastAPI:
             m.workspace=_desktop_workspace_for_payload(b if isinstance(b, dict) else None)
             result=await asyncio.to_thread(m.launch_app, b.get("command"), b.get("args",[]))
             return result
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/desktop/window/focus")
     async def desktop_focus_endpoint(req: Request):
@@ -2823,7 +2921,7 @@ def create_app() -> FastAPI:
         try:
             b = await req.json()
             return await asyncio.to_thread(get_virtual_desktop().focus_window, b.get("window_id"))
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/desktop/window/close")
     async def desktop_close_endpoint(req: Request):
@@ -2831,7 +2929,7 @@ def create_app() -> FastAPI:
         try:
             b = await req.json()
             return await asyncio.to_thread(get_virtual_desktop().close_window, b.get("window_id"))
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.get("/api/desktop/screenshot")
     async def desktop_screenshot_endpoint():
@@ -2839,7 +2937,7 @@ def create_app() -> FastAPI:
         try:
             f=await asyncio.to_thread(get_virtual_desktop().capture_frame)
             return Response(f["bytes"],media_type="image/jpeg",headers={"X-Frame-Width":str(f["width"]),"X-Frame-Height":str(f["height"]),"X-Frame-SHA256":f["sha256"],"Cache-Control":"no-store"})
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=503)
 
     @app.post("/api/desktop/action")
     async def desktop_action_endpoint(req: Request):
@@ -2860,7 +2958,7 @@ def create_app() -> FastAPI:
                 m.workspace=_desktop_workspace_for_payload(b if isinstance(b, dict) else None)
                 return await asyncio.to_thread(m.inspect_screen)
             return JSONResponse({"ok":False,"error":"Nieznana akcja pulpitu."},status_code=400)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.websocket("/api/desktop/live-stream")
     async def desktop_live_stream_endpoint(websocket: WebSocket):
@@ -2960,7 +3058,7 @@ def create_app() -> FastAPI:
             statuses=get_runtime_status(servers, mode=settings_store.data.get('mcp_mode','lazy'))
             return {"ok": True, "statuses": statuses}
         except Exception as e:
-            return {"ok": False, "statuses": [{"name":"MCP", "enabled":True, "ok":False, "tools":0, "error":str(e)[:200]}]}
+            return {"ok": False, "statuses": [{"name":"MCP", "enabled":True, "ok":False, "tools":0, "error":_safe_api_error(e, 200)}]}
 
     @app.get("/api/background/processes")
     async def background_processes(session_id: str | None = None):
@@ -2968,7 +3066,7 @@ def create_app() -> FastAPI:
             from app.tools.background_process import list_processes
             sid = str(session_id or "").strip() or None
             return {"ok":True,"processes":list_processes(session_id=sid)}
-        except Exception as e: return {"ok":False,"processes":[],"error":str(e)}
+        except Exception as e: return {"ok":False,"processes":[],"error":_safe_api_error(e)}
 
     @app.get("/api/background/processes/{process_id}/logs")
     async def background_process_logs(process_id: str, lines: int = 120, session_id: str | None = None):
@@ -2981,7 +3079,7 @@ def create_app() -> FastAPI:
             return {"ok":True,"text":text}
         except Exception as e:
             _log_http_exception("GET /api/background/processes/{process_id}/logs", e)
-            return JSONResponse({"ok":False,"error":str(e)},status_code=500)
+            return JSONResponse({"ok":False,"error":_safe_api_error(e)},status_code=500)
 
     @app.post("/api/background/processes/{process_id}/stop")
     async def background_process_stop(process_id: str, session_id: str | None = None):
@@ -3009,7 +3107,7 @@ def create_app() -> FastAPI:
             return {"ok":True,"state":"stopped"}
         except Exception as e:
             _log_http_exception("POST /api/background/processes/{process_id}/stop", e)
-            return JSONResponse({"ok":False,"error":str(e)},status_code=500)
+            return JSONResponse({"ok":False,"error":_safe_api_error(e)},status_code=500)
 
     @app.get("/api/update/version")
     def update_version():
@@ -3110,7 +3208,7 @@ def create_app() -> FastAPI:
         try:
             sk = save_skill(ROOT, name, content, description=description)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=400)
         return {"ok": True, "skill": sk}
 
     @app.delete("/api/skills/{name}")
@@ -3129,7 +3227,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
         try: return {"ok":True, **manager.get_diff(staging_id)}
         except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/subagents/staging/{staging_id}/apply")
     async def subagent_staging_apply(staging_id: str):
@@ -3139,7 +3237,7 @@ def create_app() -> FastAPI:
         try: return {"ok":True, **manager.apply(staging_id)}
         except StagingConflict as exc: return JSONResponse({"ok":False,"error":"Konflikt plików — workspace zmienił się od startu subagenta.","conflicts":exc.paths},status_code=409)
         except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/subagents/staging/{staging_id}/discard")
     async def subagent_staging_discard(staging_id: str):
@@ -3147,11 +3245,11 @@ def create_app() -> FastAPI:
         if manager is None: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
         try: return {"ok":True, **manager.discard(staging_id)}
         except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.get("/api/session/{session_id}/context")
     async def session_context(session_id: str):
-        from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, prune_tool_outputs, message_payload, _role, estimate_tokens
+        from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, estimate_messages_signature, prune_tool_outputs, message_payload, _role, estimate_tokens
         from app.reasoning_config import context_window_for_model, sanitize_context_window
         with SESSION_LOCK:
             sess = SESSIONS.get(session_id)
@@ -3169,9 +3267,19 @@ def create_app() -> FastAPI:
         tools=compact_tool_params(sess.tools.to_params() if getattr(sess,"tools",None) else [])
         send_msgs=prune_tool_outputs(msgs,recent_results=2,max_chars=1400,recent_max_chars=6000)
         breakdown=estimate_payload(send_msgs,tools)
-        raw_history = [message_payload(m) for m in msgs if _role(m) != "system"]
-        raw_hist_json = json.dumps(raw_history, ensure_ascii=False, separators=(",", ":"))
-        breakdown["history_raw"] = {"messages": len(raw_history), "chars": len(raw_hist_json), "tokens": estimate_tokens(raw_hist_json)}
+        raw_sig = estimate_messages_signature(msgs)
+        raw_cache = getattr(sess, "_history_raw_cache", None)
+        if isinstance(raw_cache, tuple) and len(raw_cache) == 2 and raw_cache[0] == raw_sig:
+            breakdown["history_raw"] = dict(raw_cache[1])
+        else:
+            raw_history = [message_payload(m) for m in msgs if _role(m) != "system"]
+            raw_hist_json = json.dumps(raw_history, ensure_ascii=False, separators=(",", ":"))
+            raw_stats = {"messages": len(raw_history), "chars": len(raw_hist_json), "tokens": estimate_tokens(raw_hist_json)}
+            try:
+                sess._history_raw_cache = (raw_sig, raw_stats)
+            except Exception:
+                pass
+            breakdown["history_raw"] = dict(raw_stats)
         est=breakdown["total"]["tokens"]
         usage=getattr(sess,"last_usage",{}) or {}
         actual=int(usage.get("prompt_tokens") or 0)
@@ -3379,7 +3487,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=400)
 
     @app.put("/api/automations/{automation_id}")
     async def automations_update(automation_id: str, req: Request):
@@ -3394,7 +3502,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=400)
 
     @app.post("/api/automations/{automation_id}/toggle")
     async def automations_toggle(automation_id: str, req: Request):
@@ -3415,7 +3523,7 @@ def create_app() -> FastAPI:
         await asyncio.sleep(0)
         if task.done():
             try: return {"ok": True, "result": task.result()}
-            except Exception as exc: return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=409)
+            except Exception as exc: return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=409)
         return JSONResponse({"ok": True, "started": True}, status_code=202)
 
     @app.post("/api/automations/{automation_id}/stop")

@@ -227,8 +227,37 @@ class VirtualDesktop:
                 raise VirtualDesktopError(f'Aplikacja «{command}» nie znajduje się na bezpiecznej białej liście aplikacji GUI.')
             argv=[command]+(args or [])
             if not isinstance(args or [],list): raise VirtualDesktopError('Argumenty muszą być listą tekstów.')
+            cmd_l = command.lower()
+            dangerous_common_flags = (
+                '-c', '--command', '-e', '--execute', '--exec', '--eval',
+                '--inspect', '--inspect-brk', '--no-sandbox', '--renderer-cmd-prefix',
+            )
+            dangerous_prefixes = (
+                '--command=', '--exec=', '--eval=', '--inspect=', '--inspect-brk=',
+                '--renderer-cmd-prefix=', 'file:', 'macro:', 'vnd.sun.star.script:',
+                'vnd.sun.star.expand:', 'javascript:', 'data:',
+            )
+            per_app_blocked_flags = {
+                'code': ('--enable-proposed-api', '--install-extension', '--extensions-dir', '--user-data-dir', '--remote-debugging-port', '--disable-extensions', '--force-disable-user-env', '--locate-shell-integration-path', '-r', '--reuse-window'),
+                'libreoffice': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'soffice': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'lowriter': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'localc': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'loimpress': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'lodraw': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'vlc': ('--lua', '--extraintf', '--intf', '-i', '--telnet', '--http-password', '--rc-host', '--plugin-path', '--run-time', '--sout', '--sub-filter', '--config', '--vlm-conf'),
+            }
+            blocked_for_app = per_app_blocked_flags.get(cmd_l, ())
             for x in (args or []):
-                if not isinstance(x,str) or '\x00' in x or x in ('-c','--command','-e','--execute') or x.startswith('--command=') or x.startswith('file:') or '..' in Path(x).parts or re.search(r'(?:^|[=/\\])data(?:[/\\]|$)',x,re.I): raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
+                if not isinstance(x,str) or '\x00' in x:
+                    raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
+                xl = x.strip().lower()
+                if xl in dangerous_common_flags or any(xl.startswith(pref) for pref in dangerous_prefixes):
+                    raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
+                if any(xl == flag or xl.startswith(flag + '=') for flag in blocked_for_app):
+                    raise VirtualDesktopError(f'Flaga «{x[:40]}» jest zablokowana dla aplikacji «{command}» ze względów bezpieczeństwa.')
+                if '..' in Path(x).parts or re.search(r'(?:^|[=/\\])data(?:[/\\]|$)',x,re.I):
+                    raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
                 if Path(x).is_absolute() and self.workspace:
                     try: Path(x).resolve().relative_to(self.workspace.resolve())
                     except ValueError: raise VirtualDesktopError('Aplikacja może otwierać wyłącznie pliki bieżącego workspace.')
@@ -251,7 +280,8 @@ class VirtualDesktop:
                         raise VirtualDesktopError('Dostęp do katalogu data/ jest zabroniony.')
                     if candidate.exists() and self.workspace and not (resolved==self.workspace or self.workspace in resolved.parents):
                         raise VirtualDesktopError('Pliki uruchamiane przez aplikację muszą należeć do workspace sesji.')
-            env={**os.environ,'DISPLAY':self.display}
+            from app.redaction import scrub_env
+            env={**scrub_env(dict(os.environ)),'DISPLAY':self.display}
             if cwd:
                 private=cwd/'.nemo_virtual_desktop'
                 for folder in ('config','cache','data'): (private/folder).mkdir(parents=True,exist_ok=True)

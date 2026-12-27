@@ -83,6 +83,7 @@ def default_settings() -> dict[str, Any]:
         "ask_before_risky": False,  # domyślnie wyłączone; w trybie pełnym użytkownik sam decyduje
         "default_access_mode": "workspace",  # workspace | full
         "exact_mode": False,  # ETAP 2: Tryb dokładny (Plan + Weryfikacja) - domyślnie WYŁĄCZONY
+        "enable_clipboard_tool": False,  # explicit opt-in so base KV-cache prefix stays at 36 tools
         "vision_mode": "auto",
         "vision_models": [],
         "llm": {

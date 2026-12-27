@@ -72,7 +72,7 @@ def test_bwrap_active_caches_probe_and_builds_safe_argv(tmp_path, monkeypatch):
     s2 = bs.get_bwrap_status()
     assert s1["available"] is True and s1["active"] is True
     assert s1 == s2
-    assert len(calls) == 2  # version + smoke test only once (cached)
+    assert len(calls) == 3  # version + network=False smoke + network=True smoke, all cached once
 
     ws = tmp_path / "workspace" / "sessions" / "sess1"
     ws.mkdir(parents=True)

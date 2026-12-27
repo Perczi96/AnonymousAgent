@@ -127,80 +127,115 @@ async def _run(
     extra_env: dict[str, str] | None = None,
 ) -> ToolResult:
     """Nemo's bounded subprocess runner: closed stdin, capped output and group cleanup."""
+    import logging
     import shutil
     from nanomuse.tools.shell import MAX_OUTPUT_BYTES, _NO_NETWORK, decode_output, scrubbed_env
+    from app.tools.bwrap_sandbox import is_bwrap_init_failure
 
     env = scrubbed_env()
     if extra_env:
         env.update(extra_env)
     boxed = sandbox is not None and sandbox.active
+    if boxed and hasattr(sandbox, "can_wrap"):
+        boxed = bool(sandbox.can_wrap(network=network))
     without_network = bool(boxed and getattr(sandbox, "blocks_network", False) and not network)
 
     if shell:
         if os.name == "nt":
-            argv = [os.environ.get("COMSPEC", "cmd.exe"), "/c", str(cmd)]
+            unboxed_argv = [os.environ.get("COMSPEC", "cmd.exe"), "/c", str(cmd)]
         else:
             shell_bin = shutil.which("bash") or "/bin/sh"
-            argv = [shell_bin, "-c", str(cmd)]
+            unboxed_argv = [shell_bin, "-c", str(cmd)]
     else:
-        argv = list(cmd) if not isinstance(cmd, str) else [cmd]
+        unboxed_argv = list(cmd) if not isinstance(cmd, str) else [cmd]
 
-    if boxed:
-        argv = sandbox.wrap(argv, network=network, cwd=cwd)
-        shell = False
-
-    try:
-        common = dict(
-            cwd=str(cwd),
-            env=env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        if os.name != "nt":
-            common["start_new_session"] = True
-        if shell and os.name == "nt":
-            proc = await asyncio.create_subprocess_shell(str(cmd), **common)
-        else:
-            proc = await asyncio.create_subprocess_exec(*argv, **common)
-    except FileNotFoundError as exc:
-        return ToolResult.fail(str(exc))
-
-    assert proc.stdout is not None and proc.stderr is not None
-    out_task = asyncio.create_task(_read_capped_stream(proc.stdout, MAX_OUTPUT_BYTES))
-    err_task = asyncio.create_task(_read_capped_stream(proc.stderr, MAX_OUTPUT_BYTES))
-    wait_task = asyncio.create_task(proc.wait())
-    try:
-        (out, out_total), (err, err_total), _ = await asyncio.wait_for(
-            asyncio.gather(out_task, err_task, wait_task), timeout=timeout
-        )
-    except asyncio.TimeoutError:
-        await _stop_process_group(proc)
+    async def _exec_once(run_argv: list[str], use_shell: bool) -> tuple[int, bytes, int, bytes, int] | ToolResult:
         try:
-            await asyncio.wait_for(asyncio.gather(out_task, err_task, return_exceptions=True), timeout=2)
-        except asyncio.TimeoutError:
-            out_task.cancel()
-            err_task.cancel()
-        transport = getattr(proc, "_transport", None)
-        if transport is not None:
-            transport.close()
-        return ToolResult.fail(f"timed out after {timeout:.0f}s")
-    except asyncio.CancelledError:
-        await _stop_process_group(proc)
-        for task in (out_task, err_task, wait_task):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(out_task, err_task, wait_task, return_exceptions=True)
-        transport = getattr(proc, "_transport", None)
-        if transport is not None:
-            transport.close()
-        raise
+            common = dict(
+                cwd=str(cwd),
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            if os.name != "nt":
+                common["start_new_session"] = True
+            if use_shell and os.name == "nt":
+                proc = await asyncio.create_subprocess_shell(str(cmd), **common)
+            else:
+                proc = await asyncio.create_subprocess_exec(*run_argv, **common)
+        except FileNotFoundError as exc:
+            return ToolResult.fail(str(exc))
 
-    transport = getattr(proc, "_transport", None)
-    if transport is not None:
-        transport.close()
+        assert proc.stdout is not None and proc.stderr is not None
+        out_task = asyncio.create_task(_read_capped_stream(proc.stdout, MAX_OUTPUT_BYTES))
+        err_task = asyncio.create_task(_read_capped_stream(proc.stderr, MAX_OUTPUT_BYTES))
+        wait_task = asyncio.create_task(proc.wait())
+        try:
+            (out, out_total), (err, err_total), _ = await asyncio.wait_for(
+                asyncio.gather(out_task, err_task, wait_task), timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            await _stop_process_group(proc)
+            try:
+                await asyncio.wait_for(asyncio.gather(out_task, err_task, return_exceptions=True), timeout=2)
+            except asyncio.TimeoutError:
+                out_task.cancel()
+                err_task.cancel()
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
+            return ToolResult.fail(f"timed out after {timeout:.0f}s")
+        except asyncio.CancelledError:
+            await _stop_process_group(proc)
+            for task in (out_task, err_task, wait_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(out_task, err_task, wait_task, return_exceptions=True)
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()
+            raise
+
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
+        return (int(proc.returncode or 0), out, out_total, err, err_total)
+
+    argv = list(unboxed_argv)
+    exec_shell = shell
+    if boxed:
+        wrapped = sandbox.wrap(unboxed_argv, network=network, cwd=cwd)
+        if wrapped != unboxed_argv:
+            argv = wrapped
+            exec_shell = False
+        else:
+            boxed = False
+            without_network = False
+
+    outcome = await _exec_once(argv, exec_shell)
+    if isinstance(outcome, ToolResult):
+        return outcome
+    rc, out, out_total, err, err_total = outcome
     stdout = decode_output(out)
     stderr = decode_output(err)
+
+    # Safe per-command fallback only when bwrap itself failed during namespace/mount/net init.
+    if boxed and rc != 0 and is_bwrap_init_failure(stderr, stdout, rc):
+        logging.getLogger("nemo.bwrap").warning(
+            "bwrap init failed (rc=%s), retrying command without sandbox: %s",
+            rc,
+            stderr.strip()[:200],
+        )
+        boxed = False
+        without_network = False
+        retry_outcome = await _exec_once(unboxed_argv, shell)
+        if isinstance(retry_outcome, ToolResult):
+            return retry_outcome
+        rc, out, out_total, err, err_total = retry_outcome
+        stdout = decode_output(out)
+        stderr = decode_output(err)
+
     text = stdout
     if out_total > MAX_OUTPUT_BYTES:
         text += f"\n[stdout cut: {out_total} bytes in all, the first {MAX_OUTPUT_BYTES} kept]"
@@ -208,15 +243,15 @@ async def _run(
         text += ("\n" if text else "") + f"[stderr]\n{stderr}"
     if err_total > MAX_OUTPUT_BYTES:
         text += f"\n[stderr cut: {err_total} bytes in all, the first {MAX_OUTPUT_BYTES} kept]"
-    text += f"\n[exit code {proc.returncode}]"
-    if proc.returncode != 0:
+    text += f"\n[exit code {rc}]"
+    if rc != 0:
         if without_network and _NO_NETWORK.search(stderr + stdout):
             text += (
                 "\n[sandbox: this command ran without network access. Commands that reach the "
                 "network say so by what they run (curl, pip, git …) or by a URL in them; if this "
                 "one needs the network, run it again with network=true.]"
             )
-        return ToolResult(output=text.strip(), error=f"exit code {proc.returncode}")
+        return ToolResult(output=text.strip(), error=f"exit code {rc}")
     return ToolResult(output=text.strip())
 
 
@@ -1233,7 +1268,7 @@ def build_nemo_system_prompt(custom: str, access_mode: str, lang: str, workspace
             "Batch updates=[{step_id:1,status:done}, ...] or done_steps=[1,2] are supported. The plan is shown as a checklist. "
             "Never mark a step done until its deliverable exists and has been verified by reading the file or checking the actual action result; otherwise keep it in_progress/retry/failed."
         )
-    # Volatile date lives in _build_dynamic_context_block() (messages[1]), never in immutable messages[0].
+    # Immutable messages[0]: no volatile date/time injected here (nor in _build_dynamic_context_block(), which holds custom prompt, active skills, and learned rules).
     parts = [base, env, access, browser, plan_rule, "Pliki zapisane w workspace tej sesji dostają automatycznie przycisk pobierania w czacie; nie proś o użycie cat."]
     custom = (custom or "").strip()
     if custom:
@@ -1760,8 +1795,18 @@ class NemoSession:
                 self.tools.remove("nuclei")
         except Exception:
             pass
+        # Refresh the clipboard opt-in at each turn boundary (default False -> frozen 36 base tools).
+        try:
+            clip_enabled = bool((getattr(self, "app_settings", None) or {}).get("enable_clipboard_tool", False)) and clipboard_backend_available()
+            if clip_enabled and "clipboard" not in self.tools:
+                from app.tools.nemo_tools import ClipboardTool
+                self.tools.add(ClipboardTool())
+            elif not clip_enabled and "clipboard" in self.tools:
+                self.tools.remove("clipboard")
+        except Exception:
+            pass
         raw = self.tools.to_params() if self.tools else []
-        opt_in_names = {"virtual_desktop", "nuclei"}
+        opt_in_names = {"virtual_desktop", "nuclei", "clipboard"}
         tool_name = lambda item: str(((item.get("function") or {}).get("name") or ""))
         base_tools = sorted((item for item in raw if tool_name(item) not in opt_in_names), key=tool_name)
         opt_in_tools = sorted((item for item in raw if tool_name(item) in opt_in_names), key=tool_name)
@@ -1893,7 +1938,7 @@ class NemoSession:
         if clean_goal:
             task_layers.append(f"CEL NADRZĘDNY:\n{clean_goal}")
         if clean_peer:
-            task_layers.append(f"USTALENIA INNYCH SUBAGENTÓW (tylko zweryfikowane fakty):\n{clean_peer}")
+            task_layers.append(f"KONTEKST Z POPRZEDNIEGO SUBAGENTA (do weryfikacji):\n{clean_peer}")
         task_layers.append(f"ZADANIE:\n{task}" if task_layers else task)
         messages.append(Message.user("\n\n".join(task_layers)))
         trace = []
@@ -2068,7 +2113,7 @@ class NemoSession:
             tools.add(MemoryTool(root=self.root))
             tools.add(DownloadFileTool(workspace=ws))
             tools.add(DocumentReadTool(workspace=ws, root=self.root, full_access=self.access_mode == "full"))
-            if clipboard_backend_available():
+            if bool((getattr(self, "app_settings", None) or {}).get("enable_clipboard_tool", False)) and clipboard_backend_available():
                 tools.add(ClipboardTool())
             tools.add(BrowserEvalJSTool(root=self.root, app_port=self.app_port))
         except Exception:

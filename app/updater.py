@@ -51,9 +51,11 @@ def _is_newer(latest: str, current: str) -> bool:
     return len(aa) > len(bb)
 
 
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
-_OFFICIAL_GITHUB_HOSTS = {"github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"}
+_INITIAL_GITHUB_HOSTS = {"github.com", "api.github.com", "codeload.github.com"}
+_REDIRECT_ONLY_GITHUB_HOSTS = {"objects.githubusercontent.com", "release-assets.githubusercontent.com"}
+_OFFICIAL_GITHUB_HOSTS = _INITIAL_GITHUB_HOSTS | _REDIRECT_ONLY_GITHUB_HOSTS
 
 
 def _safe_tag(tag: str) -> str:
@@ -64,33 +66,100 @@ def _build_release_url(repo: str, tag: str) -> str:
     return f"https://github.com/{repo}/releases/tag/{_safe_tag(tag)}"
 
 
-def _validate_github_zip_url(url: str, repo: str, tag: str) -> str:
+def _decode_path_fully(path: str) -> str:
+    cur = path
+    for _ in range(3):
+        nxt = unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def _validate_github_zip_url(
+    url: str,
+    repo: str,
+    tag: str,
+    *,
+    allow_redirect_hosts: bool = False,
+) -> str:
     raw = str(url or "").strip()
     if not raw:
         raise ValueError("Brak adresu URL archiwum aktualizacji.")
     parsed = urlsplit(raw)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or host not in _OFFICIAL_GITHUB_HOSTS:
+    allowed_hosts = _OFFICIAL_GITHUB_HOSTS if allow_redirect_hosts else _INITIAL_GITHUB_HOSTS
+    if parsed.scheme != "https" or host not in allowed_hosts:
         raise ValueError("Niedozwolony host lub protokół aktualizacji (wymagany HTTPS na oficjalnych hostach GitHub).")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Nieprawidłowy port w URL aktualizacji.") from exc
+    if port not in (None, 443):
+        raise ValueError("Niedozwolony port w URL aktualizacji (dozwolony wyłącznie 443).")
     if parsed.username or parsed.password:
         raise ValueError("Niedozwolone dane uwierzytelniające w URL aktualizacji.")
-    path = parsed.path or ""
+
+    raw_path = parsed.path or ""
+    decoded_path = _decode_path_fully(raw_path)
+    for candidate_path in (raw_path, decoded_path):
+        if "\x00" in candidate_path or "\\" in candidate_path:
+            raise ValueError("Niedozwolone znaki w ścieżce URL aktualizacji.")
+        segments = candidate_path.split("/")
+        if any(seg == ".." for seg in segments):
+            raise ValueError("Niedozwolona sekwencja '..' w ścieżce URL aktualizacji.")
+
     repo_l = repo.strip("/").lower()
-    path_l = path.lower()
-    tag_candidates = {str(tag or "").strip().lower(), _safe_tag(tag).lower()}
+    path_l = raw_path.lower()
+    decoded_l = decoded_path.lower()
+    raw_tag = str(tag or "").strip().lower()
+    safe_tag = _safe_tag(tag).lower()
+    tag_candidates = {t for t in (raw_tag, safe_tag) if t}
+    if not tag_candidates:
+        raise ValueError("Brak oczekiwanego tagu wydania dla weryfikacji URL aktualizacji.")
+
     if host == "api.github.com":
-        ok = path_l.startswith(f"/repos/{repo_l}/zipball/")
+        prefix = f"/repos/{repo_l}/zipball/"
+        if not path_l.startswith(prefix):
+            ok = False
+        else:
+            ref_raw = path_l[len(prefix):]
+            ref_dec = decoded_l[len(prefix):] if decoded_l.startswith(prefix) else ""
+            allowed_refs = set(tag_candidates) | {f"refs/tags/{t}" for t in tag_candidates}
+            ok = ref_raw in allowed_refs or (bool(ref_dec) and ref_dec in allowed_refs)
     elif host == "github.com":
-        ok = (
-            path_l.startswith(f"/{repo_l}/archive/")
-            or path_l.startswith(f"/{repo_l}/releases/download/")
-        )
-        if ok and tag_candidates and not any(f"/{t}" in path_l or path_l.endswith(f"/{t}.zip") for t in tag_candidates if t):
+        archive_prefix = f"/{repo_l}/archive/"
+        release_prefix = f"/{repo_l}/releases/download/"
+        if path_l.startswith(archive_prefix):
+            tail_raw = path_l[len(archive_prefix):]
+            tail_dec = decoded_l[len(archive_prefix):] if decoded_l.startswith(archive_prefix) else ""
+            allowed_archives = {f"{t}.zip" for t in tag_candidates} | {f"refs/tags/{t}.zip" for t in tag_candidates}
+            ok = tail_raw in allowed_archives or (bool(tail_dec) and tail_dec in allowed_archives)
+        elif path_l.startswith(release_prefix):
+            parts_raw = path_l[len(release_prefix):].split("/")
+            parts_dec = decoded_l[len(release_prefix):].split("/") if decoded_l.startswith(release_prefix) else []
+            ok = (
+                (len(parts_raw) == 2 and parts_raw[0] in tag_candidates and bool(parts_raw[1]))
+                or (len(parts_dec) == 2 and parts_dec[0] in tag_candidates and bool(parts_dec[1]))
+            )
+        else:
             ok = False
     elif host == "codeload.github.com":
-        ok = path_l.startswith(f"/{repo_l}/")
-    else:  # objects.githubusercontent.com (signed release asset redirect target)
-        ok = path_l.startswith("/github-production-release-asset-") or "/archive/" in path_l
+        allowed_codeload = set()
+        for t in tag_candidates:
+            allowed_codeload.update({
+                f"/{repo_l}/zip/{t}",
+                f"/{repo_l}/zip/refs/tags/{t}",
+                f"/{repo_l}/legacy.zip/{t}",
+                f"/{repo_l}/legacy.zip/refs/tags/{t}",
+            })
+        ok = path_l in allowed_codeload or decoded_l in allowed_codeload
+    else:  # objects.githubusercontent.com / release-assets.githubusercontent.com (redirect only)
+        ok = allow_redirect_hosts and (
+            path_l.startswith("/github-production-release-asset-")
+            or path_l.startswith("/github-production-repository-file-")
+            or "/archive/" in path_l
+        )
     if not ok:
         raise ValueError("URL archiwum aktualizacji nie pasuje do oczekiwanego repozytorium lub tagu.")
     return raw
@@ -263,15 +332,15 @@ def apply_update(release: dict | None = None, root: Path = ROOT) -> dict:
             return {"ok":False,"error":"Nie ma dostępnej aktualizacji do instalacji."}
         repo = _repo()
         tag = str(rel.get("tag_name") or ("v" + str(rel.get("latest_version") or ""))).strip()
-        validated_zip_url = _validate_github_zip_url(str(rel["zip_url"]), repo, tag)
+        validated_zip_url = _validate_github_zip_url(str(rel["zip_url"]), repo, tag, allow_redirect_hosts=False)
         class _SafeGithubRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req_obj, fp, code, msg, headers, newurl):
-                _validate_github_zip_url(newurl, repo, tag)
+                _validate_github_zip_url(newurl, repo, tag, allow_redirect_hosts=True)
                 return super().redirect_request(req_obj, fp, code, msg, headers, newurl)
         opener = urllib.request.build_opener(_SafeGithubRedirect())
         req=urllib.request.Request(validated_zip_url,headers={"User-Agent":"Nemo-Agent"})
         with opener.open(req,timeout=HTTP_TIMEOUT) as response, zip_path.open("wb") as out:
-            _validate_github_zip_url(response.geturl() or validated_zip_url, repo, tag)
+            _validate_github_zip_url(response.geturl() or validated_zip_url, repo, tag, allow_redirect_hosts=True)
             total=0
             while True:
                 chunk=response.read(1024*1024)
