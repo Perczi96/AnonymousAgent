@@ -22,6 +22,53 @@ MAX_PROCS_GLOBAL = 20
 MAX_PROCS_PER_SESSION = 6
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_TAIL_READ_BYTES = 256 * 1024
+LOG_TRUNCATION_MARKER = b"\n[log truncated: MAX_LOG_BYTES reached]\n"
+
+
+def _pump_process_output(stream: Any, log_path: Path, max_bytes: int = MAX_LOG_BYTES) -> None:
+    """Copy child stdout/stderr into log_path up to max_bytes, then keep draining without blocking child."""
+    cap = max(0, int(max_bytes))
+    marker = LOG_TRUNCATION_MARKER if cap >= len(LOG_TRUNCATION_MARKER) else b""
+    content_cap = cap - len(marker) if marker else cap
+    written = 0
+    truncated = False
+    try:
+        with log_path.open("ab") as fh:
+            while True:
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                if truncated:
+                    continue
+                remaining = content_cap - written
+                if remaining > 0:
+                    if len(chunk) <= remaining:
+                        fh.write(chunk)
+                        written += len(chunk)
+                    else:
+                        fh.write(chunk[:remaining])
+                        written += remaining
+                        if marker:
+                            fh.write(marker)
+                        truncated = True
+                    fh.flush()
+                else:
+                    if marker:
+                        fh.write(marker)
+                        fh.flush()
+                    truncated = True
+    except Exception:
+        # Keep draining so child does not block on pipe backpressure even if disk write fails.
+        try:
+            while stream.read(8192):
+                pass
+        except Exception:
+            pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
 
 
 def _session_id_from_workspace(workspace: Path | None) -> str:
@@ -106,19 +153,22 @@ def get_process(process_id: str, session_id: str | None = None) -> dict[str, Any
 
 
 def stop_all(timeout=3):
+    from app.platform_utils import is_windows, kill_process_tree_win32
     with _LOCK:
         rows = list(_PROCS.values())
+    on_win = is_windows()
     for r in rows:
         p = r["process"]
         try:
-            if os.name != "nt":
+            if not on_win:
                 os.killpg(p.pid, signal.SIGTERM)
             elif p.poll() is None:
-                p.terminate()
+                if not kill_process_tree_win32(p.pid):
+                    p.terminate()
         except Exception:
             pass
     deadline = time.time() + timeout
-    if os.name != "nt" and rows:
+    if not on_win and rows:
         time.sleep(min(0.75, max(0.0, timeout)))
     for r in rows:
         p = r["process"]
@@ -127,10 +177,11 @@ def stop_all(timeout=3):
         except Exception:
             pass
         try:
-            if os.name != "nt":
+            if not on_win:
                 os.killpg(p.pid, signal.SIGKILL)
             elif p.poll() is None:
-                p.kill()
+                if not kill_process_tree_win32(p.pid):
+                    p.kill()
         except Exception:
             pass
     with _LOCK:
@@ -180,31 +231,46 @@ class BackgroundProcessTool(BaseTool):
                 logdir.mkdir(parents=True, exist_ok=True)
                 pid = uuid.uuid4().hex[:12]
                 logfile = logdir / (pid + ".log")
+                logfile.touch(exist_ok=True)
                 env = scrub_env(os.environ.copy())
                 env.update(scrub_env(_venv_env()))
-                f = logfile.open("ab")
-                argv = [os.environ.get("SHELL") or "/bin/sh", "-lc", command] if os.name != "nt" else ["cmd.exe", "/c", command]
+                env.setdefault("PYTHONUTF8", "1")
+                env.setdefault("PYTHONIOENCODING", "utf-8")
+                from app.platform_utils import build_windows_shell_argv, is_windows, win32_creationflags
+                on_win = is_windows()
+                argv = build_windows_shell_argv(command) if on_win else [os.environ.get("SHELL") or "/bin/sh", "-lc", command]
                 if self.sandbox is not None and getattr(self.sandbox, "active", False):
                     argv = self.sandbox.wrap(argv, network=False, cwd=self.workspace)
                 kwargs = {
                     "cwd": str(self.workspace),
                     "env": env,
-                    "stdout": f,
+                    "stdout": subprocess.PIPE,
                     "stderr": subprocess.STDOUT,
                     "stdin": subprocess.DEVNULL,
                     "shell": False,
                     "close_fds": True,
                 }
-                if os.name != "nt":
+                if on_win:
+                    flags = win32_creationflags()
+                    if flags:
+                        kwargs["creationflags"] = flags
+                else:
                     kwargs["start_new_session"] = True
                 p = subprocess.Popen(argv, **kwargs)
-                f.close()
+                pump = threading.Thread(
+                    target=_pump_process_output,
+                    args=(p.stdout, logfile, MAX_LOG_BYTES),
+                    name=f"nemo-bg-log-{pid}",
+                    daemon=True,
+                )
+                pump.start()
                 rec = {
                     "id": pid,
                     "session_id": sid,
                     "name": name or command[:80],
                     "command": command,
                     "process": p,
+                    "pump_thread": pump,
                     "state": "running",
                     "started_at": time.time(),
                     "log": logfile,
@@ -222,27 +288,31 @@ class BackgroundProcessTool(BaseTool):
                 if action == "logs":
                     return ToolResult(output=_read_log_tail(rec["log"], log_lines))
                 if action == "stop":
+                    from app.platform_utils import is_windows, kill_process_tree_win32
+                    on_win = is_windows()
                     p = rec["process"]
                     leader_already_exited = p.poll() is not None
                     try:
-                        if os.name != "nt":
+                        if not on_win:
                             os.killpg(p.pid, signal.SIGTERM)
                         elif not leader_already_exited:
-                            p.terminate()
+                            if not kill_process_tree_win32(p.pid):
+                                p.terminate()
                     except Exception:
                         pass
                     try:
                         p.wait(timeout=4)
                     except Exception:
                         pass
-                    if os.name != "nt":
+                    if not on_win:
                         time.sleep(0.75)
                     # Kill any child that ignored SIGTERM even if the group leader exited.
                     try:
-                        if os.name != "nt":
+                        if not on_win:
                             os.killpg(p.pid, signal.SIGKILL)
                         elif p.poll() is None:
-                            p.kill()
+                            if not kill_process_tree_win32(p.pid):
+                                p.kill()
                     except Exception:
                         pass
                     rec["state"] = "stopped"

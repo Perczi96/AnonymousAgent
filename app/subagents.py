@@ -329,7 +329,7 @@ class SubagentRunTool(BaseTool):
             "mode": {"type": "string", "enum": ["readonly", "research", "staging_files"]},
             "paths": {"type": "array", "items": {"type": "string"}},
             "global_goal": {"type": "string", "description": "Optional 1-2 sentence overarching goal."},
-            "peer_context": {"type": "string", "description": "Optional brief verified findings from another subagent."},
+            "peer_context": {"type": "string", "description": "Optional brief context/findings from another subagent (to be verified)."},
         },
         "required": ["title", "task"],
     }

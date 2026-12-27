@@ -56,6 +56,9 @@ ERROR_PATTERNS = [
     (r"browser_session_secret_blocked",
      "browser_session_secret_blocked",
      "Odczyt magazynów sesji jest trwale zablokowany. Nie próbuj obchodzić zabezpieczenia ani pobierać cookies/tokenów; poproś użytkownika o «Przejmij kontrolę»."),
+    (r"site_filter_blocked",
+     "site_filter_blocked",
+     "Domena jest zablokowana przez filtr stron użytkownika (site_filter). Nie ponawiaj próby dla tej domeny; wybierz inne dozwolone źródło lub poproś użytkownika o zmianę listy w Ustawieniach."),
     (r"(?:http(?:\s+error)?\s*|status(?:_code)?\s*)[:=]?\s*(?:404|410)\b|\b(?:404|410)\s+(?:not found|gone)\b",
      "http_not_found",
      "Zasób nie istnieje (HTTP 404/410). Nie powtarzaj tego samego adresu ani nie zmieniaj modelu — sprawdź inny URL lub zapytaj użytkownika."),
@@ -323,7 +326,7 @@ def record_tool_error(session: Any, tool_name: str, args: dict[str, Any], error_
         error_message=error_message,
         attempt=attempt,
         hint=hint,
-        retryable=error_type not in ("missing_dependency", "search_backends_unavailable", "stale_element", "truncated_tool_call", "wrong_element_type", "invalid_tab_index", "browser_session_secret_blocked", "http_not_found", "http_auth_required", "unsupported_file_type"),
+        retryable=error_type not in ("missing_dependency", "search_backends_unavailable", "stale_element", "truncated_tool_call", "wrong_element_type", "invalid_tab_index", "browser_session_secret_blocked", "site_filter_blocked", "http_not_found", "http_auth_required", "unsupported_file_type"),
     )
     state.error_history[key] = info
     state.error_sequence.append(key)
@@ -420,6 +423,8 @@ def build_healing_feedback(info: ToolErrorInfo, blocked: bool = False) -> str:
     ]
     if info.error_type == "browser_session_secret_blocked":
         lines.append("   🛑 BLOKADA OPSEC: nie próbuj odczytywać ani wyciągać cookies, localStorage lub tokenów inną metodą. Poproś użytkownika o «Przejmij kontrolę».")
+    elif info.error_type == "site_filter_blocked":
+        lines.append("   🛑 FILTR STRON (site_filter): ta domena jest zablokowana przez ustawienia użytkownika. Nie ponawiaj próby dla tego adresu — użyj innego dozwolonego źródła.")
     elif info.error_type == "http_not_found":
         lines.append("   🛑 BŁĄD TRWAŁY DLA TEGO URL: nie ponawiaj tego adresu ani nie zmieniaj modelu. Znajdź inny URL lub zapytaj użytkownika.")
     elif info.error_type == "http_auth_required" and info.tool_name == "web_fetch" and re.search(r"\b403\b", info.error_message):
