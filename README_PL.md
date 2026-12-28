@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.4.2**
+**Wersja: 1.5.0**
 
 Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
@@ -14,7 +14,7 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 
 ## Co wyróżnia Nemo?
 
-Wersja 1.4.2 wprowadza trwałe Skille z YAML i obsługą wielu aktywnych skilli, silnik `/deep-research` z backendowym Task Ledgerem, kumulatywną bramką jakości źródeł i audytem researchu, dedykowaną zakładkę Instrukcja oraz mocniejszą ochronę HTTP, WebSocket, CSRF/CSWSH, walidację Host i zabezpieczenia LAN PIN. Rejestr runtime zachowuje **36 bazowych narzędzi** (maksymalnie dwa dodatkowe narzędzia opt-in).
+Wersja 1.5.0 przynosi mobilny interfejs iPhone (r43–r47), mocniejsze bezpieczeństwo przeglądarki i wykonywania oraz mniejsze obciążenie HDD, sprzętu z 6 GB RAM i połączeń LAN. Najważniejsze zmiany: filtr domen `Dostęp do stron` (`site_filter`), opt-in cookies/storage bez zapisu na dysk i wycieku przez SSE, sandbox `bubblewrap` z `--info-fd`, centralna redakcja w `redaction.py`, utwardzony updater/Nuclei/Virtual Desktop/obsługa ZIP bomb i limity `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-owy `/context`, inkrementalne Myśli i skrypty UI z defer; rzeczywisty `Cache Hit Rate (%)`, mądrzejsi Subagenci oraz pełne PL/EN (930/930 kluczy). Rejestr zachowuje **36 bazowych narzędzi + 3 narzędzia opt-in** (w tym clipboard). Czysty start Windows z ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, fallbackiem bez bwrap i Chrome CDP zweryfikowano na fizycznym sprzęcie.
 
 | Funkcja | Co robi |
 |---|---|
@@ -81,6 +81,8 @@ Nemo wykorzystuje **nanoMuse** (`nanomuse==1.0.9`, GNU GPL-3.0-or-later) jako za
 2. Zainstaluj Python **3.11+** (np. `winget install Python.Python.3.12`).
 3. Uruchom `Start_Nemo_Windows.bat` dwuklikiem.
 
+Czysty start Windows z ZIP, Pythonem 3.12, launcherem BAT, fallbackiem bez bwrap i Chrome CDP został zweryfikowany na fizycznym sprzęcie Windows.
+
 ### Linux (w tym Linux Mint)
 1. Rozpakuj repozytorium.
 2. Zainstaluj Python 3.11+ i venv. Na Debian/Ubuntu/Mint: `sudo apt install python3 python3-venv`; starsze wydania mogą potrzebować nowszego Pythona.
@@ -98,7 +100,7 @@ Nemo korzysta z interfejsów zgodnych z OpenAI. W Ustawieniach podajesz kompatyb
 
 ## Automatyzacja przeglądarki i bezpieczeństwo
 
-Nemo używa lokalnego CDP dla Chromium oraz natywnego W3C WebDriver BiDi dla Firefoksa/Tor Browsera; każda przeglądarka ma osobny profil roboczy w `data/`, oddzielony od codziennego profilu. **Nie wystawiaj interfejsów sterowania CDP ani BiDi do niezaufanych sieci.** Strony zewnętrzne mogą zawierać prompt injection próbujący manipulować agentem mającym dostęp do przeglądarki lub narzędzi. Kontroluj działania i wyniki, szczególnie w trybie `full-access`, który może czytać i modyfikować pliki oraz uruchamiać polecenia w granicach uprawnień procesu.
+Nemo używa lokalnego CDP dla Chromium oraz natywnego W3C WebDriver BiDi dla Firefoksa/Tor Browsera; każda przeglądarka ma osobny profil roboczy w data/, oddzielony od codziennego profilu. **Nie wystawiaj interfejsów sterowania CDP ani BiDi do niezaufanych sieci.** Filtr domen `Dostęp do stron` (`site_filter`) kontroluje nawigację i akcje agenta, ale **nie jest firewallem sieciowym**: nie filtruje niezależnych żądań subresource, XHR, WebSocket ani osobnych ramek iframe. Strony zewnętrzne mogą zawierać prompt injection próbujący manipulować agentem mającym dostęp do przeglądarki lub narzędzi. Kontroluj działania i wyniki, szczególnie w trybie full-access, który może czytać i modyfikować pliki oraz uruchamiać polecenia w granicach uprawnień procesu.
 
 Dostęp LAN jest domyślnie wyłączony. Włączaj go tylko wtedy, gdy jest potrzebny, preferuj HTTPS i rozważ ustawienie PIN-u. HTTPS i PIN ograniczają ryzyko, ale nie czynią niezaufanej sieci bezpieczną. Opcjonalny tryb Tor Browser (BiDi) kieruje przez Tor wyłącznie ruch przeglądarki. Żądania do hostowanych providerów modeli nadal korzystają ze zwykłego łącza; jeśli inferencja również ma pozostać lokalna, użyj np. Ollama.
 
@@ -120,7 +122,7 @@ python tests/run_feature_pack_audit.py
 python tests/repair_regression.py
 ```
 
-To testy projektu, a nie pełny audyt bezpieczeństwa czy certyfikacja GUI na wszystkich systemach. Launcher i GUI Windows **nie były testowane na fizycznym sprzęcie Windows**.
+To testy projektu, a nie pełny audyt bezpieczeństwa czy certyfikacja GUI na wszystkich systemach. Czysta instalacja ZIP i ścieżka launchera Windows opisana wyżej **zostały zweryfikowane na fizycznym sprzęcie Windows**.
 
 ## Licencja i podziękowania
 

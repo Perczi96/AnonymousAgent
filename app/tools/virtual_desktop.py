@@ -6,6 +6,18 @@ from typing import Any
 
 class VirtualDesktopError(RuntimeError): pass
 
+ALLOWED_GUI_APPS = frozenset({
+    'xmessage', 'zenity', 'yad', 'kdialog',
+    'xed', 'mousepad', 'gedit', 'kate', 'kwrite', 'geany', 'pluma', 'leafpad', 'notepadqq', 'code',
+    'libreoffice', 'soffice', 'lowriter', 'localc', 'loimpress', 'lodraw',
+    'evince', 'okular', 'zathura', 'atril', 'mupdf',
+    'gimp', 'inkscape', 'krita', 'blender', 'audacity', 'vlc', 'mpv',
+    'eog', 'feh', 'ristretto', 'gpicview', 'gwenview', 'viewnior',
+    'xcalc', 'galculator', 'gnome-calculator', 'kcalc', 'mate-calc', 'xclock', 'xeyes', 'xlogo',
+    'zaproxy', 'zap', 'burpsuite', 'wireshark', 'meld', 'kdiff3', 'dbeaver',
+    'firefox', 'firefox-esr', 'chromium', 'chromium-browser', 'google-chrome', 'thunderbird',
+})
+
 class VirtualDesktop:
     def __init__(self, workspace: str | Path | None = None):
         self.workspace = Path(workspace).resolve() if workspace else None
@@ -61,8 +73,27 @@ class VirtualDesktop:
     def _touch(self): self.last_activity=time.monotonic()
     def status(self):
         with self._lock:
+            from app.platform_utils import is_windows
+            if is_windows() or os.name != 'posix':
+                return {
+                    'ok': True,
+                    'supported_os': False,
+                    'available': False,
+                    'running': False,
+                    'display': None,
+                    'width': self.width,
+                    'height': self.height,
+                    'windows': [],
+                    'human_control': False,
+                    'idle_minutes': self.idle_minutes,
+                    'method': 'X11/Xvfb (unavailable on Windows)',
+                    'requires_lan_pin': True,
+                    'active_display': None,
+                    'reason': 'Wirtualny pulpit X11 (Xvfb) jest dostępny wyłącznie na Linuxie.',
+                    'note': 'Wirtualny pulpit X11 (Xvfb) nie jest obsługiwany na Windows.',
+                }
             available=bool(shutil.which('Xvfb') and ctypes.util.find_library('X11') and ctypes.util.find_library('Xtst'))
-            return {'ok':True,'available':available,'running':bool(self._proc and self._proc.poll() is None),'display':self.display,'width':self.width,'height':self.height,'windows':self.list_windows(touch=False) if self._proc and self._proc.poll() is None else [],'human_control':self.human_control,'idle_minutes':self.idle_minutes,'method':'libX11 + libXtst','requires_lan_pin':True,'active_display':self.display if self._proc and self._proc.poll() is None else None,'note':(f'To jest Twój izolowany pulpit {self.display}. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if self._proc and self._proc.poll() is None else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.')}
+            return {'ok':True,'supported_os':True,'available':available,'running':bool(self._proc and self._proc.poll() is None),'display':self.display,'width':self.width,'height':self.height,'windows':self.list_windows(touch=False) if self._proc and self._proc.poll() is None else [],'human_control':self.human_control,'idle_minutes':self.idle_minutes,'method':'libX11 + libXtst','requires_lan_pin':True,'active_display':self.display if self._proc and self._proc.poll() is None else None,'note':(f'To jest Twój izolowany pulpit {self.display}. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if self._proc and self._proc.poll() is None else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.')}
 
     def _set_default_wallpaper(self):
         # Paint a low-noise Pillow gradient onto this Xvfb root window only.
@@ -128,6 +159,9 @@ class VirtualDesktop:
 
     def start(self,width=1280,height=720):
         with self._lock:
+            from app.platform_utils import is_windows
+            if is_windows() or os.name != 'posix':
+                raise VirtualDesktopError('Wirtualny pulpit X11 (Xvfb) jest dostępny wyłącznie na Linuxie.')
             if not shutil.which('Xvfb'): raise VirtualDesktopError('Xvfb nie jest zainstalowany w systemie.')
             width=max(640,min(1920,int(width))); height=max(480,min(1200,int(height)))
             if self._proc and self._proc.poll() is None: return self.status()
@@ -167,13 +201,26 @@ class VirtualDesktop:
 
     def _kill_group(self,p):
         if not p: return
+        from app.platform_utils import is_windows, kill_process_tree_win32
+        if is_windows():
+            if p.poll() is None and not kill_process_tree_win32(p.pid):
+                try: p.terminate()
+                except Exception: pass
+            try: p.wait(timeout=1.2)
+            except Exception:
+                if p.poll() is None and not kill_process_tree_win32(p.pid):
+                    try: p.kill()
+                    except Exception: pass
+                try: p.wait(timeout=1)
+                except Exception: pass
+            return
         try:
             if p.poll() is None: os.killpg(p.pid,signal.SIGTERM)
-        except ProcessLookupError: pass
+        except (ProcessLookupError, PermissionError, OSError): pass
         try: p.wait(timeout=1.2)
         except Exception:
             try: os.killpg(p.pid,signal.SIGKILL)
-            except ProcessLookupError: pass
+            except (ProcessLookupError, PermissionError, OSError): pass
             try: p.wait(timeout=1)
             except Exception: pass
 
@@ -209,11 +256,43 @@ class VirtualDesktop:
             self._require()
             self._apps={pid:p for pid,p in self._apps.items() if p.poll() is None}
             if len(self._apps)>=6: raise VirtualDesktopError('Limit 6 uruchomionych aplikacji został osiągnięty.')
-            if not isinstance(command,str) or not re.fullmatch(r'[A-Za-z0-9_+-]{1,100}',command) or command.lower() in {'bash','sh','zsh','dash','fish','sudo','su','uvicorn','nemo','server','python','python3','python2','perl','ruby','node','php','busybox','env'}: raise VirtualDesktopError('Dozwolona jest nazwa aplikacji, bez ścieżek i interpreterów/powłok.')
+            if not isinstance(command, str) or not re.fullmatch(r'[A-Za-z0-9_+-]{1,100}', command):
+                raise VirtualDesktopError('Dozwolona jest nazwa aplikacji GUI z białej listy, bez ścieżek i interpreterów/powłok.')
+            if command.lower() not in ALLOWED_GUI_APPS:
+                raise VirtualDesktopError(f'Aplikacja «{command}» nie znajduje się na bezpiecznej białej liście aplikacji GUI.')
             argv=[command]+(args or [])
             if not isinstance(args or [],list): raise VirtualDesktopError('Argumenty muszą być listą tekstów.')
+            cmd_l = command.lower()
+            dangerous_common_flags = (
+                '-c', '--command', '-e', '--execute', '--exec', '--eval',
+                '--inspect', '--inspect-brk', '--no-sandbox', '--renderer-cmd-prefix',
+            )
+            dangerous_prefixes = (
+                '--command=', '--exec=', '--eval=', '--inspect=', '--inspect-brk=',
+                '--renderer-cmd-prefix=', 'file:', 'macro:', 'vnd.sun.star.script:',
+                'vnd.sun.star.expand:', 'javascript:', 'data:',
+            )
+            per_app_blocked_flags = {
+                'code': ('--enable-proposed-api', '--install-extension', '--extensions-dir', '--user-data-dir', '--remote-debugging-port', '--disable-extensions', '--force-disable-user-env', '--locate-shell-integration-path', '-r', '--reuse-window'),
+                'libreoffice': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'soffice': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'lowriter': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'localc': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'loimpress': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'lodraw': ('--headless', '--accept', '--norestore', '--env:', '--script', '--infilter', '--convert-to', '--outdir'),
+                'vlc': ('--lua', '--extraintf', '--intf', '-i', '--telnet', '--http-password', '--rc-host', '--plugin-path', '--run-time', '--sout', '--sub-filter', '--config', '--vlm-conf'),
+            }
+            blocked_for_app = per_app_blocked_flags.get(cmd_l, ())
             for x in (args or []):
-                if not isinstance(x,str) or '\x00' in x or x in ('-c','--command','-e','--execute') or x.startswith('--command=') or x.startswith('file:') or '..' in Path(x).parts or re.search(r'(?:^|[=/\\])data(?:[/\\]|$)',x,re.I): raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
+                if not isinstance(x,str) or '\x00' in x:
+                    raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
+                xl = x.strip().lower()
+                if xl in dangerous_common_flags or any(xl.startswith(pref) for pref in dangerous_prefixes):
+                    raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
+                if any(xl == flag or xl.startswith(flag + '=') for flag in blocked_for_app):
+                    raise VirtualDesktopError(f'Flaga «{x[:40]}» jest zablokowana dla aplikacji «{command}» ze względów bezpieczeństwa.')
+                if '..' in Path(x).parts or re.search(r'(?:^|[=/\\])data(?:[/\\]|$)',x,re.I):
+                    raise VirtualDesktopError('Argumenty są nieprawidłowe, wskazują chronione dane lub zawierają polecenie powłoki.')
                 if Path(x).is_absolute() and self.workspace:
                     try: Path(x).resolve().relative_to(self.workspace.resolve())
                     except ValueError: raise VirtualDesktopError('Aplikacja może otwierać wyłącznie pliki bieżącego workspace.')
@@ -236,7 +315,8 @@ class VirtualDesktop:
                         raise VirtualDesktopError('Dostęp do katalogu data/ jest zabroniony.')
                     if candidate.exists() and self.workspace and not (resolved==self.workspace or self.workspace in resolved.parents):
                         raise VirtualDesktopError('Pliki uruchamiane przez aplikację muszą należeć do workspace sesji.')
-            env={**os.environ,'DISPLAY':self.display}
+            from app.redaction import scrub_env
+            env={**scrub_env(dict(os.environ)),'DISPLAY':self.display}
             if cwd:
                 private=cwd/'.nemo_virtual_desktop'
                 for folder in ('config','cache','data'): (private/folder).mkdir(parents=True,exist_ok=True)
@@ -588,7 +668,7 @@ try:
             m=get_virtual_desktop()
             try:
                 if action=='status':
-                    state=m.status(); state['note']='To jest Twój izolowany pulpit. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if state.get('running') else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.'
+                    state=await asyncio.to_thread(m.status); state['note']='To jest Twój izolowany pulpit. Uruchamiaj aplikacje GUI przez virtual_desktop(action=launch_app), nigdy na fizycznym :0.' if state.get('running') else 'Uruchom własny ekran przez virtual_desktop(action=start). Nigdy nie używaj fizycznego :0.'
                     return ToolResult(output=str(state))
                 # Resolve the shared config from the actual session workspace ancestry.
                 # Session workspaces can be nested differently after restore/branching.
@@ -613,7 +693,7 @@ try:
                     if str(command).lower() in {'xfce4-terminal','xterm','gnome-terminal','konsole','mate-terminal','thunar','nemo','nautilus','pcmanfm','dolphin'}: return ToolResult.fail('Agent nie uruchamia terminala ani menedżera plików. Uruchom je ręcznie w panelu Pulpit.')
                     m.workspace=self.workspace
                     result=await asyncio.to_thread(m.launch_app,command,kw.get('args',[]))
-                elif action=='list_windows': result=m.list_windows()
+                elif action=='list_windows': result=await asyncio.to_thread(m.list_windows)
                 elif action=='focus_window': result=await asyncio.to_thread(m.focus_window,kw.get('window_id'))
                 elif action=='close_window': result=await asyncio.to_thread(m.close_window,kw.get('window_id'))
                 elif action=='inspect_screen':

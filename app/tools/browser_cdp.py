@@ -1059,6 +1059,50 @@ class BrowserListTabs(BaseTool):
             return ToolResult.fail(f"Błąd listowania kart: {msg}")
 
 
+class _SiteFilterBlockedError(RuntimeError):
+    """Internal control-flow exception raised when site_filter blocks a tab URL."""
+
+
+async def _evacuate_blocked_cdp_tab(mgr: Any, sess: Any, target: dict[str, Any] | None) -> None:
+    """Navigate a tab that landed on a blocked URL to about:blank; close it if that fails."""
+    evacuated = False
+    try:
+        if sess is not None:
+            await sess.call("Page.navigate", {"url": "about:blank"}, timeout=5)
+            evacuated = True
+    except Exception:
+        evacuated = False
+    if evacuated:
+        return
+    try:
+        target_id = str((target or {}).get("id") or "")
+        if target_id and hasattr(mgr, "close_target"):
+            await mgr.close_target(target_id)
+        elif target is not None and target.get("tab_index") is not None and hasattr(mgr, "close_tab"):
+            await mgr.close_tab(int(target["tab_index"]))
+    except Exception:
+        pass
+
+
+async def _assert_cdp_tab_allowed(
+    mgr: Any,
+    sess: Any,
+    target: dict[str, Any] | None,
+    root: Path | None,
+    url: str | None = None,
+    *,
+    evacuate: bool = False,
+) -> None:
+    """Raise _SiteFilterBlockedError if the tab's URL is blocked by site_filter."""
+    from app.site_filter import check_url_allowed
+    candidate = str(url if url is not None else ((target or {}).get("url") or ""))
+    allowed, reason = check_url_allowed(candidate, root=root)
+    if not allowed:
+        if evacuate:
+            await _evacuate_blocked_cdp_tab(mgr, sess, target)
+        raise _SiteFilterBlockedError(reason)
+
+
 class BrowserOpenTab(BaseTool):
     name: str = "browser_open_tab"
     description: str = "Open a browser tab; this only loads the URL and does not read page content. Use browser_read_page to read it."
@@ -1072,10 +1116,16 @@ class BrowserOpenTab(BaseTool):
 
     async def execute(self, url: str = "https://www.google.com", **_: Any) -> ToolResult:
         try:
+            target_url = str(url or "https://www.google.com").strip() or "https://www.google.com"
+            from app.site_filter import check_url_allowed
+            allowed, block_reason = check_url_allowed(target_url, root=self._root)
+            if not allowed:
+                return ToolResult.fail(block_reason)
             mgr = get_browser_cdp_manager(self._app_port)
-            target = await mgr.new_tab(url or "https://www.google.com")
+            target = await mgr.new_tab(target_url)
             target_id = str(target.get("id") or "")
             meta = target
+            sess = None
             if target_id:
                 _, sess = await mgr._get_session(target)
                 meta = await _ensure_new_tab_loaded(sess, str(target.get("url") or url or ""))
@@ -1084,6 +1134,10 @@ class BrowserOpenTab(BaseTool):
                 target["tab_index"] = next((i for i, tab in enumerate(live_tabs) if str(tab.get("id") or "") == target_id), target.get("tab_index"))
             title = str(target.get("title") or "(nowa karta)")
             cur = str(target.get("url") or url)
+            allowed_after, block_after = check_url_allowed(cur, root=self._root)
+            if not allowed_after:
+                await _evacuate_blocked_cdp_tab(mgr, sess, target)
+                return ToolResult.fail(block_after)
             low_url = cur.lower()
             warning = ""
             if low_url.startswith(("chrome-error://", "about:neterror", "about:certerror", "about:blank")) or not cur:
@@ -1121,8 +1175,12 @@ class BrowserNavigate(BaseTool):
             u = (url or "").strip()
             if not u:
                 return ToolResult.fail("Brak URL.")
-            if not re.match(r"^https?://|^about:", u, re.I):
+            from app.site_filter import _extract_scheme, check_url_allowed
+            if not _extract_scheme(u):
                 u = "https://" + u
+            allowed, block_reason = check_url_allowed(u, root=self._root)
+            if not allowed:
+                return ToolResult.fail(block_reason)
             mgr = get_browser_cdp_manager(self._app_port)
             async def _go(sess, target):
                 await _ensure_runtime(sess)
@@ -1134,9 +1192,13 @@ class BrowserNavigate(BaseTool):
                 await _wait_dom_ready(sess, timeout_s=15.0)
                 await asyncio.sleep(0.5)
                 meta = await _page_meta(sess)
-                return meta.get("title", ""), meta.get("url", u)
+                cur_url = str(meta.get("url") or u)
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root, cur_url, evacuate=True)
+                return meta.get("title", ""), cur_url
             title, cur = await mgr.with_page(tab_index, _go)
             return ToolResult(output=f"Przejdź do strony.\nTytuł: {title or '(bez tytułu)'}\nURL: {cur}")
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -1182,6 +1244,16 @@ class BrowserReadPage(BaseTool):
                 max_chars = 8000
             max_chars = max(500, min(20000, max_chars))
             mgr = get_browser_cdp_manager(self._app_port)
+            try:
+                cur_target = await mgr.get_target(tab_index)
+                cur_url = str((cur_target or {}).get("url") or "")
+            except Exception:
+                cur_url = ""
+            if cur_url:
+                from app.site_filter import check_url_allowed
+                allowed_cur, block_cur = check_url_allowed(cur_url, root=self._root)
+                if not allowed_cur:
+                    return ToolResult.fail(block_cur)
             async def _content_read_result(output: str) -> ToolResult:
                 text = str(output or "")
                 url = ""
@@ -1653,9 +1725,13 @@ class BrowserClick(BaseTool):
             if element_id is None and not (target or "").strip() and not (role or name or label):
                 return ToolResult.fail("Podaj element_id, target lub role/name/label.")
             mgr = get_browser_cdp_manager(self._app_port)
+            from app.site_filter import check_url_allowed
             async def _do(sess, target_obj):
                 await _ensure_runtime(sess)
                 before = await _page_snapshot(sess)
+                allowed_before, block_before = check_url_allowed(str(before.get("url") or target_obj.get("url") or ""), root=self._root)
+                if not allowed_before:
+                    return before, before, False, "", None, None, "site_filter_blocked", {"reason": block_before}
                 # Initialize the frame for every click path; semantic resolution may refine it later.
                 action_frame = frame_id
                 if element_id is not None:
@@ -1697,10 +1773,12 @@ class BrowserClick(BaseTool):
                     if action_frame:ep["contextId"]=await _frame_context(sess,action_frame)
                     rr=await sess.call("Runtime.evaluate",ep,timeout=4);state=((rr.get("result") or {}).get("value"))
                 except Exception:pass
-                changed = (before.get("url") != after.get("url")) or (before.get("title") != after.get("title"))
                 changed = before.get("url") != after.get("url") or before.get("title") != after.get("title")
+                await _assert_cdp_tab_allowed(mgr, sess, target_obj, self._root, str(after.get("url") or ""), evacuate=True)
                 return before, after, changed, selector, state, before_state, method, actionability
             before, after, changed, selector, state, before_state, method, actionability = await mgr.with_page(tab_index, _do)
+            if method == "site_filter_blocked":
+                return ToolResult.fail(str(actionability.get("reason") or "site_filter_blocked"))
             who = (f"element_id={element_id}, frame_id={frame_id}" if frame_id else f"element_id={element_id}") if element_id is not None else f"target={target!r}"
             if method == "blocked":
                 return ToolResult.fail("Klik przerwany — element zasłonięty: "+json.dumps(actionability.get("obscured_by"),ensure_ascii=False)+". Najpierw rozpoznaj zasłonę i jej kontrolkę.")
@@ -1713,6 +1791,8 @@ class BrowserClick(BaseTool):
             else:
                 msg.append("URL/tytuł bez zmiany (to może być normalne dla przycisku na tej samej stronie).")
             return ToolResult(output="\n".join(msg))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -1781,12 +1861,16 @@ class BrowserType(BaseTool):
             if element_id is None and not (target or "").strip() and not (role or name or label):
                 return ToolResult.fail("Podaj element_id, target lub role/name/label.")
             mgr = get_browser_cdp_manager(self._app_port)
+            from app.site_filter import check_url_allowed
             async def _do(sess, target_obj):
                 await _ensure_runtime(sess)
+                before=await _page_snapshot(sess)
+                allowed_before, block_before = check_url_allowed(str(before.get("url") or target_obj.get("url") or ""), root=self._root)
+                if not allowed_before:
+                    return "site_filter_blocked", before, {"url": "", "title": block_before}
                 prepared_id = await _prepare_browser_element_id(sess, mgr, target_obj, element_id, frame_id) if element_id is not None else None
                 selector = await _resolve_target(sess, target, prepared_id, frame_id, role, name, label, exact)
                 selector,action_frame=_unwrap_semantic_frame(selector,frame_id)
-                before=await _page_snapshot(sess)
                 actionability=await _actionability(sess, selector, action_frame)
                 if not actionability.get("ok"): raise RuntimeError("Pole nie jest gotowe: "+json.dumps(actionability,ensure_ascii=False))
                 mode = await _type_into(sess, selector, str(text), bool(clear_first), action_frame)
@@ -1799,10 +1883,15 @@ class BrowserType(BaseTool):
                     await asyncio.sleep(0.4)
                 await _settle_page(sess, 1000)
                 after=await _page_snapshot(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target_obj, self._root, str(after.get("url") or ""), evacuate=True)
                 return mode, before, after
             mode, before, after = await mgr.with_page(tab_index, _do)
+            if mode == "site_filter_blocked":
+                return ToolResult.fail(str(after.get("title") or "site_filter_blocked"))
             who = f"element_id={element_id}" if element_id is not None else f"target={target!r}"
             return ToolResult(output=f"Wpisano tekst ({mode}) w {who}.\nAktualny URL: {after.get('url','')}\nTytuł: {after.get('title','') or '(bez tytułu)'}\n"+await _delta(before,after))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -1821,8 +1910,12 @@ class BrowserFillForm(BaseTool):
         try:
             if not fields:return ToolResult.fail("Lista fields jest pusta.")
             mgr=get_browser_cdp_manager(self._app_port)
+            from app.site_filter import check_url_allowed
             async def _do(sess,target):
                 await _ensure_runtime(sess);before=await _page_snapshot(sess);rows=[]
+                allowed_before, block_before = check_url_allowed(str(before.get("url") or target.get("url") or ""), root=self._root)
+                if not allowed_before:
+                    return [], "site_filter_blocked", before, {"url": "", "title": block_before}
                 for i,f in enumerate(fields,1):
                     try:
                         field_id = await _prepare_browser_element_id(sess, mgr, target, f.get('element_id'), frame_id) if f.get('element_id') is not None else None
@@ -1860,10 +1953,15 @@ class BrowserFillForm(BaseTool):
                         else:submit_result={'blocked':ac}
                     except Exception as e:submit_result={'error':_exception_message(e)}
                 await _settle_page(sess,1000);after=await _page_snapshot(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root, str(after.get("url") or ""), evacuate=True)
                 return rows,submit_result,before,after
             rows,sres,before,after=await mgr.with_page(tab_index,_do)
+            if sres == "site_filter_blocked":
+                return ToolResult.fail(str(after.get("title") or "site_filter_blocked"))
             summary='\n'.join([f"Pole {r['field']}: {'OK' if r['ok'] else 'BŁĄD'}"+(f" ({r.get('value')})" if r.get('ok') else f" — {r.get('error')}") for r in rows])
             return ToolResult(output="browser_fill_form:\n"+summary+(f"\nsubmit: {sres}" if submit else '')+"\n"+await _delta(before,after))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:return ToolResult.fail('browser_fill_form: '+_exception_message(e))
 
 
@@ -1895,6 +1993,7 @@ class BrowserScroll(BaseTool):
             mgr = get_browser_cdp_manager(self._app_port)
             if element_id is not None:
                 async def _to_el(sess, target):
+                    await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                     await _ensure_runtime(sess)
                     eid = await _prepare_browser_element_id(sess, mgr, target, element_id)
                     selector = f"__nemo_id__:{eid}"
@@ -1914,12 +2013,15 @@ class BrowserScroll(BaseTool):
             pixels = max(100, min(4000, abs(pixels)))
             dy = pixels if str(direction).lower() != "up" else -pixels
             async def _do(sess, target):
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                 await _ensure_runtime(sess)
                 await sess.call("Runtime.evaluate", {"expression": f"window.scrollBy(0, {dy}); true;", "returnByValue": True}, timeout=5)
                 r = await sess.call("Runtime.evaluate", {"expression": "({y: Math.round(window.scrollY||0), h: Math.round(document.documentElement.scrollHeight||0), vh: Math.round(window.innerHeight||0)})", "returnByValue": True}, timeout=5)
                 return ((r.get("result") or {}).get("value")) or {}
             val = await mgr.with_page(tab_index, _do)
             return ToolResult(output=f"Przewinięto stronę ({direction}, {abs(dy)} px). scrollY={val.get('y', '?')}")
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -1986,6 +2088,7 @@ class BrowserWait(BaseTool):
                 state = "visible"
             
             async def _smart_wait(sess, target):
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                 await _ensure_runtime(sess)
                 
                 # Build the wait script
@@ -2019,12 +2122,25 @@ class BrowserWait(BaseTool):
             try:
                 elapsed = await mgr.with_page(tab_index, _smart_wait)
                 return ToolResult(output=f"✓ Element '{selector}' osiągnął stan '{state}' (po {float(elapsed or 0):.1f}s)")
+            except _SiteFilterBlockedError as sfb:
+                return ToolResult.fail(str(sfb))
             except TimeoutError as e:
                 return ToolResult.fail(f"⏱ Timeout ({timeout}s) czekając na '{selector}' ({state}): {e}")
             except Exception as e:
                 return ToolResult.fail(f"Błąd smart wait: {e}")
         
-        # Fallback to simple sleep
+        # Fallback to simple sleep: still enforce site_filter on the targeted tab if configured.
+        if self._root is not None:
+            try:
+                from app.site_filter import load_site_filter
+                if load_site_filter(self._root).get("mode") != "off":
+                    async def _check_only(sess, target):
+                        await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
+                    await mgr.with_page(tab_index, _check_only)
+            except _SiteFilterBlockedError as sfb:
+                return ToolResult.fail(str(sfb))
+            except Exception:
+                pass
         await asyncio.sleep(sec)
         return ToolResult(output=f"Odczekano {sec:.1f} s.")
 
@@ -2092,8 +2208,9 @@ class BrowserWait(BaseTool):
                         }}
                         const rect = el.getBoundingClientRect();
                         const style = window.getComputedStyle(el);
-                        const isVisible = rect.width > 0 && rect.height > 0 && 
-                                         style.display !== 'none' && style.visibility !== 'hidden' && 
+                        const hasLayoutBox = !(el.offsetParent === null && el.getClientRects().length === 0);
+                        const isVisible = hasLayoutBox && rect.width > 0 && rect.height > 0 &&
+                                         style.display !== 'none' && style.visibility !== 'hidden' &&
                                          parseFloat(style.opacity || '1') > 0;
                         if ({str(is_visible).lower()} === isVisible) {{
                             resolve({{success: true}});
@@ -2187,6 +2304,7 @@ class BrowserScreenshot(BaseTool):
         try:
             mgr = get_browser_cdp_manager(self._app_port)
             async def _shot(sess, target):
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                 await _ensure_runtime(sess)
                 try:
                     await sess.call("Page.enable", {}, timeout=4)
@@ -2240,6 +2358,8 @@ class BrowserScreenshot(BaseTool):
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(raw)
             return ToolResult(output=f"Zapisano zrzut ekranu: {out}\nURL: {meta.get('url','')}\nTytuł: {meta.get('title','')}")
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -2283,7 +2403,9 @@ class BrowserPressKey(BaseTool):
             if not payload:return ToolResult.fail(f"Nie znam klawisza: {key!r}.")
             mgr = get_browser_cdp_manager(self._app_port)
             async def _do(sess, target):
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                 await _ensure_runtime(sess);before=await _page_snapshot(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root, str(before.get("url") or target.get("url") or ""))
                 try: await sess.call("Emulation.setFocusEmulationEnabled",{"enabled":True},timeout=3)
                 except Exception: pass
                 modcodes={"Control":17,"Shift":16,"Alt":18,"Meta":91}
@@ -2294,9 +2416,13 @@ class BrowserPressKey(BaseTool):
                 for m in reversed(mod_names): await sess.call("Input.dispatchKeyEvent",{"type":"keyUp","key":m,"code":m+"Left","windowsVirtualKeyCode":modcodes[m],"nativeVirtualKeyCode":modcodes[m],"modifiers":0},timeout=4)
                 try: await sess.call("Emulation.setFocusEmulationEnabled",{"enabled":False},timeout=3)
                 except Exception: pass
-                await _settle_page(sess,1000);after=await _page_snapshot(sess);return before,after
+                await _settle_page(sess,1000);after=await _page_snapshot(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root, str(after.get("url") or ""), evacuate=True)
+                return before,after
             before,after=await mgr.with_page(tab_index,_do)
             return ToolResult(output=f"Naciśnięto {key!r}. URL: {after.get('url','')}\n"+await _delta(before,after))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -2339,12 +2465,38 @@ class BrowserWaitForText(BaseTool):
         mgr = get_browser_cdp_manager(self._app_port)
         try:
             async def _do(sess, target):
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                 await _ensure_runtime(sess)
                 deadline = time.time() + timeout_s
                 last = False
                 js = """(() => {
-                  try { return (document.body && document.body.innerText || '').toLowerCase(); }
-                  catch(e) { return ''; }
+                  try {
+                    const root = document.body;
+                    if (!root) return '';
+                    const isHidden = (el) => {
+                      let cur = el;
+                      while (cur && cur.nodeType === 1) {
+                        const tag = cur.tagName;
+                        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return true;
+                        const st = window.getComputedStyle(cur);
+                        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0) return true;
+                        if (cur.offsetParent === null && cur.getClientRects().length === 0) return true;
+                        cur = cur.parentElement;
+                      }
+                      return false;
+                    };
+                    const parts = [];
+                    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                    let node;
+                    while ((node = walker.nextNode())) {
+                      const val = (node.nodeValue || '').trim();
+                      if (!val) continue;
+                      const parent = node.parentElement;
+                      if (!parent || isHidden(parent)) continue;
+                      parts.push(val);
+                    }
+                    return parts.join(' ').toLowerCase();
+                  } catch(e) { return ''; }
                 })()"""
                 low_needle = needle.lower()
                 while time.time() < deadline:
@@ -2362,6 +2514,8 @@ class BrowserWaitForText(BaseTool):
                 return ToolResult(output=f"Tekst {needle!r} {state} na stronie.")
             state = "nie pojawił się" if want_appear else "nadal jest widoczny"
             return ToolResult.fail(f"Limit czasu ({timeout_s:.0f}s): tekst {needle!r} {state}.")
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -2397,9 +2551,12 @@ class BrowserGoBack(BaseTool):
                 await asyncio.sleep(0.8)
                 await _wait_dom_ready(sess, timeout_s=8.0)
                 after = await _page_meta(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root, str(after.get("url") or ""), evacuate=True)
                 return before, after
             before, after = await mgr.with_page(tab_index, _do)
             return ToolResult(output=f"Wrócono. URL: {after.get('url','')}\nTytuł: {after.get('title','') or '(bez tytułu)'}")
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -2441,11 +2598,13 @@ class BrowserSelect(BaseTool):
             want = str(value)
             mgr = get_browser_cdp_manager(self._app_port)
             async def _do(sess, target_obj):
+                await _assert_cdp_tab_allowed(mgr, sess, target_obj, self._root)
                 await _ensure_runtime(sess)
+                before=await _page_snapshot(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target_obj, self._root, str(before.get("url") or target_obj.get("url") or ""))
                 prepared_id = await _prepare_browser_element_id(sess, mgr, target_obj, element_id) if element_id is not None else None
                 selector = await _resolve_target(sess, target, prepared_id, None, role, name, label, exact)
                 selector,action_frame=_unwrap_semantic_frame(selector,None)
-                before=await _page_snapshot(sess)
                 js = f"""
 (() => {{
   {NEMO_FIND_JS}
@@ -2471,6 +2630,7 @@ class BrowserSelect(BaseTool):
 """
                 r = await _eval(sess, js, action_frame, timeout=8)
                 await _settle_page(sess,1000);after=await _page_snapshot(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target_obj, self._root, str(after.get("url") or ""), evacuate=True)
                 return (r if isinstance(r, dict) else {}), before, after
             res, before, after = await mgr.with_page(tab_index, _do)
             if not isinstance(res, dict) or not res.get("ok"):
@@ -2485,6 +2645,8 @@ class BrowserSelect(BaseTool):
                     return ToolResult.fail(f"Nie znaleziono opcji {want!r}. Dostępne (próbka): {preview}")
                 return ToolResult.fail(f"Nie udało się wybrać opcji: {err}")
             return ToolResult(output=f"Wybrano opcję: {res.get('text')!r} (value={res.get('value')!r}).\n"+await _delta(before,after))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:
             msg = _exception_message(e)
             if CONNECT_ERR_PL in msg or "9222" in msg or "connect" in msg.lower():
@@ -2624,6 +2786,7 @@ class BrowserClickXY(BaseTool):
             if action=="drag" and (to_x is None or to_y is None): return ToolResult.fail("Drag wymaga to_x/to_y.")
             mgr=get_browser_cdp_manager(self._app_port)
             async def go(sess,target):
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                 await _ensure_runtime(sess); btn="right" if action=="right_click" else "left"
                 try: await sess.call("Emulation.setFocusEmulationEnabled",{"enabled":True},timeout=3)
                 except Exception: pass
@@ -2642,14 +2805,21 @@ class BrowserClickXY(BaseTool):
                     await sess.call("Input.dispatchMouseEvent",{"type":"mouseReleased","x":float(to_x),"y":float(to_y),"button":"left","buttons":0,"clickCount":1},timeout=4)
                     try:await sess.call("Emulation.setFocusEmulationEnabled",{"enabled":False},timeout=3)
                     except Exception:pass
+                    after_meta = await _page_meta(sess)
+                    await _assert_cdp_tab_allowed(mgr, sess, target, self._root, str(after_meta.get("url") or ""), evacuate=True)
                     return
                 count=2 if action=="double_click" else 1
                 await sess.call("Input.dispatchMouseEvent",{"type":"mousePressed","x":x,"y":y,"button":btn,"buttons":1 if btn=="left" else 2,"clickCount":count},timeout=4)
                 await sess.call("Input.dispatchMouseEvent",{"type":"mouseReleased","x":x,"y":y,"button":btn,"buttons":0,"clickCount":count},timeout=4)
                 try: await sess.call("Emulation.setFocusEmulationEnabled",{"enabled":False},timeout=3)
                 except Exception: pass
+                await _settle_page(sess, 600)
+                after_meta = await _page_meta(sess)
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root, str(after_meta.get("url") or ""), evacuate=True)
             await mgr.with_page(tab_index,go)
             return ToolResult(output=f"browser_click_xy: action={action}, x={x:g}, y={y:g}"+(f", to=({to_x},{to_y})" if action=="drag" else ""))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e: return ToolResult.fail(f"browser_click_xy: {e}")
 
 
@@ -2664,6 +2834,7 @@ class BrowserSlide(BaseTool):
       try:
         mgr=get_browser_cdp_manager(self._app_port)
         async def go(sess,t):
+          await _assert_cdp_tab_allowed(mgr, sess, t, self._root)
           await _ensure_runtime(sess);fid=frame_id
           q=selector or target
           if element_id is not None:
@@ -2752,9 +2923,13 @@ class BrowserSlide(BaseTool):
                 actual_moved=abs(float(post2["handle"]["x"])-float(info["handle"]["x"]));state_changed=actual_moved>=2
               state_changed=state_changed or before_state!=after_state
           except Exception:pass
+          if after_state.get("url"):
+            await _assert_cdp_tab_allowed(mgr, sess, t, self._root, str(after_state.get("url") or ""), evacuate=True)
           return {"ok":True,"method":method,"detected_slider":info,"start_xy":[sx,sy],"end_xy":[ex,ey],"moved_px":round(actual_moved,2),"state_changed":state_changed,"url_changed":before_state.get("url")!=after_state.get("url"),"hint":"Wynik sprawdzony geometrią i stanem DOM; fallback dotykowy najwyżej raz."}
         result=await mgr.with_page(tab_index,go)
         return ToolResult(output="browser_slide: "+json.dumps(result,ensure_ascii=False))
+      except _SiteFilterBlockedError as sfb:
+        return ToolResult.fail(str(sfb))
       except Exception as e:return ToolResult.fail("browser_slide: "+_exception_message(e))
 
 class BrowserFrames(BaseTool):
@@ -2767,6 +2942,7 @@ class BrowserFrames(BaseTool):
         try:
             mgr=get_browser_cdp_manager(self._app_port)
             async def go(sess,target):
+                await _assert_cdp_tab_allowed(mgr, sess, target, self._root)
                 await sess.call("Page.enable",{},timeout=4)
                 tree=await sess.call("Page.getFrameTree",{},timeout=5)
                 def flatten(n):
@@ -2786,6 +2962,8 @@ class BrowserFrames(BaseTool):
             frames=await mgr.with_page(tab_index,go)
             if not frames:return ToolResult(output="Brak iframe na tej karcie.")
             return ToolResult(output="\n".join(f"frame_id={f.get('id')} URL={f.get('url','')} {f.get('w','?')}x{f.get('h','?')} visible={f.get('visible','?')} parent={f.get('parent')}" for f in frames))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:return ToolResult.fail(f"browser_frames: {e}")
 
 
@@ -2801,6 +2979,7 @@ class BrowserUploadFile(BaseTool):
             if not path.is_file():return ToolResult.fail(f"Plik nie istnieje: {path}")
             mgr=get_browser_cdp_manager(self._app_port)
             async def go(sess,t):
+                await _assert_cdp_tab_allowed(mgr, sess, t, self._root)
                 await sess.call("DOM.enable",{},timeout=4)
                 d=await sess.call("DOM.getDocument",{"depth":-1,"pierce":True},timeout=6)
                 root=(d.get("root") or {}).get("nodeId")
@@ -2818,6 +2997,8 @@ class BrowserUploadFile(BaseTool):
                 return f"Ustawiono plik {path.name} ({path.stat().st_size} B) w polu file."
             msg=await mgr.with_page(tab_index,go)
             return ToolResult(output=msg)
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:return ToolResult.fail(f"browser_upload_file: {e}")
 
 
@@ -2832,6 +3013,7 @@ class BrowserConsole(BaseTool):
             limit=max(1,min(30,int(limit))); mgr=get_browser_cdp_manager(self._app_port)
             js=r"""(()=>{if(!window.__nemoConsoleRing){const b=[];window.__nemoConsoleRing=b;const add=(type,args)=>{try{b.push({t:new Date().toISOString(),type,msg:args.map(x=>x&&x.stack||x&&x.message||String(x)).join(' ').slice(0,700)});if(b.length>30)b.splice(0,b.length-30)}catch(e){}};['log','warn','error','info','debug'].forEach(k=>{const o=console[k].bind(console);console[k]=(...a)=>{add(k,a);o(...a)}});add('capture','Nemo console buffer installed');window.addEventListener('error',e=>add('error',[e.message+' @ '+e.filename+':'+e.lineno+':'+e.colno]));window.addEventListener('unhandledrejection',e=>add('unhandledrejection',[e.reason]));}const failed=performance.getEntriesByType('resource').filter(x=>x.responseStatus>=400).slice(-10).map(x=>({type:'http',msg:x.responseStatus+' '+x.name}));return {logs:window.__nemoConsoleRing.slice(-30),failed};})()"""
             async def go(sess,t):
+                await _assert_cdp_tab_allowed(mgr, sess, t, self._root)
                 await _ensure_runtime(sess)
                 for domain in ("Log.enable","Network.enable"):
                     try: await sess.call(domain,{},timeout=4)
@@ -2864,6 +3046,8 @@ class BrowserConsole(BaseTool):
             out += [f"[{x.get('type')}] {x.get('msg')}" for x in logs]
             out += [f"[HTTP] {x.get('msg')}" for x in failed]
             return ToolResult(output="\n".join(out))
+        except _SiteFilterBlockedError as sfb:
+            return ToolResult.fail(str(sfb))
         except Exception as e:return ToolResult.fail(f"browser_console: {e}")
 
 

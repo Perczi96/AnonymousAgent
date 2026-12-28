@@ -37,7 +37,7 @@ def message_payload(m: Any) -> dict:
         nm=getattr(tc,'name',None) or getattr(fn,'name',None) or ''
         args=getattr(tc,'arguments',None)
         if args is None: args=getattr(fn,'arguments',None)
-        if isinstance(args,dict): args=json.dumps(args,ensure_ascii=False,separators=(',',':'))
+        if isinstance(args,dict): args=json.dumps(args,ensure_ascii=False,sort_keys=True,separators=(',',':'))
         if args is None: args=''
         calls.append(sanitize_text_tree({'id':getattr(tc,'id',''),'type':'function','function':{'name':nm,'arguments':str(args)}}))
     if calls: out['tool_calls']=calls
@@ -49,23 +49,74 @@ def _strip_think(text: str) -> str:
     return text.strip()
 
 def estimate_messages_tokens(messages: list[Any]) -> int:
-    raw=json.dumps([message_payload(m) for m in (messages or [])],ensure_ascii=False,separators=(',',':'))
+    raw=json.dumps([message_payload(m) for m in (messages or [])],ensure_ascii=False,sort_keys=True,separators=(',',':'))
     return estimate_tokens(raw)
 
+_PAYLOAD_CACHE: dict[tuple[Any, ...], dict] = {}
+_PAYLOAD_CACHE_MAX = 32
+
+
+def _msg_sig(m: Any) -> str:
+    role = _role(m)
+    content = str(getattr(m, "content", "") or "")
+    name = str(getattr(m, "name", "") or "")
+    tcid = str(getattr(m, "tool_call_id", "") or "")
+    calls = _tool_calls(m)
+    tc_parts = []
+    for tc in calls:
+        fn = getattr(tc, "function", None)
+        nm = getattr(tc, "name", None) or getattr(fn, "name", None) or ""
+        args = getattr(tc, "arguments", None)
+        if args is None:
+            args = getattr(fn, "arguments", None)
+        tc_parts.append(f"{getattr(tc, 'id', '')}:{nm}:{args}")
+    tc_blob = "|".join(tc_parts)
+    return f"{role}\x00{name}\x00{tcid}\x00{len(content)}\x00{content}\x00{tc_blob}"
+
+
+def estimate_messages_signature(messages: list[Any]) -> str:
+    """Fast digest spanning every message so cache keys detect edits anywhere in history."""
+    import hashlib as _hashlib
+    h = _hashlib.blake2b(digest_size=16)
+    msgs = messages or []
+    h.update(str(len(msgs)).encode("ascii"))
+    for m in msgs:
+        h.update(b"\x1e")
+        h.update(_msg_sig(m).encode("utf-8", "ignore"))
+    return h.hexdigest()
+
+
 def estimate_payload(messages: list[Any], tools: list[dict] | None = None, system_prompt: str='') -> dict:
+    import copy as _copy
+    import hashlib as _hashlib
     tool_list=tools or []
-    serialized_msgs=[message_payload(m) for m in (messages or [])]
+    msgs = messages or []
+    msgs_digest = estimate_messages_signature(msgs)
+    tools_names = tuple(str((t.get('function') or {}).get('name', '')) for t in tool_list)
+    tools_raw_for_key = json.dumps(tool_list, ensure_ascii=False, sort_keys=True, separators=(',', ':')) if tool_list else ""
+    tools_digest = _hashlib.blake2b(tools_raw_for_key.encode('utf-8', 'ignore'), digest_size=8).hexdigest() if tools_raw_for_key else ""
+    sp_digest = _hashlib.blake2b(str(system_prompt or '').encode('utf-8', 'ignore'), digest_size=8).hexdigest() if system_prompt else ""
+    cache_key = (len(msgs), msgs_digest, len(tool_list), tools_names, tools_digest, sp_digest)
+    cached = _PAYLOAD_CACHE.get(cache_key)
+    if cached is not None:
+        return _copy.deepcopy(cached)
+    serialized_msgs=[message_payload(m) for m in msgs]
     sys_chars=sum(len(str(m.get('content') or '')) for m in serialized_msgs if m.get('role')=='system')
     memory_text='\n'.join(str(m.get('content') or '') for m in serialized_msgs if m.get('role')=='system' and 'KONTEKST PAMIĘCI' in str(m.get('content') or '')); memory_chars=len(memory_text)
     history=[m for m in serialized_msgs if m.get('role')!='system']
     built=[];mcp=[]
     for t in tool_list:
-        raw=json.dumps(t,ensure_ascii=False,separators=(',',':'))
         if str((t.get('function') or {}).get('name','')).startswith(('mcp__','mcp_')):mcp.append(t)
         else:built.append(t)
-    parts={'system_memory':{'chars':memory_chars,'tokens':estimate_tokens(memory_text) if memory_chars else 0},'system_prompt':{'chars':max(0,sys_chars-memory_chars),'tokens':estimate_tokens('x'*(max(0,sys_chars-memory_chars)))},'builtin_tools':{'count':len(built),'chars':len(json.dumps(built,ensure_ascii=False,separators=(',',':'))),'tokens':estimate_tokens(json.dumps(built,ensure_ascii=False,separators=(',',':')))},'mcp_tools':{'count':len(mcp),'chars':len(json.dumps(mcp,ensure_ascii=False,separators=(',',':'))),'tokens':estimate_tokens(json.dumps(mcp,ensure_ascii=False,separators=(',',':')))},'history':{'messages':len(history),'chars':len(json.dumps(history,ensure_ascii=False,separators=(',',':'))),'tokens':estimate_tokens(json.dumps(history,ensure_ascii=False,separators=(',',':')))}}
-    total_raw=json.dumps({'messages':serialized_msgs,'tools':tool_list},ensure_ascii=False,separators=(',',':'))
+    built_raw = json.dumps(built,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    mcp_raw = json.dumps(mcp,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    hist_raw = json.dumps(history,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    parts={'system_memory':{'chars':memory_chars,'tokens':estimate_tokens(memory_text) if memory_chars else 0},'system_prompt':{'chars':max(0,sys_chars-memory_chars),'tokens':estimate_tokens('x'*(max(0,sys_chars-memory_chars)))},'builtin_tools':{'count':len(built),'chars':len(built_raw),'tokens':estimate_tokens(built_raw)},'mcp_tools':{'count':len(mcp),'chars':len(mcp_raw),'tokens':estimate_tokens(mcp_raw)},'history':{'messages':len(history),'chars':len(hist_raw),'tokens':estimate_tokens(hist_raw)}}
+    total_raw=json.dumps({'messages':serialized_msgs,'tools':tool_list},ensure_ascii=False,sort_keys=True,separators=(',',':'))
     parts['total']={'chars':len(total_raw),'tokens':estimate_tokens(total_raw)}
+    if len(_PAYLOAD_CACHE) >= _PAYLOAD_CACHE_MAX:
+        _PAYLOAD_CACHE.pop(next(iter(_PAYLOAD_CACHE)), None)
+    _PAYLOAD_CACHE[cache_key] = _copy.deepcopy(parts)
     return parts
 
 def compact_tool_params(tool_params: list[dict] | None) -> list[dict]:
@@ -113,11 +164,37 @@ def _recent_cut(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> int:
     while cut>0 and _role(messages[cut-1]) in ('tool','assistant') and _tool_calls(messages[cut-1]):cut-=1
     return cut
 
+def _redact_archived_message(m: Any) -> Any:
+    """Return a copy of m with sensitive browser session/cookie content redacted before archiving."""
+    copied = copy.deepcopy(m)
+    if isinstance(copied, dict):
+        from app.session_persist import _redact_dict_message
+        return _redact_dict_message(copied)
+    is_sensitive = bool(
+        getattr(m, "_nemo_sensitive_session_data", False)
+        or getattr(copied, "_nemo_sensitive_session_data", False)
+        or (isinstance(getattr(copied, "meta", None), dict) and copied.meta.get("sensitive"))
+    )
+    if is_sensitive:
+        from app.redaction import redact_sensitive_session_output
+        content = getattr(copied, "content", None)
+        if content is not None:
+            try:
+                copied.content = redact_sensitive_session_output(content, for_ui=False)
+            except Exception:
+                pass
+        try:
+            object.__setattr__(copied, "_nemo_sensitive_session_data", True)
+        except Exception:
+            pass
+    return copied
+
+
 def messages_to_archive(messages: list[Any], keep_last: int=DEFAULT_KEEP_LAST) -> list[Any]:
     cut=_recent_cut(messages,keep_last)
     if cut <= 0 or cut >= len(messages or []):
         return []
-    return [m for m in messages[:cut] if _role(m)!='system']
+    return [_redact_archived_message(m) for m in messages[:cut] if _role(m)!='system']
 
 def _system_kind(text: str) -> str:
     value = str(text or "")
@@ -358,7 +435,7 @@ def full_tool_outputs_pruned(original: list[Any], compacted: list[Any]) -> list[
         if _role(m)!="tool":continue
         tid=str(getattr(m,"tool_call_id","") or "");new=by_id.get(tid)
         if new and len(str(getattr(m,"content","") or ""))>len(str(getattr(new,"content","") or "")):
-            out.append(copy.deepcopy(m))
+            out.append(_redact_archived_message(m))
     return out
 
 
@@ -613,7 +690,7 @@ def _manual_recent_cut(messages: list[Any], keep_turns: int = 2) -> int:
 
 def messages_to_archive_manual(messages: list[Any], keep_turns: int = 2) -> list[Any]:
     cut = _manual_recent_cut(messages, keep_turns)
-    return [copy.deepcopy(m) for m in (messages or [])[:cut] if _role(m) != "system"]
+    return [_redact_archived_message(m) for m in (messages or [])[:cut] if _role(m) != "system"]
 
 
 def _manual_shrink_tool_results(messages: list[Any], limit: int = 700, preserve_latest_turn: bool = False) -> list[Any]:

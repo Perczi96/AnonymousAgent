@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Version: 1.4.2**
+**Version: 1.5.0**
 
 Nemo is a local-first, tool-using AI agent with a lightweight web UI and browser automation through Chromium CDP or native W3C WebDriver BiDi for Firefox/Tor Browser. You choose the model, provider, tools, and level of autonomy. The application runs on your machine; the selected model may be remote or local, depending on your configuration.
 
@@ -14,7 +14,7 @@ Nemo is an independent project, not a cloud service and not a bundled LLM. Its l
 
 ## What makes Nemo different?
 
-Version 1.4.2 adds persistent, YAML-backed Skills with multi-skill activation and editor chips; a `/deep-research` engine with a backend Task Ledger, source-quality gates, and auditable research footer; a dedicated Instructions tab; and stronger HTTP, WebSocket, CSRF/CSWSH, Host-validation, and LAN PIN protections. The runtime tool registry remains **36 base tools** (with at most two opt-in tools).
+Version 1.5.0 brings the iPhone-focused responsive UI (r43–r47), stronger browser and execution security, and lower overhead on HDD systems with 6 GB RAM and LAN use. Highlights include the `Dostęp do stron` domain policy, opt-in browser cookies/storage without disk or SSE leakage, `bubblewrap` sandboxing with `--info-fd`, centralized `redaction.py`, hardened updater/Nuclei/Virtual Desktop/ZIP-bomb handling and `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-backed `/context`, incremental Thoughts and deferred UI scripts; real `Cache Hit Rate (%)` reporting; smarter Subagents; and complete PL/EN localization (930/930 keys). The registry remains **36 base tools + 3 opt-in tools** (including clipboard). Windows ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, the no-bwrap fallback and Chrome CDP were verified in a clean start on physical Windows hardware.
 
 | Feature | What it does |
 |---|---|
@@ -81,12 +81,14 @@ Nemo uses **nanoMuse** (`nanomuse==1.0.9`, GNU GPL-3.0-or-later) as an upstream 
 2. Install Python **3.11+** (for example, `winget install Python.Python.3.12`).
 3. Double-click `Start_Nemo_Windows.bat`.
 
+A clean Windows start from the repository ZIP with Python 3.12, the batch launcher, the fallback when bwrap is unavailable, and Chrome CDP was verified on physical Windows hardware.
+
 ### Linux (including Linux Mint)
 1. Extract the repository.
 2. Install Python 3.11+ and venv support. On Debian/Ubuntu/Mint, start with `sudo apt install python3 python3-venv`; some older releases need a newer Python package.
 3. Run `./start_nemo_linux.sh` (or `./start_nemo_desktop.sh` to launch the dedicated Linux desktop window).
 
-The launchers create a local `.venv`, install requirements, and start the app. The UI opens in a dedicated `--app=` window by default; choose a normal browser tab in Settings or pass `--tab-mode` (use `--app-mode` to force the app window). The first run requires you to configure a provider/model in Settings.
+The launchers create local .venv environments, install requirements, and start the app. The UI opens in a dedicated --app= window by default; choose a normal browser tab in Settings or pass --tab-mode (use --app-mode to force the app window). The first run requires you to configure a provider/model in Settings.
 
 ### Firefox / Tor Browser (optional BiDi mode)
 
@@ -98,7 +100,7 @@ Nemo uses OpenAI-compatible provider interfaces. Configure a compatible API endp
 
 ## Browser automation and security considerations
 
-Nemo uses local CDP for Chromium and native W3C WebDriver BiDi for Firefox/Tor Browser, each with a dedicated working profile under `data/`, separate from your everyday browser profile. **Do not expose the CDP or BiDi control interfaces to untrusted networks.** A third-party page can contain prompt-injection content intended to manipulate an agent with browser or tool access. Review actions and tool results, especially when using `full-access`; that mode can read or modify files and run commands within the permissions granted to the process.
+Nemo uses local CDP for Chromium and native W3C WebDriver BiDi for Firefox/Tor Browser, each with a dedicated working profile under data/, separate from your everyday browser profile. **Do not expose the CDP or BiDi control interfaces to untrusted networks.** The **`Dostęp do stron`** (`site_filter`) domain policy controls agent navigation and browser actions, but it is **not a network firewall**: it does not filter independent subresource, XHR, WebSocket, or separate iframe requests. A third-party page can contain prompt-injection content intended to manipulate an agent with browser or tool access. Review actions and tool results, especially when using full-access; that mode can read or modify files and run commands within the permissions granted to the process.
 
 LAN access is off by default. Enable it only when needed, prefer HTTPS, and consider enabling the optional PIN. A PIN and HTTPS reduce exposure but do not make an untrusted network safe. The optional Tor Browser (BiDi) mode routes only browser traffic through Tor. Requests sent to hosted model providers still use your regular network connection; use a local model (for example, Ollama) if you need model inference to stay on-device.
 
@@ -120,7 +122,7 @@ python tests/run_feature_pack_audit.py
 python tests/repair_regression.py
 ```
 
-These are project checks—not a complete security audit or cross-platform GUI test. The Windows launcher and GUI have **not** been tested on physical Windows hardware.
+These are project checks—not a complete security audit or cross-platform GUI test. The clean Windows ZIP installation and launcher path described above **were verified on physical Windows hardware**.
 
 ## License and credits
 

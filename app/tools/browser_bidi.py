@@ -737,17 +737,19 @@ async def shutdown_browser_bidi() -> None:
     proc, _PROCESS = _PROCESS, None
     _PROCESS_KIND = ""
     if proc and proc.poll() is None:
+        from app.platform_utils import is_windows, kill_process_tree_win32
+        on_win = is_windows()
         try:
-            if os.name != "nt":
+            if not on_win:
                 os.killpg(proc.pid, signal.SIGTERM)
-            else:
+            elif not kill_process_tree_win32(proc.pid):
                 proc.terminate()
             await asyncio.to_thread(proc.wait, 4)
         except Exception:
             try:
-                if os.name != "nt":
+                if not on_win:
                     os.killpg(proc.pid, signal.SIGKILL)
-                else:
+                elif not kill_process_tree_win32(proc.pid):
                     proc.kill()
             except Exception:
                 pass
@@ -829,6 +831,34 @@ function(){
  function _role(e){return e.getAttribute('role')||({'A':'link','BUTTON':'button','TEXTAREA':'textbox','SELECT':'combobox'}[e.tagName]|| (e.tagName==='INPUT'?({checkbox:'checkbox',radio:'radio',range:'slider'}[e.type]||'textbox'):'generic'))}
 }
 """
+
+
+async def _evacuate_blocked_bidi_tab(mgr: Any, c: Any, cid: str, target: dict[str, Any] | None = None) -> None:
+    """Navigate a BiDi tab that landed on a blocked URL to about:blank; close it if that fails."""
+    evacuated = False
+    try:
+        if c is not None and cid:
+            await c.command("browsingContext.navigate", {"context": cid, "url": "about:blank", "wait": "none"}, timeout=5)
+            evacuated = True
+    except Exception:
+        evacuated = False
+    if evacuated:
+        try:
+            mgr.snapshots.pop(cid, None)
+            mgr.fingerprints.pop(cid, None)
+            mgr.fingerprint_history.pop(cid, None)
+            mgr.revisions.pop(cid, None)
+            mgr._last_url[cid] = "about:blank"
+        except Exception:
+            pass
+        return
+    try:
+        if target is not None and target.get("tab_index") is not None and hasattr(mgr, "close_tab"):
+            await mgr.close_tab(int(target["tab_index"]))
+        elif c is not None and cid:
+            await c.command("browsingContext.close", {"context": cid}, timeout=5)
+    except Exception:
+        pass
 
 
 class BiDiDispatcher:
@@ -1152,23 +1182,42 @@ function(s){
     async def execute(self, tool_name: str, **kw) -> ToolResult:
         try:
             cfg = _config()
+            from app.site_filter import _extract_scheme, check_url_allowed
+            root_path = getattr(self, "root", None)
+            if tool_name in {"browser_open_tab", "browser_navigate"}:
+                candidate_url = str(kw.get("url") or ("https://www.google.com" if tool_name == "browser_open_tab" else "")).strip()
+                if candidate_url:
+                    if not _extract_scheme(candidate_url):
+                        candidate_url = "https://" + candidate_url
+                    allowed, block_reason = check_url_allowed(candidate_url, root=root_path)
+                    if not allowed:
+                        return ToolResult.fail(block_reason)
             mgr = get_manager(cfg["port"], self.app_port)
             if tool_name == "browser_list_tabs":
                 tabs = await mgr.refresh_contexts()
                 return ToolResult(output="\n".join([f"Liczba kart roboczych: {len(tabs)}"]+[f"[{i}] {t.get('title')}\n    {t.get('url')}" for i,t in enumerate(tabs)]) or "Brak kart roboczych.")
             if tool_name == "browser_open_tab":
-                target = await mgr.new_tab(str(kw.get("url") or "https://www.google.com"))
+                target_url = str(kw.get("url") or "https://www.google.com").strip() or "https://www.google.com"
+                if not _extract_scheme(target_url):
+                    target_url = "https://" + target_url
+                target = await mgr.new_tab(target_url)
                 cur = str(target.get("url") or "")
                 title = str(target.get("title") or "")
                 body_text = ""
+                client = None
+                target_cid = str(target.get("id") or "")
                 try:
                     client = await mgr.connect()
-                    page_meta = await client.call_function(str(target.get("id") or ""), "function(){return {title:document.title||'',url:location.href||'',body_text:(document.body?.innerText||'').slice(0,500)}}", timeout=4)
+                    page_meta = await client.call_function(target_cid, "function(){return {title:document.title||'',url:location.href||'',body_text:(document.body?.innerText||'').slice(0,500)}}", timeout=4)
                     title = str((page_meta or {}).get("title") or title)
                     cur = str((page_meta or {}).get("url") or cur)
                     body_text = str((page_meta or {}).get("body_text") or "")
                 except Exception:
                     pass
+                allowed_after, block_after = check_url_allowed(cur, root=root_path)
+                if not allowed_after:
+                    await _evacuate_blocked_bidi_tab(mgr, client, target_cid, target)
+                    return ToolResult.fail(block_after)
                 warning = ""
                 if cur.lower().startswith(("chrome-error://", "about:neterror", "about:certerror", "about:blank")) or not cur:
                     warning = "\nOSTRZEŻENIE: treść strony nie załadowała się; nie traktuj tego jako przeczytanego źródła."
@@ -1181,6 +1230,11 @@ function(s){
             if tool_name == "browser_focus_active_tab":
                 return ToolResult.fail("Aktywacja okna jest dostępna wyłącznie po jawnym kliknięciu przycisku „Otwórz kartę przeglądarki” w Nemo.")
             mgr, c, target, cid = await self._state(kw.get("tab_index"))
+            cur_tab_url = str(target.get("url") or "")
+            if tool_name not in {"browser_navigate", "browser_go_back"}:
+                allowed_cur, block_cur = check_url_allowed(cur_tab_url, root=root_path)
+                if not allowed_cur:
+                    return ToolResult.fail(block_cur)
             if tool_name in {"browser_click", "browser_type", "browser_select", "browser_click_xy",
                         "browser_slide", "browser_screenshot", "browser_fill_form",
                         "browser_press_key", "browser_scroll"}:
@@ -1202,12 +1256,36 @@ function(s){
             if tool_name == "browser_navigate":
                 url=str(kw.get("url") or "").strip()
                 if not url: return ToolResult.fail("Brak URL.")
-                if not url.startswith(("http://","https://","about:")): url="https://"+url
+                if not _extract_scheme(url): url="https://"+url
+                allowed, block_reason = check_url_allowed(url, root=root_path)
+                if not allowed:
+                    return ToolResult.fail(block_reason)
                 await c.command("browsingContext.navigate",{"context":cid,"url":url,"wait":"complete"},timeout=65 if ".onion" in url or cfg["kind"] == "tor" else 40)
-                mgr.snapshots.pop(cid,None);mgr.fingerprints.pop(cid,None);mgr.fingerprint_history.pop(cid,None);mgr.revisions.pop(cid,None);mgr._last_url[cid]=url
-                return ToolResult(output=f"Przejdź do strony.\nURL: {url}")
+                after_url = url
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or url)
+                except Exception:
+                    pass
+                allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                if not allowed_after:
+                    await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                    return ToolResult.fail(block_after)
+                mgr.snapshots.pop(cid,None);mgr.fingerprints.pop(cid,None);mgr.fingerprint_history.pop(cid,None);mgr.revisions.pop(cid,None);mgr._last_url[cid]=after_url
+                return ToolResult(output=f"Przejdź do strony.\nURL: {after_url}")
             if tool_name == "browser_go_back":
                 await c.command("browsingContext.traverseHistory",{"context":cid,"delta":-1},timeout=15)
+                after_url = ""
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or "")
+                except Exception:
+                    pass
+                if after_url:
+                    allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                    if not allowed_after:
+                        await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                        return ToolResult.fail(block_after)
                 return ToolResult(output="Cofnięto historię przeglądania.")
             if tool_name == "browser_read_page":
                 mode=str(kw.get("mode") or "default").lower()
@@ -1238,6 +1316,17 @@ function(s){
                         current=await self._eval(c,cid,"function(){return document.activeElement?.value||''}")
                         if str(current)==value: break
                 await asyncio.sleep(.25)
+                after_url = ""
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or "")
+                except Exception:
+                    pass
+                if after_url:
+                    allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                    if not allowed_after:
+                        await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                        return ToolResult.fail(block_after)
                 after=await self._body_text(c,cid)
                 # Refresh the one-per-tab snapshot and page revision after the action.
                 await self._read(mgr,c,target,cid,"default","",False,False,2500)
@@ -1245,6 +1334,17 @@ function(s){
             if tool_name == "browser_click_xy":
                 before=await self._body_text(c,cid)
                 await self._pointer(c,cid,kw.get("x",0),kw.get("y",0),str(kw.get("action") or "click"),kw.get("to_x"),kw.get("to_y"))
+                after_url = ""
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or "")
+                except Exception:
+                    pass
+                if after_url:
+                    allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                    if not allowed_after:
+                        await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                        return ToolResult.fail(block_after)
                 after=await self._body_text(c,cid)
                 return ToolResult(output="Wykonano akcję wskaźnika przez input.performActions.\n"+self._delta(before,after)+self._prompt_note(c))
             if tool_name == "browser_slide":
@@ -1257,6 +1357,17 @@ function(s){
                     dx = x - float(info["w"])/2 + float(info["w"])*pct/100
                 if dy is None: dy=y
                 await self._pointer(c,cid,x,y,"drag",dx,dy,kw.get("duration_ms") or 350)
+                after_url = ""
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or "")
+                except Exception:
+                    pass
+                if after_url:
+                    allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                    if not allowed_after:
+                        await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                        return ToolResult.fail(block_after)
                 after=await self._body_text(c,cid)
                 return ToolResult(output="Przesunięto suwak przez natywne akcje wskaźnika.\n"+self._delta(before,after)+self._prompt_note(c))
             if tool_name == "browser_scroll":
@@ -1274,6 +1385,17 @@ function(s){
             if tool_name == "browser_press_key":
                 before=await self._body_text(c,cid)
                 await self._key(c,cid,str(kw.get("key") or "Enter"))
+                after_url = ""
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or "")
+                except Exception:
+                    pass
+                if after_url:
+                    allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                    if not allowed_after:
+                        await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                        return ToolResult.fail(block_after)
                 after=await self._body_text(c,cid)
                 return ToolResult(output="Naciśnięto klawisz.\n"+self._delta(before,after)+self._prompt_note(c))
             if tool_name == "browser_wait":
@@ -1284,7 +1406,7 @@ function(s){
                 end=time.monotonic()+seconds
                 while time.monotonic()<end:
                     if selector:
-                        found=await self._eval(c,cid,"function(s){try{const e=document.querySelector(s);if(!e)return false;const r=e.getBoundingClientRect(),st=getComputedStyle(e);return r.width>1&&r.height>1&&st.display!=='none'&&st.visibility!=='hidden'}catch(e){return false}}",[selector])
+                        found=await self._eval(c,cid,"function(s){try{const e=document.querySelector(s);if(!e)return false;const r=e.getBoundingClientRect(),st=getComputedStyle(e);const hasLayout=!(e.offsetParent===null&&e.getClientRects().length===0);return hasLayout&&r.width>1&&r.height>1&&st.display!=='none'&&st.visibility!=='hidden'&&parseFloat(st.opacity||'1')>0}catch(e){return false}}",[selector])
                         if (state=="hidden" and not found) or (state!="hidden" and found): break
                     elif state=="network_idle":
                         quiet_since=time.monotonic()
@@ -1306,9 +1428,22 @@ function(s){
             if tool_name == "browser_wait_for_text":
                 text=str(kw.get("text") or "");end=time.monotonic()+max(.5,min(60,float(kw.get("timeout_seconds") or 10)))
                 want=bool(kw.get("appear",True))
+                visible_text_js = (
+                    "function(){try{const root=document.body;if(!root)return '';"
+                    "const isHidden=el=>{let cur=el;while(cur&&cur.nodeType===1){"
+                    "const tag=cur.tagName;if(tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT'||tag==='TEMPLATE')return true;"
+                    "const st=getComputedStyle(cur);"
+                    "if(st.display==='none'||st.visibility==='hidden'||parseFloat(st.opacity||'1')<=0)return true;"
+                    "if(cur.offsetParent===null&&cur.getClientRects().length===0)return true;"
+                    "cur=cur.parentElement;}return false;};"
+                    "const parts=[];const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n;"
+                    "while((n=w.nextNode())){const v=(n.nodeValue||'').trim();if(!v)continue;"
+                    "const p=n.parentElement;if(!p||isHidden(p))continue;parts.push(v);}"
+                    "return parts.join(' ');}catch(e){return '';}}"
+                )
                 while time.monotonic()<end:
-                    body=await self._eval(c,cid,"function(){return document.body?.innerText||''}")
-                    if (text in str(body))==want: return ToolResult(output=f"Warunek tekstu spełniony: {text[:100]}")
+                    body=await self._eval(c,cid,visible_text_js)
+                    if (text.lower() in str(body).lower())==want: return ToolResult(output=f"Warunek tekstu spełniony: {text[:100]}")
                     await asyncio.sleep(.25)
                 return ToolResult.fail("Przekroczono czas oczekiwania na tekst.")
             if tool_name == "browser_fill_form":
@@ -1331,6 +1466,20 @@ function(s){
                     try:
                         inf=await self._find(c,cid,target=str(kw["submit"]),role="button");await self._pointer(c,cid,inf["x"],inf["y"])
                     except Exception as exc: rows.append("submit: "+_exception_message(exc)[:120])
+                # Filling fields can itself trigger navigation (for example, onchange);
+                # submit can also redirect. Check the final URL after either path.
+                await asyncio.sleep(.25)
+                after_url = ""
+                try:
+                    meta = await c.call_function(cid, "function(){return {url:location.href||''}}", timeout=4)
+                    after_url = str((meta or {}).get("url") or "")
+                except Exception:
+                    pass
+                if after_url:
+                    allowed_after, block_after = check_url_allowed(after_url, root=root_path)
+                    if not allowed_after:
+                        await _evacuate_blocked_bidi_tab(mgr, c, cid, target)
+                        return ToolResult.fail(block_after)
                 after=await self._body_text(c,cid)
                 return ToolResult(output="browser_fill_form:\n"+"\n".join(rows)+"\n"+self._delta(before,after)+self._prompt_note(c))
             if tool_name == "browser_screenshot":
@@ -1702,30 +1851,72 @@ async def browser_reconnect_engine(root: Path = ROOT, app_port: int | None = Non
     return await asyncio.to_thread(ensure_browser_cdp, root, 10.0)
 
 
-async def browser_new_tab_engine(url: str = "about:blank", app_port: int | None = None) -> dict[str, Any]:
+async def browser_new_tab_engine(
+    url: str = "about:blank",
+    app_port: int | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    effective_root = Path(root) if root else ROOT
+    raw_url = str(url or "about:blank").strip() or "about:blank"
+    from app.site_filter import _extract_scheme, check_url_allowed
+    if not _extract_scheme(raw_url):
+        raw_url = "https://" + raw_url
+    allowed, block_reason = check_url_allowed(raw_url, root=effective_root)
+    if not allowed:
+        return {"ok": False, "error": block_reason}
     if _config()["engine"] == "bidi":
         try:
-            target = await get_manager(_config()["port"], app_port).new_tab(url)
-            return {"ok": True, "output": f"Otwarto nową kartę roboczą w tle. tab_index: {target.get('tab_index')}. URL: {target.get('url','')}"}
+            mgr = get_manager(_config()["port"], app_port)
+            target = await mgr.new_tab(raw_url)
+            after_url = str(target.get("url") or raw_url)
+            allowed_after, block_after = check_url_allowed(after_url, root=effective_root)
+            if not allowed_after:
+                client = None
+                try:
+                    client = await mgr.connect()
+                except Exception:
+                    client = None
+                await _evacuate_blocked_bidi_tab(mgr, client, str(target.get("id") or ""), target)
+                return {"ok": False, "error": block_after}
+            return {"ok": True, "output": f"Otwarto nową kartę roboczą w tle. tab_index: {target.get('tab_index')}. URL: {after_url}"}
         except Exception as exc:
             return {"ok": False, "error": _exception_message(exc)}
     from app.tools.browser_cdp import BrowserOpenTab
-    result = await BrowserOpenTab(app_port=app_port).execute(url=url)
+    result = await BrowserOpenTab(app_port=app_port, root=effective_root).execute(url=raw_url)
     return {"ok": bool(getattr(result,"ok",False)), "output": getattr(result,"output",""), "error": getattr(result,"error",None)}
 
 
-async def browser_eval_js_bidi(script: str, app_port: int | None = None) -> ToolResult:
+async def browser_eval_js_bidi(
+    script: str,
+    app_port: int | None = None,
+    *,
+    root: Path | None = None,
+    allow_session_storage_read: bool | None = None,
+) -> ToolResult:
     try:
         from app.tools.network_tap import browser_eval_session_access_blocked, redact_eval_output
-        if browser_eval_session_access_blocked(script):
+        from app.site_filter import check_url_allowed
+        effective_root = Path(root) if root else ROOT
+        if allow_session_storage_read is None:
+            from app.tools.nemo_tools import _read_allow_session_storage_setting
+            allow_read = _read_allow_session_storage_setting(effective_root)
+        else:
+            allow_read = bool(allow_session_storage_read)
+        if not allow_read and browser_eval_session_access_blocked(script):
             return ToolResult.fail("browser_session_secret_blocked: Odczyt cookies/localStorage/sessionStorage z zalogowanej przeglądarki jest zablokowany dla ochrony sesji użytkownika przed wyciekiem do API LLM. Jeśli strona wymaga zalogowania, poproś użytkownika o użycie «Przejmij kontrolę».")
         mgr=get_manager(_config()["port"],app_port);c=await mgr.connect();target=await mgr.target(None)
+        allowed, block_reason = check_url_allowed(str(target.get("url") or ""), root=effective_root)
+        if not allowed:
+            return ToolResult.fail(block_reason)
         from app.tools.browser_cdp import _wrap_eval_script
         wrapped = _wrap_eval_script(str(script or ""))
         value=await c.call_function(target["id"],"function(){return "+wrapped+"}",timeout=15)
-        safe = redact_eval_output(value)
-        output = json.dumps(safe,ensure_ascii=False,default=str)
-        return ToolResult(output=str(output)[:12000])
+        out_val = value if allow_read else redact_eval_output(value)
+        output = json.dumps(out_val,ensure_ascii=False,default=str)
+        res = ToolResult(output=str(output)[:12000])
+        if allow_read:
+            object.__setattr__(res, "_nemo_sensitive_session_data", True)
+        return res
     except Exception as exc:
         from app.tools.network_tap import redact_eval_output
         return ToolResult.fail(f"browser_eval_js (BiDi): {redact_eval_output(_exception_message(exc))[:250]}")

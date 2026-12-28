@@ -11,7 +11,7 @@ def test_reflection_json_parser_accepts_fences_and_surrounding_text():
 
 def test_learning_frontend_does_not_duplicate_failure_prefix():
     js = (Path(__file__).resolve().parents[1] / "app" / "static" / "nemo_learning.js").read_text(encoding="utf-8")
-    assert "notice(err.message||'Analiza nie powiodła się.'" in js
+    assert "notice(err.message||nt('learning_analyze_err'" in js
     assert "notice('Analiza nie powiodła się: " not in js
 
 

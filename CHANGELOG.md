@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.5.0 (2026-12-28)
+
+- **Mobile UI for iPhone (r43–r47):** consolidated responsive shell, touch-sized navigation and controls, mobile session drawer/options panel, refined Settings modal, and a compact composer/topbar layout.
+- **Security hardening:** the **Dostęp do stron** domain policy (site_filter) governs agent navigation and browser actions, with an emergency escape to about:blank; cookies/storage access is opt-in and does not persist to disk or leak through SSE; the bubblewrap sandbox uses --info-fd; centralized secret handling lives in redaction.py; updater, Nuclei, Virtual Desktop, ZIP-bomb handling, and MAX_LOG_BYTES limits were hardened.
+- **Performance on HDD, 6 GB RAM and LAN:** GZipSSEBypassMiddleware avoids compressing SSE streams, sessions_index.json reduces session discovery work, /context uses RAM-backed data, Thoughts updates incrementally, and non-critical UI scripts use defer.
+- **More useful runtime metrics and Subagents:** real Cache Hit Rate (%) reporting and smarter Subagent tool selection; the registry keeps **36 base tools**, with three opt-in tools (including clipboard) kept outside the default prefix.
+- **Complete PL/EN localization:** all **930/930** translation keys are present in both languages.
+- **Windows readiness:** platform_utils.py, Start_Nemo_Windows.bat, lifespan startup, bubblewrap fallback behavior, and Chrome CDP startup support a clean Windows ZIP installation. A clean start using ZIP + Python 3.12 + the batch launcher, fallback without bwrap, and Chrome CDP was verified on physical Windows hardware.
+
 ## v1.4.2 (2026-12-26)
 
 - **Persistent Skills v2:** persist active skills in sessions with SHA-256 verification and backward migration; activate multiple skills (`/skill1 /skill2`), turn them off with `/skill off` or `/skill off <name>`, and validate likely typos without sending them to the model. Explicit invocation avoids indexing inactive skills in `messages[1]` to protect KV-Cache stability. Skills are preserved through compression and `Branch`, inherited by Subagents with filtered `learned_rules`, and support validated YAML frontmatter (`PyYAML>=6.0`, HTTP 400 with a line number on invalid YAML). The UI adds active-skill chips with `×`, an upward-opening `/` autocomplete menu, and description plus full YAML editor under Settings → Skills.

@@ -34,14 +34,26 @@ async def run_argv(argv, timeout, limit=8*1024*1024):
         await asyncio.gather(*tasks)
     except (asyncio.TimeoutError,asyncio.CancelledError) as exc:
         timed_out=isinstance(exc,asyncio.TimeoutError)
-        try: os.killpg(proc.pid,signal.SIGTERM)
-        except ProcessLookupError: pass
-        try: await asyncio.wait_for(proc.wait(),timeout=1.5)
-        except Exception:
-            try: os.killpg(proc.pid,signal.SIGKILL)
-            except ProcessLookupError: pass
-            try: await proc.wait()
-            except Exception: pass
+        from app.platform_utils import is_windows, kill_process_tree_win32
+        if is_windows():
+            if not kill_process_tree_win32(proc.pid):
+                try: proc.terminate()
+                except (ProcessLookupError, OSError): pass
+            try: await asyncio.wait_for(proc.wait(),timeout=1.5)
+            except Exception:
+                try: proc.kill()
+                except (ProcessLookupError, OSError): pass
+                try: await proc.wait()
+                except Exception: pass
+        else:
+            try: os.killpg(proc.pid,signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError): pass
+            try: await asyncio.wait_for(proc.wait(),timeout=1.5)
+            except Exception:
+                try: os.killpg(proc.pid,signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError): pass
+                try: await proc.wait()
+                except Exception: pass
         for task in tasks:
             if not task.done(): task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
@@ -86,11 +98,43 @@ def json_flag_for_version(version_text: str) -> str:
 
 
 def sanitize_output(value):
-    text=ANSI_RE.sub("",str(value or ""))
-    text=re.sub(r"(?i)(authorization|proxy-authorization|cookie|set-cookie|x-api-key) *[:=] *(?:Bearer +|Basic +)?[^,; ]+",r"\1: [REDACTED]",text)
-    text=re.sub(r"(?i)(Bearer|Basic) +[^ ,;]+",r"\1 [REDACTED]",text)
-    text=re.sub(r"(?i)(nvapi-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+)", "[REDACTED]", text)
-    return text
+    from app.redaction import redact_text
+    text = ANSI_RE.sub("", str(value or ""))
+    return redact_text(text, mask="[REDACTED]")
+
+
+def _validate_template_paths(templates: Any, templates_root: Path | None) -> tuple[list[str] | None, str | None]:
+    if not isinstance(templates, list):
+        return [], None
+    if templates and templates_root is None:
+        return None, "Nie znaleziono katalogu nuclei-templates."
+    base = templates_root.resolve() if templates_root is not None else None
+    validated: list[str] = []
+    for item in templates:
+        if not isinstance(item, str):
+            return None, "Nieprawidłowa ścieżka/ID szablonu."
+        raw = item.strip()
+        if (
+            not raw
+            or raw.startswith("-")
+            or "," in raw
+            or "\x00" in raw
+            or re.match(r"(?i)^[a-z][a-z0-9+.-]*://", raw)
+        ):
+            return None, "Nieprawidłowa ścieżka/ID szablonu."
+        candidate_path = Path(raw)
+        if candidate_path.is_absolute():
+            return None, "Nieprawidłowa ścieżka/ID szablonu: niedozwolona ścieżka bezwzględna."
+        if ".." in candidate_path.parts or "\\" in raw:
+            return None, "Nieprawidłowa ścieżka/ID szablonu."
+        assert base is not None
+        resolved = (base / raw).resolve(strict=False)
+        try:
+            resolved.relative_to(base)
+        except ValueError:
+            return None, "Nieprawidłowa ścieżka/ID szablonu: wychodzi poza katalog szablonów."
+        validated.append(resolved.relative_to(base).as_posix())
+    return validated, None
 
 
 def workspace_child(workspace: Path, name: str) -> Path:
@@ -180,11 +224,11 @@ try:
                     templates=kw.get("templates") if isinstance(kw.get("templates"),list) else []
                     if not td: return ToolResult.fail("Nie znaleziono katalogu nuclei-templates.")
                     if not templates or len(templates)>100: return ToolResult.fail("Podaj 1–100 ścieżek/ID szablonów do walidacji.")
-                    for item in templates:
-                        if not isinstance(item,str) or not item or item.startswith("-") or ".." in Path(item).parts:
-                            return ToolResult.fail("Nieprawidłowa ścieżka/ID szablonu.")
-                    code,out,err=await run_argv([binary,"-validate","-duc","-nc","-t",",".join(templates)],60)
-                    return ToolResult(output=json.dumps({"valid":code==0,"exit_code":code,"templates":templates,"stdout":out[-5000:],"stderr":err[-3000:]},ensure_ascii=False))
+                    safe_templates, tpl_err = _validate_template_paths(templates, td)
+                    if tpl_err:
+                        return ToolResult.fail(tpl_err)
+                    code,out,err=await run_argv([binary,"-validate","-duc","-nc","-t",",".join(safe_templates)],60)
+                    return ToolResult(output=json.dumps({"valid":code==0,"exit_code":code,"templates":safe_templates,"stdout":out[-5000:],"stderr":err[-3000:]},ensure_ascii=False))
                 if action!="scan": return ToolResult.fail("Nieznana akcja Nuclei.")
                 targets=kw.get("targets") if isinstance(kw.get("targets"),list) else []
                 if str(kw.get("target") or "").strip(): targets=[kw["target"]]
@@ -205,11 +249,12 @@ try:
                     target_file=td/("nuclei-targets-"+str(os.getpid())+"-"+str(time.time_ns())+".txt")
                     target_file.write_text("\n".join(targets)+"\n",encoding="utf-8"); argv += ["-l",str(target_file)]
                 templates=kw.get("templates") if isinstance(kw.get("templates"),list) else []
-                for item in templates:
-                    if not isinstance(item,str) or not item or item.startswith("-") or ".." in Path(item).parts:
+                if templates:
+                    safe_templates, tpl_err = _validate_template_paths(templates, templates_dir())
+                    if tpl_err:
                         if target_file: target_file.unlink(missing_ok=True)
-                        return ToolResult.fail("Nieprawidłowy szablon.")
-                if templates: argv += ["-t",",".join(templates)]
+                        return ToolResult.fail(tpl_err)
+                    argv += ["-t",",".join(safe_templates)]
                 for key,flag in (("tags","-tags"),("exclude_tags","-etags"),("severity","-severity")):
                     values=kw.get(key) if isinstance(kw.get(key),list) else []
                     if values: argv += [flag,",".join(str(x) for x in values[:30])]

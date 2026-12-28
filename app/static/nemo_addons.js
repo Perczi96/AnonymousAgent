@@ -30,12 +30,21 @@
 
   // ---------------- helpers ----------------
   function $(sel){ return doc.querySelector(sel); }
+  function nt(k,v,f){ return win.nemoT ? win.nemoT(k,v,f) : (typeof v === 'string' ? v : (f || k)); }
+  function fmtLoc(){ return win.nemoFmtLocale ? win.nemoFmtLocale() : 'pl-PL'; }
   function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[c];
   }); }
-  function fmtNum(n){ return Number(n||0).toLocaleString('pl-PL'); }
+  function fmtNum(n){ return Number(n||0).toLocaleString(fmtLoc()); }
   function labelForLevel(l){
-    var m = {auto:'Auto (domyślny dla modelu)', off:'Wyłączony', low:'Niski', medium:'Średni', high:'Wysoki', max:'Maksymalny'};
+    var m = {
+      auto: nt('thinking_auto','Auto (domyślny dla modelu)'),
+      off: nt('thinking_off','Wyłączone'),
+      low: nt('thinking_low','Niskie'),
+      medium: nt('thinking_medium','Średnie'),
+      high: nt('thinking_high','Wysokie'),
+      max: nt('thinking_max','Maksymalne')
+    };
     return m[l] || l;
   }
   function fetchJSON(path, opts){
@@ -167,7 +176,7 @@
   function planSignature(plan){return JSON.stringify({title:plan&&plan.title||'',steps:(plan&&plan.steps||[]).map(function(s){return [String(s.id||''),String(s.text||'')];})});}
   function planStorageKey(plan){return 'nemo-plan-dismissed:'+String(sessionId||'none')+':'+planSignature(plan||state.plan||{});}
   function ensurePlanPill(){if(state.planPill&&state.planPill.isConnected)return state.planPill;var slot=ensurePlanSlot();if(!slot)return null;var pill=doc.createElement('button');pill.id='nemo-plan-pill';pill.className='nemo-plan-pill';pill.type='button';pill.onclick=function(){state.planDismissed=false;try{sessionStorage.removeItem(planStorageKey(state.plan));}catch(_e){}renderPlan();};slot.insertBefore(pill,slot.firstChild);state.planPill=pill;return pill;}
-  function updatePlanPill(){if(!state.planPill||!state.plan)return;var steps=state.plan.steps||[],done=steps.filter(function(x){return x.status==='done';}).length;state.planPill.textContent='📋 Plan ('+done+'/'+steps.length+') · pokaż';}
+  function updatePlanPill(){if(!state.planPill||!state.plan)return;var steps=state.plan.steps||[],done=steps.filter(function(x){return x.status==='done';}).length;state.planPill.textContent=nt('msg_plan_pill',{done:done,total:steps.length},'📋 Plan ('+done+'/'+steps.length+') · pokaż');}
   function dismissPlan(){if(!state.plan)return;state.planDismissed=true;try{sessionStorage.setItem(planStorageKey(state.plan),'1');}catch(_e){}renderPlan();}
   function formatPlanHeading(value){
     var title=String(value||'').trim();
@@ -191,7 +200,7 @@
     $('#nemo-plan-title').textContent = formatPlanHeading(state.plan.title);
     var steps = state.plan.steps || [];
     var done = steps.filter(function(s){ return s.status === 'done'; }).length;
-    $('#nemo-plan-count').textContent = '(' + done + '/' + steps.length + ')';updatePlanPill();updatePlanPill();
+    $('#nemo-plan-count').textContent = '(' + done + '/' + steps.length + ')';updatePlanPill();
     var body = $('#nemo-plan-body');
     body.innerHTML = '';
     steps.forEach(function(s){
@@ -211,27 +220,27 @@
   function showPlanDraft(payload, assistantDiv){
     if(!payload || !Array.isArray(payload.steps)) return;
     var box=doc.createElement('div'); box.className='nemo-plan-draft-actions';
-    var title=doc.createElement('div');title.className='nemo-plan-draft-title';title.textContent='Plan do zatwierdzenia: '+(payload.title||'Plan');
+    var title=doc.createElement('div');title.className='nemo-plan-draft-title';title.textContent=nt('msg_plan_draft_title',{title:payload.title||'Plan'},'Plan do zatwierdzenia: '+(payload.title||'Plan'));
     var list=doc.createElement('ol');list.className='nemo-plan-draft-list';
     payload.steps.forEach(function(step){var li=doc.createElement('li');li.textContent=step.text;list.appendChild(li);});
     var actions=doc.createElement('div');actions.className='nemo-plan-draft-buttons';
-    var approve=doc.createElement('button');approve.className='primary';approve.textContent='▶ Wykonaj plan';
-    var revise=doc.createElement('button');revise.textContent='✏ Popraw plan';
-    var cancel=doc.createElement('button');cancel.className='danger';cancel.textContent='✕ Anuluj plan';
-    approve.onclick=async function(){approve.disabled=true;try{var r=await fetchJSON('/api/chat/plan/approve',{method:'POST',body:JSON.stringify({session_id:sessionId})});setPlan(r.plan.title,r.plan.steps,'approved-'+Date.now());box.remove();if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=false;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=false;try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:false})});}catch{}}var planPrompt='Realizuj zatwierdzony plan dokładnie po kolei. Przed każdym krokiem aktualizuj plan_update na in_progress, po wykonaniu na done; w razie problemu retry lub failed. Nie pomijaj kroków i nie zmieniaj planu bez konieczności.\nZatwierdzony plan:\n'+r.plan.steps.map(function(s,i){return (i+1)+'. '+s.text;}).join('\n');if(typeof _sendNow==='function')await _sendNow(planPrompt);}catch(e){approve.disabled=false;toast('Nie udało się zatwierdzić planu: '+e.message,'err');}};
-    revise.onclick=function(){if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=true;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=true;try{fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:true})});}catch{}}var input=$('#input');if(input){input.placeholder='Napisz, co zmienić w planie…';input.focus();input.scrollIntoView({block:'nearest'});}toast('Opisz poprawki i wyślij — plan zostanie zaktualizowany bez wykonywania narzędzi.','info');};
-    cancel.onclick=async function(){try{await fetchJSON('/api/chat/plan/cancel',{method:'POST',body:JSON.stringify({session_id:sessionId})});}catch{}box.remove();if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=false;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=false;try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:false})});}catch{}}toast('Plan anulowany.','info');};
+    var approve=doc.createElement('button');approve.className='primary';approve.textContent=nt('msg_plan_approve','▶ Wykonaj plan');
+    var revise=doc.createElement('button');revise.textContent=nt('msg_plan_revise','✏ Popraw plan');
+    var cancel=doc.createElement('button');cancel.className='danger';cancel.textContent=nt('msg_plan_cancel','✕ Anuluj plan');
+    approve.onclick=async function(){approve.disabled=true;try{var r=await fetchJSON('/api/chat/plan/approve',{method:'POST',body:JSON.stringify({session_id:sessionId})});setPlan(r.plan.title,r.plan.steps,'approved-'+Date.now());box.remove();if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=false;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=false;try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:false})});}catch{}}var planPrompt='Realizuj zatwierdzony plan dokładnie po kolei. Przed każdym krokiem aktualizuj plan_update na in_progress, po wykonaniu na done; w razie problemu retry lub failed. Nie pomijaj kroków i nie zmieniaj planu bez konieczności.\nZatwierdzony plan:\n'+r.plan.steps.map(function(s,i){return (i+1)+'. '+s.text;}).join('\n');if(typeof _sendNow==='function')await _sendNow(planPrompt);}catch(e){approve.disabled=false;toast(nt('msg_plan_approve_err',{err:e.message},'Nie udało się zatwierdzić planu: '+e.message),'err');}};
+    revise.onclick=function(){if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=true;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=true;try{fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:true})});}catch{}}var input=$('#input');if(input){input.placeholder=nt('input_placeholder_revise_plan','Napisz, co zmienić w planie…');input.focus();input.scrollIntoView({block:'nearest'});}toast(nt('msg_plan_revise_toast','Opisz poprawki i wyślij — plan zostanie zaktualizowany bez wykonywania narzędzi.'),'info');};
+    cancel.onclick=async function(){try{await fetchJSON('/api/chat/plan/cancel',{method:'POST',body:JSON.stringify({session_id:sessionId})});}catch{}box.remove();if(typeof planFirstEnabled!=='undefined'){planFirstEnabled=false;var pf=document.getElementById('planFirstToggle');if(pf)pf.checked=false;try{await fetch('/api/session/plan-first',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId,enabled:false})});}catch{}}toast(nt('msg_plan_cancelled','Plan anulowany.'),'info');};
     actions.append(approve,revise,cancel);box.append(title,list,actions);if(assistantDiv)assistantDiv.appendChild(box);
   }
 
   // ---------------- context bar ----------------
   function buildContextBar(){
     var composer = $('.composer-tools-row') || $('.composer');
-    var html = '<button type="button" id="nemo-ctx-summary" class="nemo-ctx-summary" aria-expanded="false" title="Pokaż szczegóły kontekstu">'+
-      '<span class="nemo-ctx-dot"></span><span id="nemo-ctx-compact">Kontekst —</span><span class="nemo-ctx-mini-track"><span id="nemo-ctx-prog" class="nemo-ctx-prog"></span></span><span class="nemo-ctx-chevron">⌄</span></button>'+
+    var html = '<button type="button" id="nemo-ctx-summary" class="nemo-ctx-summary" aria-expanded="false" title="'+esc(nt('ctx_details_title','Pokaż szczegóły kontekstu'))+'" data-i18n-title="ctx_details_title">'+
+      '<span class="nemo-ctx-dot"></span><span id="nemo-ctx-compact">'+esc(nt('ctx_none','Kontekst —'))+'</span><span class="nemo-ctx-mini-track"><span id="nemo-ctx-prog" class="nemo-ctx-prog"></span></span><span class="nemo-ctx-chevron">⌄</span></button>'+
       '<div id="nemo-ctx-details" class="nemo-ctx-details" hidden>'+
-      '<div class="nemo-ctx-row"><span id="nemo-ctx-txt">—</span><button id="nemo-ctx-compress" class="small">Kompresuj teraz</button></div>'+
-      '<div id="nemo-ctx-breakdown" class="nemo-ctx-breakdown"></div><span id="nemo-ctx-hint" class="nemo-ctx-hint"></span><details id="nemo-ctx-last-summary" class="nemo-ctx-last-summary" hidden><summary>Ostatnie podsumowanie kompresji</summary><div id="nemo-ctx-last-summary-text"></div><small id="nemo-ctx-last-summary-meta"></small></details></div>';
+      '<div class="nemo-ctx-row"><span id="nemo-ctx-txt">—</span><button id="nemo-ctx-compress" class="small" data-i18n="ctx_compress_btn">'+esc(nt('ctx_compress_btn','Kompresuj teraz'))+'</button></div>'+
+      '<div id="nemo-ctx-breakdown" class="nemo-ctx-breakdown"></div><span id="nemo-ctx-hint" class="nemo-ctx-hint"></span><details id="nemo-ctx-last-summary" class="nemo-ctx-last-summary" hidden><summary data-i18n="ctx_last_summary">'+esc(nt('ctx_last_summary','Ostatnie podsumowanie kompresji'))+'</summary><div id="nemo-ctx-last-summary-text"></div><small id="nemo-ctx-last-summary-meta"></small></details></div>';
     var el = ensureEl('nemo-ctx-bar', html, composer, false);
     if(composer && el.parentNode!==composer) composer.appendChild(el);
     el.className = 'nemo-ctx-bar';
@@ -280,7 +289,7 @@
     var cbtn = $('#nemo-ctx-compress');
     if(cbtn) cbtn.onclick = compressConversation;
     if(state.ctxBar) state.ctxBar.style.display='inline-flex';
-    var pill = ensureEl('nemo-subagents-toggle', '<span>Subagenci</span>', composer, false);
+    var pill = ensureEl('nemo-subagents-toggle', '<span data-i18n="view_subagents">'+esc(nt('view_subagents','Subagenci'))+'</span>', composer, false);
     pill.className = 'nemo-subagents-toggle'; pill.setAttribute('role','switch'); pill.setAttribute('tabindex','0');
     pill.addEventListener('click', toggleSubagents);
     pill.addEventListener('keydown', function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleSubagents();}});
@@ -289,11 +298,11 @@
   async function refreshContext(){
     if(!sessionId){
       if(state.ctxBar)state.ctxBar.style.display='inline-flex';
-      if(state.ctxCompact)state.ctxCompact.textContent='Kontekst —';
-      if(state.ctxTxt)state.ctxTxt.textContent='Brak aktywnej sesji';
-      if(state.ctxBreakdown)state.ctxBreakdown.textContent='System 0 · Pamięć 0 · Narzędzia 0 · MCP 0 · Historia 0';
+      if(state.ctxCompact)state.ctxCompact.textContent=nt('ctx_none','Kontekst —');
+      if(state.ctxTxt)state.ctxTxt.textContent=nt('ctx_no_session','Brak aktywnej sesji');
+      if(state.ctxBreakdown)state.ctxBreakdown.textContent=nt('ctx_breakdown_empty','System 0 · Pamięć 0 · Narzędzia 0 · MCP 0 · Historia 0');
       var emptyButton=$('#nemo-ctx-compress');if(emptyButton)emptyButton.disabled=true;
-      if(state.ctxHint)state.ctxHint.textContent='Rozpocznij sesję, aby wyświetlić kontekst i uruchomić kompresję.';
+      if(state.ctxHint)state.ctxHint.textContent=nt('ctx_start_hint','Rozpocznij sesję, aby wyświetlić kontekst i uruchomić kompresję.');
       return;
     }
     try{
@@ -301,24 +310,24 @@
       if(!d.ok) return;
       var pct = Number(d.percent || 0);
       var used = Number(d.calibrated_estimate_tokens || d.estimated_tokens || 0);
-      var b=d.breakdown||{};var fmtPart=function(k){var x=b[k]||{};return fmtNum(x.calibrated_tokens??x.tokens??0)+' tok / '+fmtNum(x.chars||0)+' znaków';};
-      var win = Number(d.context_window || 0);
+      var b=d.breakdown||{};var fmtPart=function(k){var x=b[k]||{};return fmtNum(x.calibrated_tokens??x.tokens??0)+' tok / '+fmtNum(x.chars||0)+' '+nt('ctx_part_chars','znaków');};
+      var winSize = Number(d.context_window || 0);
       if(state.ctxProg){
         state.ctxProg.style.width = Math.min(100, Math.max(0, pct)) + '%';
         state.ctxProg.className = 'nemo-ctx-prog' + (pct > 85 ? ' nemo-ctx-red' : pct > 70 ? ' nemo-ctx-yellow' : '');
       }
       if(state.ctxTxt){
-        state.ctxTxt.textContent = fmtNum(used) + ' / ' + (win ? fmtNum(win) : '?') + ' tokenów (' + pct + '%)';
+        state.ctxTxt.textContent = nt('ctx_tokens_fmt',{used:fmtNum(used),win:winSize ? fmtNum(winSize) : '?',pct:pct},fmtNum(used) + ' / ' + (winSize ? fmtNum(winSize) : '?') + ' tokenów (' + pct + '%)');
       }
       if(state.ctxCompact){state.ctxCompact.textContent=fmtNum(used)+' ('+pct+'%)';}
-      if(state.ctxBreakdown){state.ctxBreakdown.textContent='System '+fmtNum((b.system_prompt||{}).calibrated_tokens||(b.system_prompt||{}).tokens||0)+' · Pamięć '+fmtNum((b.system_memory||{}).calibrated_tokens||(b.system_memory||{}).tokens||0)+' · Narzędzia '+fmtNum((b.builtin_tools||{}).calibrated_tokens||(b.builtin_tools||{}).tokens||0)+' · MCP '+fmtNum((b.mcp_tools||{}).calibrated_tokens||(b.mcp_tools||{}).tokens||0)+' · Historia '+fmtNum((b.history||{}).calibrated_tokens||(b.history||{}).tokens||0);}
+      if(state.ctxBreakdown){state.ctxBreakdown.textContent=nt('ctx_part_system','System')+' '+fmtNum((b.system_prompt||{}).calibrated_tokens||(b.system_prompt||{}).tokens||0)+' · '+nt('ctx_part_memory','Pamięć')+' '+fmtNum((b.system_memory||{}).calibrated_tokens||(b.system_memory||{}).tokens||0)+' · '+nt('ctx_part_tools','Narzędzia')+' '+fmtNum((b.builtin_tools||{}).calibrated_tokens||(b.builtin_tools||{}).tokens||0)+' · '+nt('ctx_part_mcp','MCP')+' '+fmtNum((b.mcp_tools||{}).calibrated_tokens||(b.mcp_tools||{}).tokens||0)+' · '+nt('ctx_part_history','Historia')+' '+fmtNum((b.history||{}).calibrated_tokens||(b.history||{}).tokens||0);}
       if(state.ctxHint){
-        state.ctxHint.textContent = pct > 85 ? 'Wysokie zużycie — kompresja zalecana.' : (d.actual_prompt_tokens ? 'Estymata skalibrowana; ostatnie API: '+fmtNum(d.actual_prompt_tokens)+' tok.' : 'Szacunek payloadu (≈4 znaki/token).');
+        state.ctxHint.textContent = pct > 85 ? nt('ctx_hint_high','Wysokie zużycie — kompresja zalecana.') : (d.actual_prompt_tokens ? nt('ctx_hint_calibrated',{n:fmtNum(d.actual_prompt_tokens)},'Estymata skalibrowana; ostatnie API: '+fmtNum(d.actual_prompt_tokens)+' tok.') : nt('ctx_hint_est','Szacunek payloadu (≈4 znaki/token).'));
       }
-      if(state.ctxTxt){state.ctxTxt.title='System: '+fmtPart('system_prompt')+' | Pamięć: '+fmtPart('system_memory')+' | Narzędzia: '+fmtPart('builtin_tools')+' | MCP: '+fmtPart('mcp_tools')+' | Historia wysyłana: '+fmtPart('history')+' | Historia zapisana: '+fmtPart('history_raw')+' | Kalibracja: '+(d.calibration_ratio?('×'+d.calibration_ratio):'brak')+' | Ostatnie rzeczywiste usage: '+fmtNum(d.actual_prompt_tokens||0)+' tok';}
+      if(state.ctxTxt){state.ctxTxt.title=nt('ctx_part_system','System')+': '+fmtPart('system_prompt')+' | '+nt('ctx_part_memory','Pamięć')+': '+fmtPart('system_memory')+' | '+nt('ctx_part_tools','Narzędzia')+': '+fmtPart('builtin_tools')+' | '+nt('ctx_part_mcp','MCP')+': '+fmtPart('mcp_tools')+' | '+nt('ctx_part_history','Historia')+': '+fmtPart('history')+' | '+nt('ctx_part_calib','Kalibracja')+': '+(d.calibration_ratio?('×'+d.calibration_ratio):nt('ctx_part_calib_none','brak'))+' | '+nt('ctx_part_actual_usage','Ostatnie rzeczywiste usage')+': '+fmtNum(d.actual_prompt_tokens||0)+' tok';}
       if(state.restoredSubagentSession!==sessionId){state.restoredSubagentSession=sessionId;state.subagents.clear();(d.subagent_cards||[]).forEach(function(item){renderSubagentEnd(item);});}
       var last=d.last_compression_summary||{};var lastBox=$('#nemo-ctx-last-summary');
-      if(lastBox){lastBox.hidden=!last.text;var lastText=$('#nemo-ctx-last-summary-text');var lastMeta=$('#nemo-ctx-last-summary-meta');if(lastText)lastText.textContent=last.text||'';if(lastMeta)lastMeta.textContent=last.text?(fmtNum(last.before_tokens||0)+' → '+fmtNum(last.after_tokens||0)+' tok. • granica: '+(last.boundary_reason||'kompresja ręczna')+' • historia: '+fmtNum(last.history_before_tokens||0)+' → '+fmtNum(last.history_after_tokens||0)+' tok. • '+new Date((last.compressed_at||0)*1000).toLocaleString('pl-PL')):'';}
+      if(lastBox){lastBox.hidden=!last.text;var lastText=$('#nemo-ctx-last-summary-text');var lastMeta=$('#nemo-ctx-last-summary-meta');if(lastText)lastText.textContent=last.text||'';if(lastMeta)lastMeta.textContent=last.text?(fmtNum(last.before_tokens||0)+' → '+fmtNum(last.after_tokens||0)+' tok. • '+nt('ctx_boundary_prefix','granica')+': '+(last.boundary_reason||nt('ctx_boundary_manual','kompresja ręczna'))+' • '+nt('ctx_part_history','Historia')+': '+fmtNum(last.history_before_tokens||0)+' → '+fmtNum(last.history_after_tokens||0)+' tok. • '+new Date((last.compressed_at||0)*1000).toLocaleString(fmtLoc())):'';}
       if(state.ctxBar) state.ctxBar.style.display = 'inline-flex';
       var activeButton=$('#nemo-ctx-compress');if(activeButton)activeButton.disabled=false;
     }catch(e){ /* cichy błąd — kontekst nie blokuje chatu */ }
@@ -327,7 +336,7 @@
     if(!sessionId || state.ctxCompressBusy) return;
     var button=$('#nemo-ctx-compress');
     state.ctxCompressBusy=true;
-    if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Kompresuję...';}
+    if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent=nt('ctx_compressing','Kompresuję...');}
     try{
       var response=await fetch('/api/session/'+encodeURIComponent(sessionId)+'/compress',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
       var result={};try{result=await response.json();}catch(_e){}
@@ -337,23 +346,31 @@
         var before=Number(result.history_before_tokens??result.before_tokens??0);
         var after=Number(result.history_after_tokens??result.after_tokens??0);
         var fixed=Number(result.fixed_tokens||0);
-        toast('Skompresowano historię: '+fmtNum(before)+' → '+fmtNum(after)+' tok (−'+fmtNum(Math.max(0,before-after))+' tok). Stałe (system + narzędzia): '+fmtNum(fixed)+' tok.','info');
+        toast(nt('ctx_compress_done',{before:fmtNum(before),after:fmtNum(after),saved:fmtNum(Math.max(0,before-after)),fixed:fmtNum(fixed)},'Skompresowano historię: '+fmtNum(before)+' → '+fmtNum(after)+' tok (−'+fmtNum(Math.max(0,before-after))+' tok). Stałe (system + narzędzia): '+fmtNum(fixed)+' tok.'),'info');
       }else{
-        toast(result.reason||'Historia jest już minimalna — nie ma bezpiecznego zakresu do kompresji.','info');
+        toast(result.reason||nt('ctx_compress_noop','Historia jest już minimalna — nie ma bezpiecznego zakresu do kompresji.'),'info');
       }
-    }catch(e){toast('Błąd kompresji: '+String(e.message||e),'err');}
+    }catch(e){toast(nt('ctx_compress_err',{err:String(e.message||e)},'Błąd kompresji: '+String(e.message||e)),'err');}
     finally{
       state.ctxCompressBusy=false;
-      if(button){button.disabled=false;button.removeAttribute('aria-busy');button.textContent='Kompresuj teraz';}
+      if(button){button.disabled=false;button.removeAttribute('aria-busy');button.textContent=nt('ctx_compress_btn','Kompresuj teraz');}
       await refreshContext();
     }
   }
+  function stopContextTimer(){
+    if(state.ctxTimer){clearInterval(state.ctxTimer);state.ctxTimer=null;}
+  }
   function startContextTimer(){
-    if(state.ctxTimer) clearInterval(state.ctxTimer);
+    stopContextTimer();
+    if(document.hidden) return;
     state.ctxTimer = setInterval(function(){
       if(sessionId && !document.hidden) refreshContext();
     }, 15000);
   }
+  doc.addEventListener('visibilitychange', function(){
+    if(document.hidden){ stopContextTimer(); }
+    else { if(sessionId) refreshContext(); startContextTimer(); }
+  });
 
   function fillFormFromSettings(s){
     if(!s) return;
@@ -413,12 +430,12 @@
     card.className = 'nemo-approval';
     card.innerHTML =
       '<div class="nemo-approval-body">'+
-      '<div class="nemo-approval-kind">' + esc(req.kind || 'akcja') + '</div>'+
+      '<div class="nemo-approval-kind">' + esc(req.kind || nt('msg_approval_kind_default','akcja')) + '</div>'+
       '<div class="nemo-approval-desc">' + esc(req.description || '') + '</div>'+
       '<div class="nemo-approval-detail">' + esc(req.detail || '') + '</div>'+
       '<div class="nemo-approval-actions">'+
-      '<button class="nemo-approval-allow" data-id="' + esc(aid) + '">Zezwól</button>'+
-      '<button class="nemo-approval-deny" data-id="' + esc(aid) + '">Odrzuć</button>'+
+      '<button class="nemo-approval-allow" data-id="' + esc(aid) + '">' + esc(nt('msg_approval_allow','Zezwól')) + '</button>'+
+      '<button class="nemo-approval-deny" data-id="' + esc(aid) + '">' + esc(nt('msg_approval_deny','Odrzuć')) + '</button>'+
       '</div>'+
       '</div>';
     var chat = $('#chat');
@@ -443,33 +460,39 @@
 
   // ---------------- isolated subagents ----------------
   async function loadSubagentToggle(){try{var d=await fetchJSON('/api/settings');state.subagentEnabled=d.subagents_enabled!==false;state.maxSubagentConcurrency=Number(d.subagent_max_concurrency||2);renderSubagentToggle();}catch(_e){}}
-  function renderSubagentToggle(){var el=$('#nemo-subagents-toggle');if(!el)return;el.classList.toggle('active',state.subagentEnabled);el.setAttribute('aria-checked',state.subagentEnabled?'true':'false');el.title=state.subagentEnabled?'Delegacja subagentów włączona':'Delegacja subagentów wyłączona';}
-  async function toggleSubagents(){var el=$('#nemo-subagents-toggle');if(el)el.setAttribute('aria-busy','true');try{var next=!state.subagentEnabled;await fetchJSON('/api/settings',{method:'POST',body:JSON.stringify({subagents_enabled:next})});state.subagentEnabled=next;renderSubagentToggle();}catch(e){toast('Nie udało się zmienić ustawienia subagentów: '+e.message,'err');}finally{if(el)el.removeAttribute('aria-busy');}}
+  function renderSubagentToggle(){var el=$('#nemo-subagents-toggle');if(!el)return;el.classList.toggle('active',state.subagentEnabled);el.setAttribute('aria-checked',state.subagentEnabled?'true':'false');el.title=state.subagentEnabled?nt('subagents_toggle_on','Delegacja subagentów włączona'):nt('subagents_toggle_off','Delegacja subagentów wyłączona');}
+  async function toggleSubagents(){var el=$('#nemo-subagents-toggle');if(el)el.setAttribute('aria-busy','true');try{var next=!state.subagentEnabled;await fetchJSON('/api/settings',{method:'POST',body:JSON.stringify({subagents_enabled:next})});state.subagentEnabled=next;renderSubagentToggle();}catch(e){toast(nt('subagents_toggle_err',{err:e.message},'Nie udało się zmienić ustawienia subagentów: '+e.message),'err');}finally{if(el)el.removeAttribute('aria-busy');}}
+  function subagentModeLabel(mode){
+    if(mode==='readonly')return nt('subagent_mode_readonly','Tylko odczyt');
+    if(mode==='research')return nt('subagent_mode_research','Research (Sieć)');
+    if(mode==='staging_files')return nt('subagent_mode_staging','Kopia robocza plików (Diff)');
+    return mode;
+  }
   function subagentCard(id,title,mode,model){
     var root=$('#chat');if(!root)return null;var wrap=$('#nemo-subagents-cards');if(!wrap){wrap=doc.createElement('section');wrap.id='nemo-subagents-cards';wrap.className='nemo-subagents-cards';root.appendChild(wrap);}
     var details=doc.createElement('details');details.className='nemo-subagent-card live';details.id='nemo-subagent-'+id;details.open=true;
     var summary=doc.createElement('summary');summary.className='nemo-subagent-head';
-    var dot=doc.createElement('i');dot.className='nemo-subagent-dot';var name=doc.createElement('strong');name.textContent='Subagent • '+(title||'Podzadanie');
-    var badge=doc.createElement('code');badge.textContent=model||'Ten sam model';var metric=doc.createElement('span');metric.className='nemo-subagent-metric';metric.textContent='— → — tok';var status=doc.createElement('span');status.className='nemo-subagent-status';status.textContent='Na żywo';summary.append(dot,name,badge,metric,status);
-    var body=doc.createElement('div');body.className='nemo-subagent-body';var modeLabel=doc.createElement('div');modeLabel.textContent='Tryb: '+({readonly:'Tylko odczyt',research:'Research (Sieć)',staging_files:'Kopia robocza plików (Diff)'}[mode]||mode);var trace=doc.createElement('div');trace.className='nemo-subagent-trace';var result=doc.createElement('p');result.className='nemo-subagent-result';body.append(modeLabel,trace,result);details.append(summary,body);wrap.appendChild(details);
+    var dot=doc.createElement('i');dot.className='nemo-subagent-dot';var name=doc.createElement('strong');name.textContent='Subagent • '+(title||nt('subagent_default_title','Podzadanie'));
+    var badge=doc.createElement('code');badge.textContent=model||nt('subagent_same_model','Ten sam model');var metric=doc.createElement('span');metric.className='nemo-subagent-metric';metric.textContent='— → — tok';var status=doc.createElement('span');status.className='nemo-subagent-status';status.textContent=nt('subagent_status_live','Na żywo');summary.append(dot,name,badge,metric,status);
+    var body=doc.createElement('div');body.className='nemo-subagent-body';var modeLabel=doc.createElement('div');modeLabel.textContent=nt('subagent_mode_prefix','Tryb: ')+subagentModeLabel(mode);var trace=doc.createElement('div');trace.className='nemo-subagent-trace';var result=doc.createElement('p');result.className='nemo-subagent-result';body.append(modeLabel,trace,result);details.append(summary,body);wrap.appendChild(details);
     return {el:details,dot:dot,status:status,metric:metric,trace:trace,result:result,mode:mode};
   }
   async function renderSubagentEnd(payload){
     var card=state.subagents.get(payload.id)||subagentCard(payload.id,payload.title,payload.mode,payload.model);if(!card)return;if(!state.subagents.has(payload.id))state.subagents.set(payload.id,card);
     if(card.el.classList.contains('live'))state.activeSubagents=Math.max(0,state.activeSubagents-1);
     card.el.classList.remove('live');card.el.classList.toggle('pending',!!(payload.staging&&payload.staging.status==='pending'));
-    if(state.activeSubagents===0){var status=doc.getElementById('statusText');if(status&&status.textContent.indexOf('Orkiestracja')===0){status.textContent=(typeof busy!=='undefined'&&busy)?'Pracuje...':'Gotowy';status.classList.remove('orchestrating');}}
-    card.status.textContent=payload.status==='pending'?'Czeka na zatwierdzenie':payload.status==='completed'?'Ukończono':payload.status==='cancelled'?'Anulowano':'Błąd';
+    if(state.activeSubagents===0){var status=doc.getElementById('statusText');if(status&&status.classList.contains('orchestrating')){status.textContent=(typeof busy!=='undefined'&&busy)?nt('status_working','Pracuję...'):nt('status_ready','Gotowy');status.classList.remove('orchestrating');}}
+    card.status.textContent=payload.status==='pending'?nt('subagent_status_pending','Czeka na zatwierdzenie'):payload.status==='completed'?nt('subagent_status_completed','Ukończono'):payload.status==='cancelled'?nt('subagent_status_cancelled','Anulowano'):nt('subagent_status_error','Błąd');
     card.metric.textContent=fmtNum(payload.burned_tokens||0)+' → '+fmtNum(payload.returned_tokens||0)+' tok';
     card.result.textContent=payload.summary||'';card.trace.textContent=(payload.trace||[]).map(function(x){return x.tool+(x.ok?' ✓':' ⚠');}).join(' · ');
     var count=$('#nemo-preview-subagent-count');if(count)count.textContent=String(state.subagents.size);
-    var list=$('#nemo-preview-subagent-list');if(list){list.replaceChildren();state.subagents.forEach(function(item){var row=doc.createElement('div');row.className='nemo-preview-subagent-item';row.textContent=item.el.querySelector('strong')?.textContent+' · '+item.status.textContent+' · '+item.mode;row.tabIndex=0;row.onclick=function(){item.el.open=true;item.el.scrollIntoView({behavior:'smooth',block:'center'});};list.appendChild(row);});}
-    var active=$('#nemo-preview-active-count');if(active)active.textContent=state.activeSubagents+' / '+state.maxSubagentConcurrency+' aktywne';
+    var list=$('#nemo-preview-subagent-list');if(list){list.replaceChildren();state.subagents.forEach(function(item){var row=doc.createElement('div');row.className='nemo-preview-subagent-item';row.textContent=item.el.querySelector('strong')?.textContent+' · '+item.status.textContent+' · '+subagentModeLabel(item.mode);row.tabIndex=0;row.onclick=function(){item.el.open=true;item.el.scrollIntoView({behavior:'smooth',block:'center'});};list.appendChild(row);});}
+    var active=$('#nemo-preview-active-count');if(active)active.textContent=nt('subagents_active_count',{active:state.activeSubagents,max:state.maxSubagentConcurrency},state.activeSubagents+' / '+state.maxSubagentConcurrency+' aktywne');
     if(payload.staging&&payload.staging.status==='pending'){
-      var gate=doc.createElement('div');gate.className='nemo-diff-gate';var label=doc.createElement('strong');label.textContent='Kopia robocza: Zmieniono '+payload.staging.files_changed+' pliki (+'+payload.staging.lines_added+' / -'+payload.staging.lines_removed+')';
-      var preview=doc.createElement('button');preview.textContent='Podgląd różnic';var apply=doc.createElement('button');apply.textContent='Zastosuj zmiany';apply.className='primary';var discard=doc.createElement('button');discard.textContent='Odrzuć';var diff=doc.createElement('div');diff.className='nemo-diff-preview';diff.hidden=true;gate.append(label,preview,apply,discard,diff);card.el.appendChild(gate);
+      var gate=doc.createElement('div');gate.className='nemo-diff-gate';var label=doc.createElement('strong');label.textContent=nt('diff_gate_label',{n:payload.staging.files_changed,add:payload.staging.lines_added,rem:payload.staging.lines_removed},'Kopia robocza: Zmieniono '+payload.staging.files_changed+' pliki (+'+payload.staging.lines_added+' / -'+payload.staging.lines_removed+')');
+      var preview=doc.createElement('button');preview.textContent=nt('diff_gate_preview','Podgląd różnic');var apply=doc.createElement('button');apply.textContent=nt('diff_gate_apply','Zastosuj zmiany');apply.className='primary';var discard=doc.createElement('button');discard.textContent=nt('diff_gate_discard','Odrzuć');var diff=doc.createElement('div');diff.className='nemo-diff-preview';diff.hidden=true;gate.append(label,preview,apply,discard,diff);card.el.appendChild(gate);
       preview.onclick=async function(){preview.disabled=true;try{var d=await fetchJSON('/api/subagents/staging/'+payload.staging.staging_id+'/diff');diff.replaceChildren();(d.files||[]).forEach(function(f){var h=doc.createElement('h4');h.textContent=f.path+'  +'+f.lines_added+' / -'+f.lines_removed;var pre=doc.createElement('pre');String(f.diff||'').split('\n').forEach(function(line){var span=doc.createElement('span');span.textContent=line+'\n';if(line.startsWith('+')&&!line.startsWith('+++'))span.className='diff-added';else if(line.startsWith('-')&&!line.startsWith('---'))span.className='diff-removed';pre.appendChild(span);});diff.append(h,pre);});diff.hidden=false;}catch(e){toast('Diff: '+e.message,'err');}finally{preview.disabled=false;}};
-      async function finish(action,button){[preview,apply,discard].forEach(function(b){b.disabled=true;});try{var response=await fetch('/api/subagents/staging/'+payload.staging.staging_id+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});var d={};try{d=await response.json();}catch(_e){}if(!response.ok){var detail=response.status===409?'Konflikt plików: '+(d.conflicts||[]).join(', '):((d.error||'HTTP '+response.status));throw new Error(detail);}label.textContent=action==='apply'?'Zastosowano':'Odrzucono';gate.classList.add('closed');card.el.classList.remove('pending');card.status.textContent=action==='apply'?'Zastosowano':'Odrzucono';}catch(e){toast('Nie udało się '+(action==='apply'?'zastosować':'odrzucić')+' zmian: '+e.message,'err');[preview,apply,discard].forEach(function(b){b.disabled=false;});}}
+      async function finish(action,button){[preview,apply,discard].forEach(function(b){b.disabled=true;});try{var response=await fetch('/api/subagents/staging/'+payload.staging.staging_id+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});var d={};try{d=await response.json();}catch(_e){}if(!response.ok){var detail=response.status===409?nt('diff_gate_conflict',{files:(d.conflicts||[]).join(', ')},'Konflikt plików: '+(d.conflicts||[]).join(', ')):((d.error||'HTTP '+response.status));throw new Error(detail);}label.textContent=action==='apply'?nt('diff_gate_applied','Zastosowano'):nt('diff_gate_discarded','Odrzucono');gate.classList.add('closed');card.el.classList.remove('pending');card.status.textContent=action==='apply'?nt('diff_gate_applied','Zastosowano'):nt('diff_gate_discarded','Odrzucono');}catch(e){toast(action==='apply'?nt('diff_gate_err_apply',{err:e.message},'Nie udało się zastosować zmian: '+e.message):nt('diff_gate_err_discard',{err:e.message},'Nie udało się odrzucić zmian: '+e.message),'err');[preview,apply,discard].forEach(function(b){b.disabled=false;});}}
       apply.onclick=function(){finish('apply',apply);};discard.onclick=function(){finish('discard',discard);};
     }
   }
@@ -478,12 +501,12 @@
   function onEvent(ev, payload){
     if(!payload) payload = {};
     if(ev === 'subagent_start'){
-      var card=subagentCard(payload.id,payload.title,payload.mode,payload.model);if(card){state.subagents.set(payload.id,card);state.activeSubagents++;var status=doc.getElementById('statusText');if(status){status.textContent='Orkiestracja ('+state.activeSubagents+')';status.classList.add('orchestrating');}}
+      var card=subagentCard(payload.id,payload.title,payload.mode,payload.model);if(card){state.subagents.set(payload.id,card);state.activeSubagents++;var status=doc.getElementById('statusText');if(status){status.textContent=nt('status_orchestrating',{n:state.activeSubagents},'Orkiestracja ('+state.activeSubagents+')');status.classList.add('orchestrating');}}
       var count=$('#nemo-preview-subagent-count');if(count)count.textContent=String(state.subagents.size);
-      var list=$('#nemo-preview-subagent-list');if(list){list.replaceChildren();state.subagents.forEach(function(item){var row=doc.createElement('div');row.className='nemo-preview-subagent-item';row.textContent=item.el.querySelector('strong')?.textContent+' · '+item.status.textContent+' · '+item.mode;row.onclick=function(){item.el.open=true;item.el.scrollIntoView({behavior:'smooth',block:'center'});};list.appendChild(row);});}
-      var activeCount=$('#nemo-preview-active-count');if(activeCount)activeCount.textContent=state.activeSubagents+' / '+state.maxSubagentConcurrency+' aktywne';
+      var list=$('#nemo-preview-subagent-list');if(list){list.replaceChildren();state.subagents.forEach(function(item){var row=doc.createElement('div');row.className='nemo-preview-subagent-item';row.textContent=item.el.querySelector('strong')?.textContent+' · '+item.status.textContent+' · '+subagentModeLabel(item.mode);row.onclick=function(){item.el.open=true;item.el.scrollIntoView({behavior:'smooth',block:'center'});};list.appendChild(row);});}
+      var activeCount=$('#nemo-preview-active-count');if(activeCount)activeCount.textContent=nt('subagents_active_count',{active:state.activeSubagents,max:state.maxSubagentConcurrency},state.activeSubagents+' / '+state.maxSubagentConcurrency+' aktywne');
     } else if(ev === 'subagent_step'){
-      var active=state.subagents.get(payload.id);if(active){active.trace.textContent+=(active.trace.textContent?' · ':'')+String(payload.tool_name||'krok')+' ('+payload.step+'/'+payload.max_steps+')';active.metric.textContent=fmtNum(payload.burned_tokens||0)+' tok';}
+      var active=state.subagents.get(payload.id);if(active){active.trace.textContent+=(active.trace.textContent?' · ':'')+String(payload.tool_name||'step')+' ('+payload.step+'/'+payload.max_steps+')';active.metric.textContent=fmtNum(payload.burned_tokens||0)+' tok';}
     } else if(ev === 'subagent_end'){
       renderSubagentEnd(payload);
     } else if(ev === 'plan_update'){
@@ -495,7 +518,7 @@
     } else if(ev === 'skill_used'){
       toast('Skill: /' + String(payload.name || ''), 'info');
     } else if(ev === 'status' && payload.state === 'fallback'){
-      toast(payload.text || 'Przełączono na model zapasowy', 'info');
+      toast(payload.text || nt('fallback_switched','Przełączono na model zapasowy'), 'info');
     } else if(ev === 'status' && payload.state === 'self_healing'){
       toast(payload.text || 'Self-Healing', 'info');
     } else if(ev === 'status' && payload.state === 'compressing'){
@@ -556,12 +579,12 @@
         var chip=doc.createElement('span');chip.className='nemo-active-skill-chip';
         chip.title='/' + skill.name + (skill.version ? ' • v'+skill.version : '');
         var label=doc.createElement('span');label.textContent='/'+skill.name;
-        var close=doc.createElement('button');close.type='button';close.className='nemo-active-skill-remove';close.textContent='×';close.setAttribute('aria-label','Wyłącz skill /'+skill.name);close.title='Wyłącz /'+skill.name;
+        var close=doc.createElement('button');close.type='button';close.className='nemo-active-skill-remove';close.textContent='×';close.setAttribute('aria-label',nt('skills_disable_one',{name:skill.name},'Wyłącz /'+skill.name));close.title=nt('skills_disable_one',{name:skill.name},'Wyłącz /'+skill.name);
         close.addEventListener('click',function(){disableSessionSkill(skill.name,close);});
         chip.append(label,close);bar.appendChild(chip);
       });
       if(state.activeSkills.length>=2){
-        var all=doc.createElement('button');all.type='button';all.className='nemo-skills-disable-all';all.textContent='Wyłącz wszystkie';
+        var all=doc.createElement('button');all.type='button';all.className='nemo-skills-disable-all';all.textContent=nt('skills_disable_all','Wyłącz wszystkie');
         all.addEventListener('click',function(){disableSessionSkill(null,all);});bar.appendChild(all);
       }
       bar.hidden=state.activeSkills.length===0;
@@ -571,20 +594,20 @@
       state.skillWarnings.forEach(function(message){
         var row=doc.createElement('div');row.className='nemo-skill-warning-row';
         var text=doc.createElement('span');text.textContent=message;
-        var close=doc.createElement('button');close.type='button';close.className='nemo-skill-warning-close';close.textContent='×';close.setAttribute('aria-label','Ukryj ostrzeżenie');close.addEventListener('click',function(){row.remove();if(!warningBox.children.length)warningBox.hidden=true;});
+        var close=doc.createElement('button');close.type='button';close.className='nemo-skill-warning-close';close.textContent='×';close.setAttribute('aria-label',nt('skills_warning_hide','Ukryj ostrzeżenie'));close.addEventListener('click',function(){row.remove();if(!warningBox.children.length)warningBox.hidden=true;});
         row.append(text,close);warningBox.appendChild(row);
       });
       warningBox.hidden=state.skillWarnings.length===0;
     }
   }
   async function disableSessionSkill(name,button){
-    if(typeof sessionId==='undefined'||!sessionId){toast('Brak aktywnej sesji.','err');return;}
+    if(typeof sessionId==='undefined'||!sessionId){toast(nt('skills_no_session','Brak aktywnej sesji.'),'err');return;}
     if(button)button.disabled=true;
     try{
       var path='/api/sessions/'+encodeURIComponent(sessionId)+'/skills'+(name?'/'+encodeURIComponent(name):'');
       var d=await fetchJSON(path,{method:'DELETE'});
       applySessionSkills(d);
-    }catch(e){toast('Nie udało się wyłączyć skilla: '+e.message,'err');if(button)button.disabled=false;}
+    }catch(e){toast(nt('skills_disable_err',{err:e.message},'Nie udało się wyłączyć skilla: '+e.message),'err');if(button)button.disabled=false;}
   }
   async function loadSkills(){
     try{
@@ -614,7 +637,7 @@
       var remove = doc.createElement('button');
       remove.type = 'button';
       remove.className = 'nemo-skill-del small';
-      remove.textContent = 'Usuń';
+      remove.textContent = nt('msg_delete','Usuń');
       remove.setAttribute('data-name', String(s.name || ''));
       remove.onclick = function(){ deleteSkill(s.name); };
       load.onclick = async function(){
@@ -627,7 +650,7 @@
           // The editor is the source of truth for the complete Markdown document,
           // including YAML frontmatter. body is only the parsed body without metadata.
           if(c) c.value = (typeof skill.content === 'string' ? skill.content : (typeof skill.body === 'string' ? skill.body : (s.content || '')));
-        }catch(e){ toast('Nie udało się wczytać skilla: ' + e.message, 'err'); }
+        }catch(e){ toast(nt('skills_load_err',{err:e.message},'Nie udało się wczytać skilla: ' + e.message), 'err'); }
       };
       item.append(details, remove);
       list.appendChild(item);
@@ -637,8 +660,8 @@
     try{
       await fetchJSON('/api/skills/' + encodeURIComponent(name), { method: 'DELETE' });
       await loadSkills();
-      toast('Usunięto skill: /' + esc(name));
-    }catch(e){ toast('Błąd usuwania skilla: ' + e, 'err'); }
+      toast(nt('skills_deleted',{name:esc(name)},'Usunięto skill: /' + esc(name)));
+    }catch(e){ toast(nt('skills_delete_err',{err:e},'Błąd usuwania skilla: ' + e), 'err'); }
   }
   async function saveSkillFromForm(){
     var nameInp = $('#nemo-skill-name');
@@ -648,18 +671,18 @@
     var name = (nameInp && nameInp.value) ? nameInp.value.trim() : '';
     var content = (contentInp && contentInp.value) ? contentInp.value : '';
     var description = (descriptionInp && descriptionInp.value) ? descriptionInp.value.trim() : '';
-    if(!name) return toast('Podaj nazwę skilla', 'err');
-    if(!content.trim()) return toast('Podaj treść skilla', 'err');
+    if(!name) return toast(nt('skills_name_required','Podaj nazwę skilla'), 'err');
+    if(!content.trim()) return toast(nt('skills_content_required','Podaj treść skilla'), 'err');
     if(saveBtn) saveBtn.disabled = true;
     try{
       var result = await fetchJSON('/api/skills', { method: 'POST', body: JSON.stringify({ name: name, content: content, description: description }) });
-      if(!result || result.ok === false) throw new Error((result && result.error) || 'Serwer nie potwierdził zapisu.');
+      if(!result || result.ok === false) throw new Error((result && result.error) || nt('skills_server_unconfirmed','Serwer nie potwierdził zapisu.'));
       await loadSkills();
       // Keep the edited document in the form so the user can verify or continue editing it.
-      toast('Zapisano skill: /' + esc(name) + ' (pełna treść i YAML frontmatter).');
+      toast(nt('skills_saved',{name:esc(name)},'Zapisano skill: /' + esc(name) + ' (pełna treść i YAML frontmatter).'));
     }catch(e){
       var reason = e && e.message ? e.message : String(e);
-      toast('Nie zapisano skilla /' + esc(name) + ': ' + reason, 'err');
+      toast(nt('skills_save_err_prefix','Nie zapisano skilla /') + esc(name) + ': ' + reason, 'err');
     }finally{
       if(saveBtn) saveBtn.disabled = false;
     }
@@ -727,7 +750,7 @@
     var priorTokens=context.prefix.trim().split(/\s+/).filter(Boolean);
     var completingOff=priorTokens.length>0 && priorTokens[priorTokens.length-1].toLowerCase()==='/skill' && 'off'.indexOf(context.filter)===0;
     if(state.activeSkills.length && ('skill off'.indexOf(context.token.toLowerCase())>=0 || context.token==='/' || completingOff )){
-      items.unshift({name:'skill off',description:'Wyłącza aktywne skille w tej sesji.',isOff:true});
+      items.unshift({name:'skill off',description:nt('skills_off_desc','Wyłącza aktywne skille w tej sesji.'),isOff:true});
     }
     menu.replaceChildren();
     if(!items.length){menu.style.display='none';state.skillsHighlight=-1;return;}
@@ -735,7 +758,7 @@
       var div=doc.createElement('div');div.className='nemo-skill-item'+(i===state.skillsHighlight?' selected':'');
       div.setAttribute('data-name',skill.name);div.setAttribute('data-off',skill.isOff?'1':'0');
       var name=doc.createElement('strong');name.className='nemo-skill-item-name';name.textContent='/'+skill.name;
-      var desc=doc.createElement('span');desc.className='nemo-skill-item-description';desc.textContent=skill.description||'Skill dostępny do użycia.';
+      var desc=doc.createElement('span');desc.className='nemo-skill-item-description';desc.textContent=skill.description||nt('skills_default_desc','Skill dostępny do użycia.');
       div.append(name,desc);menu.appendChild(div);
     });
     menu.style.display='block';positionSkillsMenu(input);
@@ -799,18 +822,19 @@
 
   // ---------------- lokalna analityka uruchomień Nemo ----------------
   var analyticsRange = '7d';
+  var lastAnalyticsData = null;
   function analyticsNumber(value){
-    return Number(value || 0).toLocaleString('pl-PL');
+    return Number(value || 0).toLocaleString(fmtLoc());
   }
   function analyticsCompact(value){
     var n = Number(value || 0);
-    if(n >= 1000000) return (n / 1000000).toLocaleString('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' M';
-    if(n >= 1000) return (n / 1000).toLocaleString('pl-PL',{minimumFractionDigits:1,maximumFractionDigits:1}) + ' k';
+    if(n >= 1000000) return (n / 1000000).toLocaleString(fmtLoc(),{minimumFractionDigits:2,maximumFractionDigits:2}) + ' M';
+    if(n >= 1000) return (n / 1000).toLocaleString(fmtLoc(),{minimumFractionDigits:1,maximumFractionDigits:1}) + ' k';
     return analyticsNumber(n);
   }
   function analyticsSeconds(ms){
     if(ms == null || !Number.isFinite(Number(ms))) return '—';
-    return (Number(ms) / 1000).toLocaleString('pl-PL',{minimumFractionDigits:1,maximumFractionDigits:1}) + ' s';
+    return (Number(ms) / 1000).toLocaleString(fmtLoc(),{minimumFractionDigits:1,maximumFractionDigits:1}) + ' s';
   }
   function analyticsDelta(value, suffix, invert){
     var n = Number(value);
@@ -821,7 +845,7 @@
     var sign = positive ? '+' : (n < 0 ? '−' : '');
     var el = doc.createElement('span');
     el.className = n === 0 ? '' : (good ? 'positive' : 'negative');
-    el.textContent = sign + Math.abs(n).toLocaleString('pl-PL',{maximumFractionDigits:1}) + suffix;
+    el.textContent = sign + Math.abs(n).toLocaleString(fmtLoc(),{maximumFractionDigits:1}) + suffix;
     return el;
   }
   function analyticsSetText(id, value){
@@ -835,7 +859,7 @@
     var buckets = Array.isArray(data.activity_buckets) ? data.activity_buckets : [];
     var peak = Number(data.peak || 0);
     root.style.setProperty('--bucket-count', String(Math.max(1,buckets.length)));
-    analyticsSetText('analyticsPeak','Szczyt: ' + analyticsNumber(peak) + ' zadań');
+    analyticsSetText('analyticsPeak',nt('analytics_peak',{n:analyticsNumber(peak)},'Szczyt: ' + analyticsNumber(peak) + ' zadań'));
     var max = Math.max(1,peak);
     var peakIndex = buckets.findIndex(function(b){ return Number(b.value || 0) === peak && peak > 0; });
     buckets.forEach(function(bucket,index){
@@ -850,7 +874,7 @@
       var bar = doc.createElement('div');
       bar.className = 'analytics-bucket-bar';
       bar.style.height = (value ? Math.max(3, value / max * 116) : 2) + 'px';
-      bar.title = analyticsNumber(value) + ' zadań';
+      bar.title = analyticsNumber(value) + nt('analytics_tasks_suffix',' zadań');
       track.appendChild(bar);
       var label = doc.createElement('span');
       label.className = 'analytics-bucket-label';
@@ -866,7 +890,7 @@
     if(!Array.isArray(items) || !items.length){
       var empty = doc.createElement('div');
       empty.className = 'analytics-tools-empty';
-      empty.textContent = 'Brak wywołań narzędzi w tym zakresie';
+      empty.textContent = nt('analytics_tools_empty','Brak wywołań narzędzi w tym zakresie');
       root.appendChild(empty);
       return;
     }
@@ -876,7 +900,7 @@
       var head = doc.createElement('div'); head.className = 'analytics-tool-head';
       var name = doc.createElement('span'); name.className = 'analytics-tool-name'; name.textContent = String(tool.name || '');
       var stats = doc.createElement('span'); stats.className = 'analytics-tool-stats';
-      stats.textContent = analyticsNumber(tool.calls) + ' • ' + (tool.success_pct == null ? '—' : Number(tool.success_pct).toLocaleString('pl-PL',{maximumFractionDigits:1}) + '%');
+      stats.textContent = analyticsNumber(tool.calls) + ' • ' + (tool.success_pct == null ? '—' : Number(tool.success_pct).toLocaleString(fmtLoc(),{maximumFractionDigits:1}) + '%');
       head.append(name,stats);
       var track = doc.createElement('div'); track.className = 'analytics-tool-track';
       var fill = doc.createElement('div'); fill.className = 'analytics-tool-fill';
@@ -888,11 +912,13 @@
   }
   function analyticsStatus(status, category){
     var map = {
-      ok:['Sukces','ok'], stopped:['Przerwano','stopped'],
-      timeout:['Timeout','timeout'], budget_exceeded:['Limit narzędzi','budget'],
-      error:[category || 'Błąd','error']
+      ok:[nt('analytics_status_ok','Sukces'),'ok'],
+      stopped:[nt('analytics_status_stopped','Przerwano'),'stopped'],
+      timeout:[nt('analytics_status_timeout','Timeout'),'timeout'],
+      budget_exceeded:[nt('analytics_status_budget','Limit narzędzi'),'budget'],
+      error:[category || nt('analytics_status_error','Błąd'),'error']
     };
-    return map[status] || ['Błąd','error'];
+    return map[status] || [nt('analytics_status_error','Błąd'),'error'];
   }
   function analyticsRenderRuns(rows){
     var body = $('#analyticsRunsBody');
@@ -900,9 +926,9 @@
     body.replaceChildren();
     (Array.isArray(rows) ? rows : []).forEach(function(run){
       var tr = doc.createElement('tr');
-      tr.title = run.session_id ? 'Otwórz tę sesję w czacie' : '';
+      tr.title = run.session_id ? nt('analytics_open_session','Otwórz tę sesję w czacie') : '';
       var values = [
-        String(run.title || 'Uruchomienie'),
+        String(run.title || nt('analytics_run_default','Uruchomienie')),
         String(run.model || '—'),
         analyticsNumber(run.steps),
         analyticsCompact(run.total_tokens),
@@ -928,44 +954,60 @@
       body.appendChild(tr);
     });
   }
+  function renderAnalyticsData(data){
+    var content = $('#analyticsContent'), empty = $('#analyticsEmpty');
+    if(!content || !empty || !data) return;
+    var has = !!data.has_data;
+    content.hidden = false;
+    content.classList.toggle('analytics-no-data',!has);
+    empty.hidden = has;
+    var k = data.kpi || {};
+    analyticsSetText('analyticsTasks',analyticsNumber(k.tasks_total));
+    var taskSub = analyticsDelta(k.tasks_delta_pct,'%');
+    var taskEl = $('#analyticsTasksDelta');
+    if(taskEl){taskEl.replaceChildren();taskEl.appendChild(taskSub);var suffix=doc.createElement('span');suffix.textContent=nt('analytics_kpi_tasks_ok',{n:analyticsNumber(k.tasks_ok)},' • '+analyticsNumber(k.tasks_ok)+' sukcesów');taskEl.appendChild(suffix);}
+    analyticsSetText('analyticsToolRate',k.tool_success_pct == null ? '—' : Number(k.tool_success_pct).toLocaleString(fmtLoc(),{maximumFractionDigits:1})+'%');
+    analyticsSetText('analyticsToolCount',k.tool_calls_total ? nt('analytics_kpi_tools_count',{ok:analyticsNumber(k.tool_calls_ok),total:analyticsNumber(k.tool_calls_total)},analyticsNumber(k.tool_calls_ok)+' udane / '+analyticsNumber(k.tool_calls_total)+' wszystkie') : '—');
+    analyticsSetText('analyticsDuration',analyticsSeconds(k.avg_duration_ms));
+    var durationEl = $('#analyticsDurationDelta');
+    if(durationEl){
+      durationEl.replaceChildren();
+      if(k.avg_duration_delta_ms == null) durationEl.textContent='—';
+      else{
+        var d = Number(k.avg_duration_delta_ms);
+        var delta = analyticsDelta(d/1000,' s',true);
+        durationEl.appendChild(delta);
+        var suffix2=doc.createElement('span');suffix2.textContent=d<0?nt('analytics_kpi_faster',' szybciej'):(d>0?nt('analytics_kpi_slower',' wolniej'):nt('analytics_kpi_unchanged',' bez zmian'));durationEl.appendChild(suffix2);
+      }
+    }
+    analyticsSetText('analyticsTokens',analyticsCompact(k.total_tokens));
+    analyticsSetText('analyticsTokensAvg',nt('analytics_kpi_tokens_avg',{n:analyticsCompact(k.avg_tokens_per_run)},analyticsCompact(k.avg_tokens_per_run)+' / zadanie'));
+    var hitRate = (data.cache_hit_rate != null ? Number(data.cache_hit_rate) : (k.cache_hit_rate != null ? Number(k.cache_hit_rate) : null));
+    var promptTok = Number(k.prompt_tokens || 0);
+    var cachedTok = Number(k.cached_tokens || 0);
+    if((hitRate == null || !Number.isFinite(hitRate)) && promptTok > 0 && Number.isFinite(cachedTok)){
+      hitRate = Math.round(Math.min(promptTok, Math.max(0, cachedTok)) * 1000 / promptTok) / 10;
+    }
+    var hasCacheRate = hitRate != null && Number.isFinite(hitRate);
+    analyticsSetText('analyticsCacheHitRate', hasCacheRate ? hitRate.toLocaleString(fmtLoc(),{maximumFractionDigits:1}) + '%' : '—');
+    analyticsSetText('analyticsCacheTokens', (promptTok > 0 || cachedTok > 0) ? (analyticsCompact(cachedTok) + ' / ' + analyticsCompact(promptTok) + ' tok') : '—');
+    if(!has) return;
+    analyticsRenderActivity(data);
+    analyticsRenderTools(data.top_tools || []);
+    analyticsRenderRuns(data.recent_runs || []);
+  }
   async function loadAnalytics(){
     var content = $('#analyticsContent'), empty = $('#analyticsEmpty');
     if(!content || !empty) return;
     try{
       var data = await fetchJSON('/api/analytics?range=' + encodeURIComponent(analyticsRange));
-      var has = !!data.has_data;
-      content.hidden = false;
-      content.classList.toggle('analytics-no-data',!has);
-      empty.hidden = has;
-      var k = data.kpi || {};
-      analyticsSetText('analyticsTasks',analyticsNumber(k.tasks_total));
-      var taskSub = analyticsDelta(k.tasks_delta_pct,'%');
-      var taskEl = $('#analyticsTasksDelta');
-      if(taskEl){taskEl.replaceChildren();taskEl.appendChild(taskSub);var suffix=doc.createElement('span');suffix.textContent=' • '+analyticsNumber(k.tasks_ok)+' sukcesów';taskEl.appendChild(suffix);}
-      analyticsSetText('analyticsToolRate',k.tool_success_pct == null ? '—' : Number(k.tool_success_pct).toLocaleString('pl-PL',{maximumFractionDigits:1})+'%');
-      analyticsSetText('analyticsToolCount',k.tool_calls_total ? analyticsNumber(k.tool_calls_ok)+' udane / '+analyticsNumber(k.tool_calls_total)+' wszystkie' : '—');
-      analyticsSetText('analyticsDuration',analyticsSeconds(k.avg_duration_ms));
-      var durationEl = $('#analyticsDurationDelta');
-      if(durationEl){
-        durationEl.replaceChildren();
-        if(k.avg_duration_delta_ms == null) durationEl.textContent='—';
-        else{
-          var d = Number(k.avg_duration_delta_ms);
-          var delta = analyticsDelta(d/1000,' s',true);
-          durationEl.appendChild(delta);
-          var suffix2=doc.createElement('span');suffix2.textContent=d<0?' szybciej':(d>0?' wolniej':' bez zmian');durationEl.appendChild(suffix2);
-        }
-      }
-      analyticsSetText('analyticsTokens',analyticsCompact(k.total_tokens));
-      analyticsSetText('analyticsTokensAvg',analyticsCompact(k.avg_tokens_per_run)+' / zadanie');
-      if(!has) return;
-      analyticsRenderActivity(data);
-      analyticsRenderTools(data.top_tools || []);
-      analyticsRenderRuns(data.recent_runs || []);
+      lastAnalyticsData = data;
+      renderAnalyticsData(data);
     }catch(e){
       content.hidden = false; content.classList.add('analytics-no-data'); empty.hidden = false;
-      empty.querySelector('strong').textContent = 'Nie udało się pobrać analityki';
-      empty.querySelector('p').textContent = 'Sprawdź połączenie z lokalnym serwerem i odśwież widok.';
+      var st=empty.querySelector('strong'),p=empty.querySelector('p');
+      if(st)st.textContent = nt('analytics_err_title','Nie udało się pobrać analityki');
+      if(p)p.textContent = nt('analytics_err_desc','Sprawdź połączenie z lokalnym serwerem i odśwież widok.');
     }
   }
   // ---------------- Browser Recipes (local CDP/BiDi runner; no LLM calls) ----------------
@@ -984,18 +1026,18 @@
   }
   function renderBrowserRecipeList(){
     var list=recipeEl('nemoRecipesList');if(!list)return;list.replaceChildren();
-    if(!browserRecipeRows.length){var empty=doc.createElement('p');empty.className='hint';empty.textContent='Brak zapisanych przepisów. Nemo może zapisać sprawdzoną sekwencję przez browser_recipe(action="save").';list.appendChild(empty);return;}
+    if(!browserRecipeRows.length){var empty=doc.createElement('p');empty.className='hint';empty.textContent=nt('recipes_empty_list','Brak zapisanych przepisów. Nemo może zapisać sprawdzoną sekwencję przez browser_recipe(action="save").');list.appendChild(empty);return;}
     browserRecipeRows.forEach(function(row){
       var btn=doc.createElement('button');btn.type='button';btn.className='nemo-recipe-item'+(selectedBrowserRecipe&&selectedBrowserRecipe.id===row.id?' active':'');
       var title=doc.createElement('strong');title.textContent='📖 '+row.name;
-      var meta=doc.createElement('small');meta.textContent=row.domain_pattern+' · '+row.steps_count+' kroków · '+(row.last_run_status||'never');
+      var meta=doc.createElement('small');meta.textContent=row.domain_pattern+' · '+row.steps_count+nt('recipes_steps_suffix',' kroków')+' · '+(row.last_run_status||'never');
       btn.append(title,meta);btn.addEventListener('click',function(){loadBrowserRecipe(row.id);});list.appendChild(btn);
     });
   }
   async function refreshBrowserRecipes(){
-    recipeStatus('Ładowanie przepisów…');
-    try{var data=await fetchJSON('/api/recipes',{cache:'no-store'});browserRecipeRows=data.recipes||[];renderBrowserRecipeList();recipeStatus(browserRecipeRows.length+' zapisanych przepisów · lokalnie CDP / BiDi');}
-    catch(e){recipeStatus('Nie udało się pobrać przepisów: '+e.message);}
+    recipeStatus(nt('recipes_loading','Ładowanie przepisów…'));
+    try{var data=await fetchJSON('/api/recipes',{cache:'no-store'});browserRecipeRows=data.recipes||[];renderBrowserRecipeList();recipeStatus(nt('recipes_count',{n:browserRecipeRows.length},browserRecipeRows.length+' zapisanych przepisów · lokalnie CDP / BiDi'));}
+    catch(e){recipeStatus(nt('recipes_load_err',{err:e.message},'Nie udało się pobrać przepisów: '+e.message));}
   }
   async function loadBrowserRecipe(id){
     try{
@@ -1004,32 +1046,32 @@
       recipeEl('nemoRecipesName').textContent=selectedBrowserRecipe.name||selectedBrowserRecipe.id;
       recipeEl('nemoRecipesDescription').textContent=selectedBrowserRecipe.description||'';
       var meta=recipeEl('nemoRecipesMeta');meta.replaceChildren();
-      [selectedBrowserRecipe.domain_pattern,selectedBrowserRecipe.engine_hint,selectedBrowserRecipe.steps.length+' kroków','pacing '+selectedBrowserRecipe.pacing.delay_min_ms+'–'+selectedBrowserRecipe.pacing.delay_max_ms+' ms'].forEach(function(value){var chip=doc.createElement('span');chip.textContent=value;meta.appendChild(chip);});
+      [selectedBrowserRecipe.domain_pattern,selectedBrowserRecipe.engine_hint,selectedBrowserRecipe.steps.length+nt('recipes_steps_suffix',' kroków'),'pacing '+selectedBrowserRecipe.pacing.delay_min_ms+'–'+selectedBrowserRecipe.pacing.delay_max_ms+' ms'].forEach(function(value){var chip=doc.createElement('span');chip.textContent=value;meta.appendChild(chip);});
       var steps=recipeEl('nemoRecipesSteps');steps.replaceChildren();
       selectedBrowserRecipe.steps.forEach(function(step,index){var li=doc.createElement('li');var detail=step.selector||step.scope||step.next_selector||step.url||step.output_file||step.text||'';li.textContent=(index+1)+'. '+step.type+(detail?' — '+detail:'');steps.appendChild(li);});
       var params=recipeEl('nemoRecipesParams');params.replaceChildren();
       (selectedBrowserRecipe.params||[]).forEach(function(spec){var label=doc.createElement('label');label.textContent=spec.label||spec.name;var input=doc.createElement('input');input.type=spec.type==='number'?'number':'text';input.dataset.recipeParam=spec.name;input.value=spec.default==null?'':String(spec.default);input.required=!!spec.required;label.appendChild(input);params.appendChild(label);});
       recipeEl('nemoRecipesResult').hidden=true;renderBrowserRecipeList();
-    }catch(e){toast('Nie udało się otworzyć przepisu: '+e.message,'err');}
+    }catch(e){toast(nt('recipes_open_err',{err:e.message},'Nie udało się otworzyć przepisu: '+e.message),'err');}
   }
   async function runBrowserRecipe(){
     if(!selectedBrowserRecipe)return;
-    if(typeof busy!=='undefined'&&busy){toast('Najpierw zakończ lub zatrzymaj bieżące zadanie Nemo.','info');return;}
-    var button=recipeEl('nemoRecipesRun');button.disabled=true;recipeStatus('Uruchamiam lokalny runner…');
+    if(typeof busy!=='undefined'&&busy){toast(nt('recipes_busy_notice','Najpierw zakończ lub zatrzymaj bieżące zadanie Nemo.'),'info');return;}
+    var button=recipeEl('nemoRecipesRun');button.disabled=true;recipeStatus(nt('recipes_running','Uruchamiam lokalny runner…'));
     try{
       var sid=(typeof sessionId!=='undefined'&&sessionId)?sessionId:'';
       if(!sid){var created=await fetchJSON('/api/session/new',{method:'POST',body:JSON.stringify({access_mode:(typeof accessMode!=='undefined'?accessMode:'workspace')})});sid=created.session_id;if(typeof sessionId!=='undefined')sessionId=sid;if(typeof workspaceDirName!=='undefined')workspaceDirName=created.workspace_dir_name||sid;if(typeof updateSessionPill==='function')updateSessionPill(sid,created.workspace_dir_name||sid);}
       var values={};recipeEl('nemoRecipesParams').querySelectorAll('[data-recipe-param]').forEach(function(input){values[input.dataset.recipeParam]=input.type==='number'&&input.value!==''?Number(input.value):input.value;});
       var result=await fetchJSON('/api/recipes/'+encodeURIComponent(selectedBrowserRecipe.id)+'/run',{method:'POST',body:JSON.stringify({session_id:sid,params:values})});
-      var output=recipeEl('nemoRecipesResult');output.hidden=false;output.textContent='✓ Zakończono · '+(result.items_extracted||0)+' elementów · '+((result.output_files||[]).join(', ')||'bez pliku wynikowego')+'\nSilnik: '+(result.engine||'aktywny')+' · '+(result.duration_ms||0)+' ms';
-      recipeStatus('Przepis wykonany bez wywołań LLM.');toast('Przepis wykonany — 0 tokenów LLM','info');await refreshBrowserRecipes();
-    }catch(e){var out=recipeEl('nemoRecipesResult');out.hidden=false;out.textContent='Błąd uruchomienia: '+e.message;recipeStatus('Przepis zatrzymany. Sprawdź wskazany krok i selektor.');toast('Przepis nie został ukończony: '+e.message,'err');await refreshBrowserRecipes();}
+      var output=recipeEl('nemoRecipesResult');output.hidden=false;output.textContent=nt('recipes_done_result',{count:result.items_extracted||0,files:(result.output_files||[]).join(', ')||nt('recipes_no_output_file','bez pliku wynikowego'),engine:result.engine||nt('recipes_active_engine','aktywny'),ms:result.duration_ms||0},'✓ Zakończono · '+(result.items_extracted||0)+' elementów · '+((result.output_files||[]).join(', ')||'bez pliku wynikowego')+'\nSilnik: '+(result.engine||'aktywny')+' · '+(result.duration_ms||0)+' ms');
+      recipeStatus(nt('recipes_done_status','Przepis wykonany bez wywołań LLM.'));toast(nt('recipes_done_toast','Przepis wykonany — 0 tokenów LLM'),'info');await refreshBrowserRecipes();
+    }catch(e){var out=recipeEl('nemoRecipesResult');out.hidden=false;out.textContent=nt('recipes_run_err_result',{err:e.message},'Błąd uruchomienia: '+e.message);recipeStatus(nt('recipes_run_err_status','Przepis zatrzymany. Sprawdź wskazany krok i selektor.'));toast(nt('recipes_run_err_toast',{err:e.message},'Przepis nie został ukończony: '+e.message),'err');await refreshBrowserRecipes();}
     finally{button.disabled=false;}
   }
   async function deleteBrowserRecipe(){
-    if(!selectedBrowserRecipe||!win.confirm('Usunąć przepis „'+selectedBrowserRecipe.name+'”?'))return;
-    try{await fetchJSON('/api/recipes/'+encodeURIComponent(selectedBrowserRecipe.id),{method:'DELETE'});selectedBrowserRecipe=null;recipeEl('nemoRecipesSelected').hidden=true;recipeEl('nemoRecipesEmpty').hidden=false;recipeStatus('Przepis usunięty.');await refreshBrowserRecipes();}
-    catch(e){toast('Nie udało się usunąć przepisu: '+e.message,'err');}
+    if(!selectedBrowserRecipe||!win.confirm(nt('recipes_delete_confirm',{name:selectedBrowserRecipe.name},'Usunąć przepis „'+selectedBrowserRecipe.name+'”?')))return;
+    try{await fetchJSON('/api/recipes/'+encodeURIComponent(selectedBrowserRecipe.id),{method:'DELETE'});selectedBrowserRecipe=null;recipeEl('nemoRecipesSelected').hidden=true;recipeEl('nemoRecipesEmpty').hidden=false;recipeStatus(nt('recipes_deleted_status','Przepis usunięty.'));await refreshBrowserRecipes();}
+    catch(e){toast(nt('recipes_delete_err',{err:e.message},'Nie udało się usunąć przepisu: '+e.message),'err');}
   }
   function wireBrowserRecipes(){
     recipeEl('browserRecipesBtn')?.addEventListener('click',function(){var pop=recipeEl('environmentPopover');if(pop)pop.hidden=true;recipeEl('environmentBtn')?.setAttribute('aria-expanded','false');openBrowserRecipes();});
@@ -1058,12 +1100,12 @@
     if(refresh) refresh.addEventListener('click',loadAnalytics);
     var reset = $('#analyticsResetBtn');
     if(reset) reset.addEventListener('click',async function(){
-      if(!win.confirm('Wyczyścić lokalną historię analityki? Tej operacji nie można cofnąć.')) return;
+      if(!win.confirm(nt('analytics_reset_confirm','Wyczyścić lokalną historię analityki? Tej operacji nie można cofnąć.'))) return;
       try{
         await fetchJSON('/api/analytics/reset',{method:'POST'});
         await loadAnalytics();
-        toast('Wyczyszczono historię analityki','info');
-      }catch(e){toast('Nie udało się wyczyścić analityki: '+e.message,'err');}
+        toast(nt('analytics_reset_done','Wyczyszczono historię analityki'),'info');
+      }catch(e){toast(nt('analytics_reset_err',{err:e.message},'Nie udało się wyczyścić analityki: '+e.message),'err');}
     });
     win.addEventListener('nemo-analytics-open',loadAnalytics);
     win.NemoAnalytics = {refresh:loadAnalytics,setRange:function(value){analyticsRange=value;loadAnalytics();}};
@@ -1087,6 +1129,14 @@
     safe(startContextTimer);
     safe(loadSkills);
     if(typeof sessionId!=='undefined' && sessionId) loadSessionSkills(sessionId);
+    win.addEventListener('nemo-language-change',function(){
+      if(state.plan) renderPlan();
+      renderSubagentToggle();
+      renderActiveSkills();
+      renderBrowserRecipeList();
+      if(lastAnalyticsData) renderAnalyticsData(lastAnalyticsData);
+      if(!sessionId) refreshContext();
+    });
     win.NemoAddons = {
       onEvent: onEvent,
       showPlanDraft: showPlanDraft,
@@ -1122,10 +1172,11 @@
   const main=document.querySelector('.main'),chat=$('chat'),mission=$('nemoMissionStage');
   if(!main||!chat||!mission||$('nemoTraceAccordion'))return;
 
+  const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);
   // Keep the execution trace available as a compact accordion, not a permanent card.
   const trace=document.createElement('details');
   trace.id='nemoTraceAccordion';trace.className='nemo-trace-accordion';
-  trace.innerHTML='<summary><span class="nemo-trace-terminal">&gt;_</span><span>Ślad (<b id="nemoTraceCount">0</b>)</span><i class="nemo-trace-state-dot" aria-hidden="true"></i><span class="nemo-trace-chevron" aria-hidden="true">⌄</span></summary><div class="nemo-trace-body"></div>';
+  trace.innerHTML='<summary><span class="nemo-trace-terminal">&gt;_</span><span><span data-i18n="trace_summary">'+nt('trace_summary','Ślad')+'</span> (<b id="nemoTraceCount">0</b>)</span><i class="nemo-trace-state-dot" aria-hidden="true"></i><span class="nemo-trace-chevron" aria-hidden="true">⌄</span></summary><div class="nemo-trace-body"></div>';
   const traceBody=trace.querySelector('.nemo-trace-body');
   const oldTrace=$('liveActivityDetails');
   if(oldTrace)traceBody.appendChild(oldTrace);
@@ -1202,12 +1253,12 @@
   const preview=$('browserPreviewBtn'),browserStatus=$('browserStatus'),engine=$('environmentEngineName');
   const updatePreviewStatus=()=>{
    if(!preview)return;
-   const state=(browserStatus?.textContent||'Brak połączenia').trim();
+   const state=(browserStatus?.textContent||nt('env_browser_disconnected','Brak połączenia')).trim();
    const engineName=(engine?.textContent||'CDP').trim();
    const connected=/(?:połącz|connected|\bok\b)/i.test(state)&&!/(?:brak|błąd|disconnected|offline)/i.test(state);
    preview.classList.toggle('browser-connected',connected);
    preview.classList.toggle('browser-disconnected',!connected);
-   preview.title='Podgląd przeglądarki • '+engineName+' '+state;
+   preview.title=nt('preview_btn_title','Podgląd przeglądarki')+' • '+engineName+' '+state;
    preview.setAttribute('aria-label',preview.title);
   };
   if(browserStatus)new MutationObserver(updatePreviewStatus).observe(browserStatus,{childList:true,subtree:true,characterData:true});
@@ -1216,7 +1267,7 @@
 
   // Keep the full selected model name available even when the select is ellipsized.
   const model=$('quickModelSelect');
-  const updateModelTitle=()=>{if(model){const name=model.selectedOptions?.[0]?.textContent?.trim()||model.value||'Zmień aktywny model';model.title=name;}};
+  const updateModelTitle=()=>{if(model){const name=model.selectedOptions?.[0]?.textContent?.trim()||model.value||nt('quick_model_title','Zmień aktywny model');model.title=name;}};
   if(model){model.addEventListener('change',updateModelTitle);new MutationObserver(updateModelTitle).observe(model,{childList:true,subtree:true,characterData:true});updateModelTitle();}
 
   // Auto-grow the one-row composer without a layout jump.
@@ -1225,7 +1276,7 @@
   if(input){input.addEventListener('input',resizeInput);input.addEventListener('focus',()=>document.querySelector('.composer')?.classList.add('composer-focused'));input.addEventListener('blur',()=>document.querySelector('.composer')?.classList.remove('composer-focused'));resizeInput();}
 
   // One unobtrusive jump-to-latest control appears only after scrolling up.
-  const jump=document.createElement('button');jump.id='nemoChatJumpBottom';jump.type='button';jump.hidden=true;jump.textContent='↓ Na dół';jump.setAttribute('aria-label','Przewiń na dół rozmowy');main.appendChild(jump);
+  const jump=document.createElement('button');jump.id='nemoChatJumpBottom';jump.type='button';jump.hidden=true;jump.textContent=nt('jump_bottom','↓ Na dół');jump.setAttribute('aria-label',nt('jump_bottom_aria','Przewiń na dół rozmowy'));main.appendChild(jump);
   function positionScrollButton(){
    if(!jump||!main)return;
    const composer=main.querySelector(':scope > .composer');
@@ -1252,6 +1303,12 @@
    if(slot)layoutResizeObserver.observe(slot);
   }
   updateScrollButton();
+  window.addEventListener('nemo-language-change',()=>{
+   updatePreviewStatus();
+   updateModelTitle();
+   jump.textContent=nt('jump_bottom','↓ Na dół');
+   jump.setAttribute('aria-label',nt('jump_bottom_aria','Przewiń na dół rozmowy'));
+  });
 
   // Set a real working state for resumed tasks as well as fresh sends.
   const syncStatus=()=>{const v=!!window.__nemoBusy;main.classList.toggle('agent-working',v);if(v)trace.hidden=false;};

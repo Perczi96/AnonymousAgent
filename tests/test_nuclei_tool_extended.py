@@ -9,6 +9,7 @@ def test_validate_templates_invokes_local_validation_without_scan(tmp_path, monk
     template_root = tmp_path / "templates"
     template_root.mkdir()
     monkeypatch.setattr(nt, "templates_dir", lambda: template_root)
+    monkeypatch.setattr(nt.NucleiTool, "binary", lambda self: "/mock/nuclei")
     tool = nt.NucleiTool(workspace=tmp_path / "workspace", root=tmp_path)
     seen = {}
     async def fake_run(argv, timeout, limit=8 * 1024 * 1024):

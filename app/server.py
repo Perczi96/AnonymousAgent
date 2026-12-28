@@ -77,15 +77,20 @@ def _record_run_analytics(sess: Any, session_id: str, message_start: int, starte
                     counts["errors"] += 1
 
     steps = len(turns) or max(0, int(default_steps or 0))
-    real_prompt = real_completion = real_total = usage_steps = 0
+    real_prompt = real_cached = real_completion = real_total = usage_steps = 0
     for turn in turns:
         usage = turn.get("usage") if isinstance(turn.get("usage"), dict) else {}
         prompt = max(0, int(usage.get("prompt_tokens") or 0))
+        details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+        cached = max(0, int(usage.get("cached_tokens") or details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or usage.get("cache_read_input_tokens") or 0))
+        if prompt > 0:
+            cached = min(cached, prompt)
         completion = max(0, int(usage.get("completion_tokens") or 0))
         total = max(0, int(usage.get("total_tokens") or (prompt + completion)))
         if prompt or completion or total:
             usage_steps += 1
             real_prompt += prompt
+            real_cached += cached
             real_completion += completion
             real_total += total
     missing_usage = max(0, len(turns) - usage_steps)
@@ -132,6 +137,7 @@ def _record_run_analytics(sess: Any, session_id: str, message_start: int, starte
         "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
         "steps": steps,
         "prompt_tokens": prompt_tokens,
+        "cached_tokens": real_cached,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
         "tokens_estimated": tokens_estimated,
@@ -835,6 +841,120 @@ def _nuclei_config_read() -> dict[str, Any]:
     except Exception:
         return {"enabled":False,"binary_path":""}
 
+
+def _verify_nuclei_binary(candidate: Path) -> tuple[bool, str]:
+    """Verify binary filename is nuclei/nuclei.exe and responds to -version with a real Nuclei signature."""
+    import subprocess
+    if candidate.name.lower() not in {"nuclei", "nuclei.exe"}:
+        return False, "Nazwa pliku binarki musi być 'nuclei' lub 'nuclei.exe'."
+    try:
+        proc = subprocess.run(
+            [str(candidate), "-version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception as exc:
+        return False, f"Nie udało się uruchomić binarki Nuclei (-version): {type(exc).__name__}"
+    if proc.returncode != 0:
+        return False, "Podany plik nie odpowiada poprawnie na flagę -version (kod wyjścia != 0)."
+    output = (str(proc.stdout or "") + "\n" + str(proc.stderr or "")).lower()
+    has_brand = ("nuclei engine version" in output) or ("projectdiscovery" in output and "nuclei" in output)
+    has_semver = bool(re.search(r"\bv?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\b", output))
+    if not (has_brand and has_semver):
+        return False, "Podany plik nie zwraca poprawnej sygnatury wersji Nuclei."
+    return True, ""
+
+
+def _safe_api_error(exc: BaseException | str, limit: int = 400) -> str:
+    """Redact potential secrets/credentials before returning error strings from HTTP endpoints."""
+    from app.redaction import redact_text
+    if isinstance(exc, BaseException):
+        raw = str(exc)
+    else:
+        raw = str(exc or "")
+    return redact_text(raw, limit=limit)
+
+
+def _accepts_gzip(accept_encoding: str) -> bool:
+    """Parse HTTP Accept-Encoding header with q-weights; respect gzip;q=0 and *;q=0."""
+    raw = str(accept_encoding or "").strip().lower()
+    if not raw:
+        return False
+    gzip_q: float | None = None
+    wildcard_q: float | None = None
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        pieces = [p.strip() for p in item.split(";")]
+        coding = pieces[0]
+        q_val = 1.0
+        for param in pieces[1:]:
+            if param.startswith("q="):
+                try:
+                    q_val = float(param[2:].strip())
+                except ValueError:
+                    q_val = 0.0
+                break
+        if q_val < 0.0:
+            q_val = 0.0
+        if coding == "gzip":
+            gzip_q = q_val
+        elif coding == "*":
+            wildcard_q = q_val
+    if gzip_q is not None:
+        return gzip_q > 0.0
+    if wildcard_q is not None:
+        return wildcard_q > 0.0
+    return False
+
+
+def _merge_vary_accept_encoding(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+    vary_vals: list[str] = []
+    other: list[tuple[bytes, bytes]] = []
+    for k, v in headers:
+        if k.lower() == b"vary":
+            for token in v.decode("latin-1", errors="ignore").split(","):
+                t = token.strip()
+                if t and t.lower() not in {x.lower() for x in vary_vals}:
+                    vary_vals.append(t)
+        else:
+            other.append((k, v))
+    if "accept-encoding" not in {x.lower() for x in vary_vals}:
+        vary_vals.append("Accept-Encoding")
+    other.append((b"vary", ", ".join(vary_vals).encode("latin-1")))
+    return other
+
+
+def _weaken_etag_for_gzip(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+    out: list[tuple[bytes, bytes]] = []
+    for k, v in headers:
+        if k.lower() == b"etag":
+            raw = v.decode("latin-1", errors="ignore").strip()
+            if raw.startswith("W/") or raw.startswith("w/"):
+                inner = raw[2:].strip()
+                if inner.startswith('"') and inner.endswith('"') and len(inner) >= 2:
+                    tag = inner[1:-1]
+                    if not tag.endswith("-gzip"):
+                        raw = f'W/"{tag}-gzip"'
+                    else:
+                        raw = f'W/"{tag}"'
+                else:
+                    raw = f"W/{inner}"
+            elif raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+                tag = raw[1:-1]
+                raw = f'W/"{tag}-gzip"'
+            else:
+                raw = f'W/"{raw}-gzip"'
+            out.append((k, raw.encode("latin-1")))
+        else:
+            out.append((k, v))
+    return out
+
+
 _DESKTOP_CONFIG_PATH = ROOT / "data" / "virtual_desktop.json"
 def _desktop_config_read() -> dict[str, Any]:
     try:
@@ -867,8 +987,162 @@ def _log_http_exception(request: Request | str, exc: BaseException) -> None:
         pass
 
 
+_GZIP_CONTENT_TYPES = (
+    b"text/html",
+    b"text/javascript",
+    b"application/javascript",
+    b"text/css",
+    b"application/json",
+    b"image/svg+xml",
+)
+_GZIP_MIN_BYTES = 1024
+
+
+class GZipSSEBypassMiddleware:
+    """GZip compressible text responses >= 1024 B; strictly pass SSE/Range/206 unbuffered."""
+
+    def __init__(self, app, min_size: int = _GZIP_MIN_BYTES):
+        self.app = app
+        self.min_size = min_size
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "")
+        query_raw = scope.get("query_string") or b""
+        from urllib.parse import parse_qs as _parse_qs
+        is_versioned_static = path.startswith("/static/") and bool(
+            _parse_qs(query_raw.decode("latin-1", errors="ignore"), keep_blank_values=False).get("v")
+        )
+        accept_enc = _scope_header(scope, b"accept-encoding")
+        has_range_req = bool(_scope_header(scope, b"range").strip())
+        wants_gzip = _accepts_gzip(accept_enc) and not has_range_req
+        method = str(scope.get("method") or "GET").upper()
+        can_compress_method = method in {"GET", "POST"}
+
+        start_message = None
+        passthrough = False
+        body_parts: list[bytes] = []
+
+        def _apply_static_cache(headers: list[tuple[bytes, bytes]], status: int) -> list[tuple[bytes, bytes]]:
+            if not is_versioned_static or status not in (200, 304):
+                return headers
+            filtered = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
+            filtered.append((b"cache-control", b"public, max-age=31536000, immutable"))
+            return filtered
+
+        async def send_wrapper(message):
+            nonlocal start_message, passthrough
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                status = int(message.get("status") or 200)
+                raw_headers = list(message.get("headers") or [])
+                raw_headers = _apply_static_cache(raw_headers, status)
+                ctype = b""
+                cenc = b""
+                has_content_range = False
+                for k, v in raw_headers:
+                    kl = k.lower()
+                    if kl == b"content-type":
+                        ctype = v.lower()
+                    elif kl == b"content-encoding":
+                        cenc = v.lower()
+                    elif kl == b"content-range":
+                        has_content_range = True
+                is_sse = b"text/event-stream" in ctype
+                compressible = (
+                    wants_gzip
+                    and can_compress_method
+                    and status in (200, 201)
+                    and not has_content_range
+                    and not is_sse
+                    and not cenc
+                    and any(t in ctype for t in _GZIP_CONTENT_TYPES)
+                )
+                if not compressible:
+                    passthrough = True
+                    msg = dict(message)
+                    msg["headers"] = raw_headers
+                    await send(msg)
+                    return
+                start_message = dict(message)
+                start_message["headers"] = raw_headers
+                return
+
+            if msg_type == "http.response.body":
+                if passthrough or start_message is None:
+                    await send(message)
+                    return
+                chunk = message.get("body") or b""
+                if chunk:
+                    body_parts.append(chunk)
+                if message.get("more_body", False):
+                    return
+                import gzip as _gzip
+                full_body = b"".join(body_parts)
+                headers = list(start_message.get("headers") or [])
+                if len(full_body) >= self.min_size:
+                    compressed = _gzip.compress(full_body, compresslevel=5)
+                    if len(compressed) < len(full_body):
+                        headers = [(k, v) for k, v in headers if k.lower() not in (b"content-length", b"content-encoding")]
+                        headers.append((b"content-encoding", b"gzip"))
+                        headers.append((b"content-length", str(len(compressed)).encode("ascii")))
+                        headers = _merge_vary_accept_encoding(headers)
+                        headers = _weaken_etag_for_gzip(headers)
+                        start_message["headers"] = headers
+                        await send(start_message)
+                        await send({"type": "http.response.body", "body": compressed, "more_body": False})
+                        return
+                await send(start_message)
+                await send({"type": "http.response.body", "body": full_body, "more_body": False})
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+def _ui_lang() -> str:
+    raw = str((settings_store.data or {}).get("ui_language") or "pl").strip().lower()
+    return "en" if raw == "en" else "pl"
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="Anonymous Agent")
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async def _refresh_models():
+            try:
+                llm = settings_store.data.get("llm") or {}
+                provider = settings_store.data.get("provider") or {}
+                base = str(llm.get("base_url") or provider.get("base_url") or "").strip()
+                key = str(llm.get("api_key") or provider.get("api_key") or "")
+                if not base:
+                    return
+                models = await provider_models.fetch_provider_models(base, key)
+                if models:
+                    cache = settings_store.data.setdefault("models_cache", {})
+                    if isinstance(cache, dict):
+                        cache[base.rstrip("/")] = models
+                        settings_store.save()
+            except Exception:
+                return
+
+        if os.environ.get("NEMO_SKIP_PROVIDER_WARMUP") != "1":
+            asyncio.create_task(_refresh_models())
+        scheduler = getattr(_app.state, "automation_scheduler", None)
+        if scheduler is not None and os.environ.get("NEMO_DISABLE_AUTOMATION_SCHEDULER") != "1":
+            await scheduler.start()
+        try:
+            yield
+        finally:
+            if scheduler is not None:
+                await scheduler.stop()
+
+    app = FastAPI(title="Anonymous Agent", lifespan=lifespan)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -881,10 +1155,12 @@ def create_app() -> FastAPI:
         network=settings_store.data.get("app_network") or {}
         pin_hash=str(network.get("pin_hash") or "")
         if (request.url.path.startswith("/api/browser/remote/") or request.url.path.startswith("/api/desktop/")) and not _is_local_host(client) and not pin_hash:
-            return JSONResponse({
-                "ok": False,
-                "error": "Zdalne sterowanie przeglądarką lub pulpitem z sieci LAN wymaga ustawienia kodu PIN w Ustawieniach → Sieć LAN."
-            }, status_code=403)
+            msg = (
+                "Remote browser or desktop control over LAN requires configuring a PIN in Settings → LAN Network."
+                if _ui_lang() == "en"
+                else "Zdalne sterowanie przeglądarką lub pulpitem z sieci LAN wymaga ustawienia kodu PIN w Ustawieniach → Sieć LAN."
+            )
+            return JSONResponse({"ok": False, "error": msg}, status_code=403)
         if not _is_local_host(client) and pin_hash:
             if request.url.path not in ("/api/lan-auth", "/api/lan-logout", "/manifest.webmanifest",
                                         "/static/nemo-icon.svg", "/static/nemo-icon-180.png",
@@ -894,7 +1170,12 @@ def create_app() -> FastAPI:
                 expected=_pin_cookie_value()
                 if not expected or not hmac.compare_digest(cookie, expected):
                     if request.url.path.startswith("/api/"):
-                        return JSONResponse({"ok":False,"error":"lan_pin_required"},status_code=401)
+                        pin_msg = (
+                            "LAN PIN authentication is required."
+                            if _ui_lang() == "en"
+                            else "Wymagane uwierzytelnienie kodem PIN sieci LAN."
+                        )
+                        return JSONResponse({"ok":False,"error":"lan_pin_required","message":pin_msg},status_code=401)
                     page="""<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'><meta name=theme-color content='#101318'><title>Nemo — PIN</title><style>body{margin:0;min-height:100dvh;background:#101318;color:#e8edf4;font:16px system-ui;display:grid;place-items:center;padding:env(safe-area-inset-top) 20px env(safe-area-inset-bottom)}main{width:min(340px,100%);background:#171c23;border:1px solid #303b49;border-radius:18px;padding:24px;box-sizing:border-box}input,button{font:inherit;width:100%;box-sizing:border-box;padding:13px;border-radius:9px;margin-top:10px}input{background:#202833;color:white;border:1px solid #354354}button{background:#245fc5;color:white;border:0}#err{color:#ef6268}</style></head><body><main><h2>🔒 Nemo</h2><p>Wpisz PIN dostępu do sieci lokalnej.</p><input id=pin type=password inputmode=numeric autocomplete=one-time-code maxlength=8 placeholder='PIN (4–8 znaków)'><button id=go>Odblokuj</button><p id=err></p><script>async function login(){let p=document.getElementById('pin').value;let r=await fetch('/api/lan-auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:p})});if(r.ok)location.reload();else document.getElementById('err').textContent='Nieprawidłowy PIN';}document.getElementById('go').onclick=login;document.getElementById('pin').onkeydown=e=>{if(e.key==='Enter')login();}</script></main></body></html>"""
                     return HTMLResponse(page,status_code=401)
         return await call_next(request)
@@ -998,18 +1279,32 @@ def create_app() -> FastAPI:
     async def pwa_svg_icon():
         return Response((ROOT/"app"/"static"/"nemo-icon.svg").read_text(encoding="utf-8"),media_type="image/svg+xml")
 
+    _ui_cache: dict[str, Any] = {"key": None, "html": ""}
+
     @app.get("/", response_class=HTMLResponse)
     async def index():
-        html = (ROOT / "app" / "ui.html").read_text(encoding="utf-8")
+        ui_path = ROOT / "app" / "ui.html"
+        try:
+            st = ui_path.stat()
+            sig = (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            sig = None
+        if sig is not None and _ui_cache["key"] == sig and _ui_cache["html"]:
+            return HTMLResponse(_ui_cache["html"])
+        html = await asyncio.to_thread(ui_path.read_text, encoding="utf-8")
+        if sig is not None:
+            _ui_cache["key"] = sig
+            _ui_cache["html"] = html
         return HTMLResponse(html)
 
     _SECRET_PLACEHOLDER = "__NEMO_SECRET_STORED__"
 
     def _is_secret_field(key: Any) -> bool:
+        from app.redaction import is_secret_key
         normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
-        return (normalized in {"api_key", "apikey", "secret", "access_token", "token", "password", "authorization", "auth", "client_secret", "private_key", "credential", "credentials"}
-                or normalized.endswith("_token")
-                or any(part in normalized for part in ("api_key", "access_token", "refresh_token", "client_secret", "password", "authorization", "credential")))
+        if normalized in {"allow_browser_session_storage_read", "auth", "pin_hash", "pin_salt", "pin_iterations", "pin_hash_algo"}:
+            return normalized == "auth"
+        return is_secret_key(normalized)
 
     def _redact_credentials(payload):
         data=json.loads(json.dumps(payload))
@@ -1053,13 +1348,17 @@ def create_app() -> FastAPI:
         return True
 
     @app.get("/api/settings")
-    async def get_settings():
+    async def get_settings(req: Request):
         data=_redact_credentials(settings_store.data)
         data.setdefault("subagents_enabled", True)
         data.setdefault("subagent_max_concurrency", 2)
         data.setdefault("subagent_max_steps", 8)
         data.setdefault("subagent_default_mode", "research")
         data.setdefault("subagent_model", "")
+        data.setdefault("enable_clipboard_tool", False)
+        data.setdefault("allow_browser_session_storage_read", False)
+        from app.site_filter import normalize_site_filter
+        data["site_filter"] = normalize_site_filter(data.get("site_filter"), strict=False)
         raw_profiles=settings_store.data.get("provider_profiles") or {}
         safe_profiles=data.get("provider_profiles") or {}
         for pid, raw_profile in raw_profiles.items():
@@ -1067,6 +1366,8 @@ def create_app() -> FastAPI:
                 safe_profiles[pid]["_api_key_set"]=_provider_key_is_valid(str(pid),raw_profile)
         nw=data.setdefault("app_network",{})
         nw["pin_set"]=bool(nw.get("pin_hash"))
+        client_host = req.client.host if req.client else ""
+        nw["pin_editable"]=bool(_is_local_host(client_host) or client_host == "testclient")
         nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin_hash_algo",None); nw.pop("pin_iterations",None); nw.pop("pin",None)
         return data
 
@@ -1101,13 +1402,29 @@ def create_app() -> FastAPI:
                         mergednw["pin_hash_algo"]="pbkdf2_sha256"; mergednw["pin_iterations"]=LAN_PIN_PBKDF2_ITERATIONS
                     else:
                         mergednw["pin_salt"]=""; mergednw["pin_hash"]=""; mergednw["pin_hash_algo"]=""; mergednw["pin_iterations"]=0
-                mergednw.pop("pin",None); settings_store.data["app_network"]=mergednw
+                mergednw.pop("pin",None); mergednw.pop("pin_editable",None); settings_store.data["app_network"]=mergednw
                 body={**body,"app_network":mergednw}
             if "ui_window_mode" in body:
                 mode = str(body.get("ui_window_mode") or "").strip().lower()
                 if mode not in ("app", "tab"):
                     return JSONResponse({"ok": False, "error": "ui_window_mode musi mieć wartość app albo tab."}, status_code=400)
                 settings_store.data["ui_window_mode"] = mode
+            if "ui_language" in body:
+                ui_lang = str(body.get("ui_language") or "pl").strip().lower()
+                if ui_lang not in ("pl", "en"):
+                    return JSONResponse({"ok": False, "error": "ui_language musi mieć wartość pl albo en."}, status_code=400)
+                body = {**body, "ui_language": ui_lang}
+                settings_store.data["ui_language"] = ui_lang
+            if "enable_clipboard_tool" in body:
+                settings_store.data["enable_clipboard_tool"] = bool(body.get("enable_clipboard_tool"))
+            if "allow_browser_session_storage_read" in body:
+                settings_store.data["allow_browser_session_storage_read"] = bool(body.get("allow_browser_session_storage_read"))
+            if "site_filter" in body:
+                from app.site_filter import normalize_site_filter
+                try:
+                    settings_store.data["site_filter"] = normalize_site_filter(body.get("site_filter"), strict=True)
+                except ValueError as exc:
+                    return JSONResponse({"ok": False, "error": _safe_api_error(exc, 240)}, status_code=400)
             if "browser_engine" in body and str(body.get("browser_engine") or "cdp").lower() not in {"cdp", "bidi"}:
                 return JSONResponse({"ok": False, "error": "browser_engine musi mieć wartość cdp albo bidi."}, status_code=400)
             if "browser_bidi_browser" in body and str(body.get("browser_bidi_browser") or "firefox").lower() not in {"tor", "firefox"}:
@@ -1315,12 +1632,19 @@ def create_app() -> FastAPI:
             extracted = extract_sessions(ROOT, limit)
             sessions = extracted["sessions"]
             ids = extracted["session_ids"]
+            ui_lang = _ui_lang()
             if len(ids) < 2 and not extracted["explicit_durable_instruction"]:
-                return JSONResponse({"ok": True, "proposals": [], "message": "Za mało historii do wiarygodnego rozpoznania powtarzalnych wzorców. Potrzebne są co najmniej 2 sesje albo wyraźna trwała instrukcja użytkownika."})
+                too_few_msg = (
+                    "Not enough history to reliably detect recurring patterns. At least 2 sessions or an explicit durable user instruction are required."
+                    if ui_lang == "en"
+                    else "Za mało historii do wiarygodnego rozpoznania powtarzalnych wzorców. Potrzebne są co najmniej 2 sesje albo wyraźna trwała instrukcja użytkownika."
+                )
+                return JSONResponse({"ok": True, "proposals": [], "message": too_few_msg})
             from nanomuse.config import LLMSettings
             from nanomuse.llm.factory import create_llm
             from nanomuse.schema import Message
             from app.reasoning_config import resolve_thinking, normalize_level
+            from app.learning import build_learning_analysis_prompt
             cfg = dict(settings_store.data.get("llm") or {})
             provider = str(cfg.get("provider") or "openai")
             model = str(cfg.get("model") or "gpt-4o-mini")
@@ -1339,24 +1663,9 @@ def create_app() -> FastAPI:
                 tool_mode="auto", vision="off", pass_reasoning=pass_reasoning, extra_body=extra)
             llm = create_llm(model_cfg, data_dir=ROOT / "data")
             safe_context = redact_text(json.dumps(extracted, ensure_ascii=False), 60000)
-            system_prompt = (
-                "Jesteś modułem refleksji lokalnego agenta Nemo. Analizujesz wyłącznie dostarczone, zredagowane dane sesji. "
-                "Nie zmieniasz zasad samodzielnie: tworzysz tylko propozycje do jawnej akceptacji użytkownika. "
-                "Zwróć WYŁĄCZNIE JSON: {\"proposals\":[...]}. Maksymalnie 5 propozycji. "
-                "Szukaj tylko konkretnych, powtarzalnych wzorców widocznych w co najmniej 2 różnych sesjach, "
-                "chyba że user message zawiera jednoznaczną trwałą instrukcję (np. zapamiętaj, od teraz zawsze). "
-                "Wszystkie opisowe pola przeznaczone dla użytkownika: current_behavior, proposed_rule, rationale "
-                "oraz opisy w evidence muszą być generowane WYŁĄCZNIE po polsku. Nazwy narzędzi, komend i serwisów "
-                "(np. shell, Cloudflare, browser_click) mogą pozostać w oryginale. "
-                "Kategorie type: preference, rule, skill, failure_pattern, fact. Każda propozycja wymaga: type, scope, "
-                "current_behavior, proposed_rule, rationale, evidence jako lista {session_id, description}, "
-                "confidence 0..1, impact low|medium|high. Evidence musi wskazywać wyłącznie przekazane ID sesji. "
-                "Odrzucaj banały, pojedyncze incydenty i sprzeczne/niepewne wnioski. NIGDY nie proponuj zmian tożsamości, "
-                "promptu systemowego, bezpieczeństwa, uprawnień, dostępu do plików/sieci, LAN PIN ani wyłączania zabezpieczeń. "
-                "Nie powtarzaj sekretów ani tokenów. Jeśli brak mocnych wniosków, zwróć pustą listę."
-            )
+            system_prompt, user_prefix = build_learning_analysis_prompt(ui_lang)
             try:
-                response = await llm.ask([Message.system(system_prompt), Message.user("Przeanalizuj dane sesji i zaproponuj wyłącznie zasady poparte dowodami.\n" + safe_context)], tools=None, tool_choice="none")
+                response = await llm.ask([Message.system(system_prompt), Message.user(user_prefix + safe_context)], tools=None, tool_choice="none")
                 raw_content = getattr(response, "content", None)
                 if not raw_content:
                     try: raw_content = getattr(response.to_message(), "content", None)
@@ -1374,7 +1683,10 @@ def create_app() -> FastAPI:
                 proposals = [p for p in proposals if len({e.get("session_id") for e in p.get("evidence", [])}) >= 2 or bool({e.get("session_id") for e in p.get("evidence", [])} & durable_ids)]
                 added = learning_store.add_proposals(proposals, set(ids))
                 learning_store.finish_cycle(ids)
-                message = (f"Dodano {len(added)} propozycji do poczekalni. Żadna nie jest aktywna bez Twojej akceptacji." if added else "Analiza zakończona. Nie znaleziono wystarczająco powtarzalnych, nowych wzorców do zaproponowania.")
+                if ui_lang == "en":
+                    message = (f"Added {len(added)} proposals for review. None are active without your approval." if added else "Analysis finished. No sufficiently recurring new patterns were found to propose.")
+                else:
+                    message = (f"Dodano {len(added)} propozycji do poczekalni. Żadna nie jest aktywna bez Twojej akceptacji." if added else "Analiza zakończona. Nie znaleziono wystarczająco powtarzalnych, nowych wzorców do zaproponowania.")
                 return {"ok": True, "proposals": added, "message": message, "stats": learning_store.stats(sessions)}
             except Exception as exc:
                 import httpx
@@ -1397,7 +1709,7 @@ def create_app() -> FastAPI:
         try: body = await req.json()
         except Exception: body = {}
         try: rule = learning_store.approve(proposal_id, body if isinstance(body, dict) else {})
-        except ValueError as exc: return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except ValueError as exc: return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=400)
         if not rule: return JSONResponse({"ok": False, "error": "proposal_not_found"}, status_code=404)
         return {"ok": True, "rule": rule}
 
@@ -1412,7 +1724,7 @@ def create_app() -> FastAPI:
         except Exception: body = {}
         if not isinstance(body, dict): return JSONResponse({"ok": False, "error": "invalid_body"}, status_code=400)
         try: rule = learning_store.update_rule(rule_id, body)
-        except ValueError as exc: return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except ValueError as exc: return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=400)
         if not rule: return JSONResponse({"ok": False, "error": "rule_not_found"}, status_code=404)
         return {"ok": True, "rule": rule}
 
@@ -1438,8 +1750,8 @@ def create_app() -> FastAPI:
     @app.get("/api/sessions")
     async def list_sessions(q: str | None = None):
         if q and q.strip():
-            return {"sessions": session_persist.search_sessions(ROOT, q)}
-        return {"sessions": session_persist.list_sessions(ROOT)}
+            return {"sessions": await asyncio.to_thread(session_persist.search_sessions, ROOT, q)}
+        return {"sessions": await asyncio.to_thread(session_persist.list_sessions, ROOT)}
 
     @app.get("/api/recipes")
     async def list_browser_recipes():
@@ -1458,7 +1770,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 240)}, status_code=400)
 
     @app.post("/api/recipes")
     async def save_browser_recipe(req: Request):
@@ -1469,7 +1781,7 @@ def create_app() -> FastAPI:
             saved = RecipeStore(ROOT).save(recipe)
             return {"ok": True, "recipe": saved}
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=400)
 
     @app.post("/api/recipes/{recipe_id}/run")
     async def run_browser_recipe(recipe_id: str, req: Request):
@@ -1491,7 +1803,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:260]}"}, status_code=400)
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {_safe_api_error(exc, 260)}"}, status_code=400)
 
     @app.delete("/api/recipes/{recipe_id}")
     async def delete_browser_recipe(recipe_id: str):
@@ -1500,7 +1812,7 @@ def create_app() -> FastAPI:
             deleted = RecipeStore(ROOT).delete(recipe_id)
             return {"ok": True, "deleted": deleted, "recipe_id": recipe_id}
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 240)}, status_code=400)
 
     @app.get("/api/session/{session_id}")
     async def get_session(session_id: str):
@@ -1659,7 +1971,7 @@ def create_app() -> FastAPI:
         try:
             applied = set_session_access_mode(sid, mode)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_api_error(exc)}
         return {"ok": True, "access_mode": applied}
 
     @app.post("/api/thinking")
@@ -1687,7 +1999,7 @@ def create_app() -> FastAPI:
                 settings_store.save()
             except Exception:
                 pass
-            return JSONResponse({"ok": False, "error": f"Nie udało się zapisać poziomu myślenia: {type(exc).__name__}: {exc}"}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(f"Nie udało się zapisać poziomu myślenia: {type(exc).__name__}: {exc}")}, status_code=500)
 
     @app.post("/api/session/thinking")
     async def set_thinking(req: Request):
@@ -1697,7 +2009,7 @@ def create_app() -> FastAPI:
         try:
             applied = set_session_thinking_level(sid, level)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_api_error(exc)}
         return {"ok": True, "thinking_level": applied}
 
     @app.post("/api/session/exact")
@@ -1966,7 +2278,7 @@ def create_app() -> FastAPI:
             try:a=await asyncio.to_thread(prepare_upload,ROOT,sid,f.filename or "plik",raw,f.content_type or "",getattr(sess,"workspace_dir_name",None))
             except Exception as e:
                 rollback_uploads()
-                return JSONResponse({"ok":False,"error":str(e)},status_code=400)
+                return JSONResponse({"ok":False,"error":_safe_api_error(e)},status_code=400)
             prepared.append(a);sess.attachments.append(a);out.append({k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text","text_chars","workspace_rel_path")})
         sess.save(touch=False)
         return {"ok":True,"session_id":sid,"attachments":out}
@@ -2013,7 +2325,7 @@ def create_app() -> FastAPI:
             a={"id":"vision-test","name":"test-1x1.png","kind":"image","path":test_path,"owner_session_id":sid}
             _,_,label=await analyze_images(ROOT,test_settings,(settings.get("llm") or {}),[a],"Odpowiedz tylko: TEST OK",mode="dedicated")
             return {"ok":True,"model":label}
-        except Exception as e:return {"ok":False,"error":str(e)[:600]}
+        except Exception as e:return {"ok":False,"error":_safe_api_error(e, 600)}
         finally:
             try:Path(test_path).unlink(missing_ok=True)
             except Exception:pass
@@ -2031,7 +2343,10 @@ def create_app() -> FastAPI:
         sess.plan_first = bool(body.get("plan_first", getattr(sess, "plan_first", False)))
         sess.exact_mode = bool(body.get("exact_mode", getattr(sess, "exact_mode", False)))
         attach_ids=body.get("attachment_ids") if isinstance(body.get("attachment_ids"),list) else []
-        attachments=[a for a in (getattr(sess,"attachments",[]) or []) if a.get("id") in attach_ids]
+        attachments=sorted(
+            (a for a in (getattr(sess,"attachments",[]) or []) if a.get("id") in attach_ids),
+            key=lambda a: (str(a.get("workspace_rel_path") or a.get("name") or ""), str(a.get("id") or "")),
+        )
         attach_blocks=[]; image_paths=[]; vision_label=""
         if attachments:
             try:
@@ -2044,11 +2359,14 @@ def create_app() -> FastAPI:
         for a in attachments:
             workspace_rel = a.get("workspace_rel_path") or Path(str(a.get("path") or a.get("name") or "plik")).name
             if a.get("text"):
-                attach_blocks.append(f"\n\n[Załącznik: {a.get('name')} | plik w workspace: {workspace_rel} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
-            elif a.get("kind")=="image": attach_blocks.append(f"\n[Obraz: {a.get('name')} | plik w workspace: {workspace_rel}]")
+                attach_blocks.append(f"[Załącznik: {a.get('name')} | plik w workspace: {workspace_rel} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
+            elif a.get("kind")=="image": attach_blocks.append(f"[Obraz: {a.get('name')} | plik w workspace: {workspace_rel}]")
         vision_summary=""
         vision_pending=any(a.get("kind")=="image" for a in attachments)
-        base_text=text+"".join(attach_blocks)
+        if attach_blocks:
+            base_text = "\n\n".join(attach_blocks) + ("\n\n" + text if text else "")
+        else:
+            base_text = text
         # Ephemeral only: actual provider used in this run; never persisted into session history.
         sess._analytics_provider_history = []
         if bool(body.get("plan_first", False)):
@@ -2089,7 +2407,7 @@ def create_app() -> FastAPI:
                     from app.error_utils import sanitize_error
                     try:
                         await asyncio.to_thread(_record_run_analytics, sess, sid, plan_message_start, plan_started,
-                                                {"error": True, "error_text": str(e), "exception_name": type(e).__name__},
+                                                {"error": True, "error_text": _safe_api_error(e, 900), "exception_name": type(e).__name__},
                                                 None, True, type(e).__name__, 1)
                     except Exception:
                         pass
@@ -2337,7 +2655,7 @@ def create_app() -> FastAPI:
             q.append(text)
         except Exception as e:
             _log_http_exception("POST /api/session/inject", e)
-            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(f"{type(e).__name__}: {e}")}, status_code=500)
         return {"ok": True}
 
     @app.post("/api/heartbeat")
@@ -2414,7 +2732,7 @@ def create_app() -> FastAPI:
             app_port = _runtime_local_app_port()
             return await browser_status_engine(app_port=app_port)
         except Exception as e:
-            return {"connected": False, "tabs": 0, "work_tabs": 0, "error": str(e)}
+            return {"connected": False, "tabs": 0, "work_tabs": 0, "error": _safe_api_error(e)}
 
     @app.post("/api/browser/new_tab")
     async def browser_new_tab(req: Request):
@@ -2426,10 +2744,10 @@ def create_app() -> FastAPI:
         try:
             from app.tools.browser_engine import browser_new_tab_engine
             app_port = _runtime_local_app_port()
-            return await browser_new_tab_engine(url=url, app_port=app_port)
+            return await browser_new_tab_engine(url=url, app_port=app_port, root=ROOT)
         except Exception as e:
             _log_http_exception("POST /api/browser/new_tab", e)
-            return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(e)}, status_code=500)
 
     @app.post("/api/browser/focus-active-tab")
     async def browser_focus_active_tab_endpoint():
@@ -2441,7 +2759,7 @@ def create_app() -> FastAPI:
             return JSONResponse(result, status_code=200 if result.get("ok") else 409)
         except Exception as exc:
             _log_http_exception("POST /api/browser/focus-active-tab", exc)
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=500)
 
     @app.get("/api/browser/screenshot")
     async def browser_screenshot_endpoint(tab_index: int | None = None, quality: int = 55, full_page: bool = False):
@@ -2450,7 +2768,7 @@ def create_app() -> FastAPI:
             app_port = _runtime_local_app_port()
             return await browser_screenshot_engine(app_port=app_port, tab_index=tab_index, quality=quality, full_page=full_page)
         except Exception as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": _safe_api_error(e)}
 
     @app.websocket("/api/browser/live-stream")
     async def browser_live_stream_endpoint(websocket: WebSocket):
@@ -2574,7 +2892,11 @@ def create_app() -> FastAPI:
             candidate=Path(path).expanduser()
             if not candidate.is_file() or not os.access(candidate,os.X_OK):
                 return JSONResponse({"ok":False,"error":"Ścieżka nie wskazuje na wykonywalną binarkę."},status_code=400)
-            path=str(candidate.resolve())
+            resolved_candidate = candidate.resolve()
+            ok_bin, reason = await asyncio.to_thread(_verify_nuclei_binary, resolved_candidate)
+            if not ok_bin:
+                return JSONResponse({"ok":False,"error":reason},status_code=400)
+            path=str(resolved_candidate)
         cfg={"enabled":body.get("enabled") is True,"binary_path":path}
         _NUCLEI_CONFIG_PATH.parent.mkdir(parents=True,exist_ok=True)
         tmp=_NUCLEI_CONFIG_PATH.with_suffix(".json.tmp")
@@ -2583,10 +2905,27 @@ def create_app() -> FastAPI:
         return {"ok":True,"enabled":cfg["enabled"],"binary_path":path}
 
     # Virtual X11 desktop: isolated display, LAN-PIN protected by middleware above.
+    def _desktop_workspace_for_payload(payload: dict[str, Any] | None = None) -> Path:
+        sid = str((payload or {}).get("session_id") or "").strip()
+        if sid and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
+            with SESSION_LOCK:
+                sess = SESSIONS.get(sid)
+            if sess is not None and getattr(sess, "workspace", None):
+                ws = Path(sess.workspace).resolve()
+                ws.mkdir(parents=True, exist_ok=True)
+                return ws
+            try:
+                return session_persist.resolve_workspace_path(ROOT, sid, create=True)
+            except Exception:
+                pass
+        fallback = (ROOT / "workspace" / "desktop").resolve()
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
     @app.get("/api/desktop/state")
     async def desktop_state_endpoint():
         from app.tools.virtual_desktop import get_virtual_desktop
-        state=get_virtual_desktop().status()
+        state=await asyncio.to_thread(get_virtual_desktop().status)
         cfg=_desktop_config_read()
         state.update({"enabled":cfg.get("enabled",False),"width":cfg.get("width",state.get("width",1280)),"height":cfg.get("height",state.get("height",720)),"idle_minutes":cfg.get("idle_minutes",15),"requires_lan_pin":True})
         return state
@@ -2609,40 +2948,55 @@ def create_app() -> FastAPI:
         from app.tools.virtual_desktop import get_virtual_desktop
         cfg=_desktop_config_read(); manager=get_virtual_desktop()
         if not cfg.get("enabled"): return JSONResponse({"ok":False,"error":"Włącz Wirtualny pulpit w Ustawieniach → Aplikacja."},status_code=409)
-        try: manager.idle_minutes=cfg.get("idle_minutes",15); return manager.start(cfg.get("width",1280),cfg.get("height",720))
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
+        try:
+            body = await req.json() if (await req.body()) else {}
+        except Exception:
+            body = {}
+        try:
+            manager.idle_minutes=cfg.get("idle_minutes",15)
+            manager.workspace=_desktop_workspace_for_payload(body if isinstance(body, dict) else None)
+            return await asyncio.to_thread(manager.start, cfg.get("width",1280), cfg.get("height",720))
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=503)
 
     @app.post("/api/desktop/stop")
     async def desktop_stop_endpoint():
         from app.tools.virtual_desktop import get_virtual_desktop
-        return get_virtual_desktop().stop()
+        return await asyncio.to_thread(get_virtual_desktop().stop)
 
     @app.post("/api/desktop/launch")
     async def desktop_launch_endpoint(req: Request):
         from app.tools.virtual_desktop import get_virtual_desktop
         try:
-            b=await req.json(); result=get_virtual_desktop().launch_app(b.get("command"),b.get("args",[]))
+            b=await req.json()
+            m=get_virtual_desktop()
+            m.workspace=_desktop_workspace_for_payload(b if isinstance(b, dict) else None)
+            result=await asyncio.to_thread(m.launch_app, b.get("command"), b.get("args",[]))
             return result
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/desktop/window/focus")
     async def desktop_focus_endpoint(req: Request):
         from app.tools.virtual_desktop import get_virtual_desktop
-        try: return get_virtual_desktop().focus_window((await req.json()).get("window_id"))
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        try:
+            b = await req.json()
+            return await asyncio.to_thread(get_virtual_desktop().focus_window, b.get("window_id"))
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/desktop/window/close")
     async def desktop_close_endpoint(req: Request):
         from app.tools.virtual_desktop import get_virtual_desktop
-        try: return get_virtual_desktop().close_window((await req.json()).get("window_id"))
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        try:
+            b = await req.json()
+            return await asyncio.to_thread(get_virtual_desktop().close_window, b.get("window_id"))
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.get("/api/desktop/screenshot")
     async def desktop_screenshot_endpoint():
         from app.tools.virtual_desktop import get_virtual_desktop
         try:
-            f=get_virtual_desktop().capture_frame(); return Response(f["bytes"],media_type="image/jpeg",headers={"X-Frame-Width":str(f["width"]),"X-Frame-Height":str(f["height"]),"X-Frame-SHA256":f["sha256"],"Cache-Control":"no-store"})
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=503)
+            f=await asyncio.to_thread(get_virtual_desktop().capture_frame)
+            return Response(f["bytes"],media_type="image/jpeg",headers={"X-Frame-Width":str(f["width"]),"X-Frame-Height":str(f["height"]),"X-Frame-SHA256":f["sha256"],"Cache-Control":"no-store"})
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=503)
 
     @app.post("/api/desktop/action")
     async def desktop_action_endpoint(req: Request):
@@ -2653,15 +3007,17 @@ def create_app() -> FastAPI:
         try:
             if action=="takeover": m._touch(); m.human_control=True; return {"ok":True,"human_control":True}
             if action=="release": m._touch(); m.human_control=False; return {"ok":True,"human_control":False}
-            if action=="click": return m.click(payload.get("x"),payload.get("y"),payload.get("button","left"),payload.get("clicks",1))
-            if action=="move": return m.move(payload.get("x"),payload.get("y"))
-            if action=="drag": return m.drag(payload.get("x1"),payload.get("y1"),payload.get("x2"),payload.get("y2"))
-            if action=="scroll": return m.scroll(payload.get("x"),payload.get("y"),payload.get("delta_y",1))
-            if action=="type_text": return m.type_text(payload.get("text",""))
-            if action=="press_key": return m.press_key(payload.get("key",""))
-            if action=="inspect": return m.inspect_screen()
+            if action=="click": return await asyncio.to_thread(m.click, payload.get("x"), payload.get("y"), payload.get("button","left"), payload.get("clicks",1))
+            if action=="move": return await asyncio.to_thread(m.move, payload.get("x"), payload.get("y"))
+            if action=="drag": return await asyncio.to_thread(m.drag, payload.get("x1"), payload.get("y1"), payload.get("x2"), payload.get("y2"))
+            if action=="scroll": return await asyncio.to_thread(m.scroll, payload.get("x"), payload.get("y"), payload.get("delta_y",1))
+            if action=="type_text": return await asyncio.to_thread(m.type_text, payload.get("text",""))
+            if action=="press_key": return await asyncio.to_thread(m.press_key, payload.get("key",""))
+            if action=="inspect":
+                m.workspace=_desktop_workspace_for_payload(b if isinstance(b, dict) else None)
+                return await asyncio.to_thread(m.inspect_screen)
             return JSONResponse({"ok":False,"error":"Nieznana akcja pulpitu."},status_code=400)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.websocket("/api/desktop/live-stream")
     async def desktop_live_stream_endpoint(websocket: WebSocket):
@@ -2761,55 +3117,61 @@ def create_app() -> FastAPI:
             statuses=get_runtime_status(servers, mode=settings_store.data.get('mcp_mode','lazy'))
             return {"ok": True, "statuses": statuses}
         except Exception as e:
-            return {"ok": False, "statuses": [{"name":"MCP", "enabled":True, "ok":False, "tools":0, "error":str(e)[:200]}]}
+            return {"ok": False, "statuses": [{"name":"MCP", "enabled":True, "ok":False, "tools":0, "error":_safe_api_error(e, 200)}]}
 
     @app.get("/api/background/processes")
-    async def background_processes():
+    async def background_processes(session_id: str | None = None):
         try:
-            from app.tools.background_process import _LOCK, _PROCS, _status
-            with _LOCK: rows=[_status(rec) for rec in _PROCS.values()]
-            return {"ok":True,"processes":rows}
-        except Exception as e: return {"ok":False,"processes":[],"error":str(e)}
+            from app.tools.background_process import list_processes
+            sid = str(session_id or "").strip() or None
+            return {"ok":True,"processes":list_processes(session_id=sid)}
+        except Exception as e: return {"ok":False,"processes":[],"error":_safe_api_error(e)}
 
     @app.get("/api/background/processes/{process_id}/logs")
-    async def background_process_logs(process_id: str, lines: int = 120):
+    async def background_process_logs(process_id: str, lines: int = 120, session_id: str | None = None):
         try:
-            from app.tools.background_process import _LOCK, _PROCS
-            with _LOCK: rec=_PROCS.get(process_id)
+            from app.tools.background_process import get_process, _read_log_tail
+            sid = str(session_id or "").strip() or None
+            rec = get_process(process_id, session_id=sid)
             if not rec: return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-            n=max(1,min(int(lines),500))
-            text=rec["log"].read_text(encoding="utf-8",errors="replace").splitlines()[-n:]
-            return {"ok":True,"text":"\n".join(text)}
+            text = _read_log_tail(rec["log"], lines)
+            return {"ok":True,"text":text}
         except Exception as e:
             _log_http_exception("GET /api/background/processes/{process_id}/logs", e)
-            return JSONResponse({"ok":False,"error":str(e)},status_code=500)
+            return JSONResponse({"ok":False,"error":_safe_api_error(e)},status_code=500)
 
     @app.post("/api/background/processes/{process_id}/stop")
-    async def background_process_stop(process_id: str):
+    async def background_process_stop(process_id: str, session_id: str | None = None):
         try:
-            from app.tools.background_process import _LOCK, _PROCS
-            with _LOCK: rec=_PROCS.get(process_id)
+            from app.tools.background_process import get_process
+            sid = str(session_id or "").strip() or None
+            rec = get_process(process_id, session_id=sid)
             if not rec: return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
             proc=rec["process"]
             if proc.poll() is not None: return {"ok":True,"state":"exited"}
             try:
-                if os.name!="nt":
+                from app.platform_utils import is_windows, kill_process_tree_win32
+                on_win = is_windows()
+                if not on_win:
                     import signal
                     os.killpg(proc.pid,signal.SIGTERM)
-                else: proc.terminate()
+                elif not kill_process_tree_win32(proc.pid):
+                    proc.terminate()
                 proc.wait(timeout=4)
             except Exception:
                 try:
-                    if os.name!="nt":
+                    from app.platform_utils import is_windows, kill_process_tree_win32
+                    if not is_windows():
                         import signal
                         os.killpg(proc.pid,signal.SIGKILL)
-                    else: proc.kill()
+                    elif not kill_process_tree_win32(proc.pid):
+                        proc.kill()
                 except Exception: pass
             rec["state"]="stopped"
             return {"ok":True,"state":"stopped"}
         except Exception as e:
             _log_http_exception("POST /api/background/processes/{process_id}/stop", e)
-            return JSONResponse({"ok":False,"error":str(e)},status_code=500)
+            return JSONResponse({"ok":False,"error":_safe_api_error(e)},status_code=500)
 
     @app.get("/api/update/version")
     def update_version():
@@ -2862,7 +3224,9 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     async def health():
-        return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo"}
+        from app.tools.bwrap_sandbox import get_bwrap_status, localize_bwrap_status
+        sb_status = localize_bwrap_status(await asyncio.to_thread(get_bwrap_status), _ui_lang())
+        return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo", "workspace_sandbox": sb_status}
 
     # --- Feature pack: addons API (moduły: reasoning_config, skills, approvals, context_compress) ---
 
@@ -2908,7 +3272,7 @@ def create_app() -> FastAPI:
         try:
             sk = save_skill(ROOT, name, content, description=description)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc)}, status_code=400)
         return {"ok": True, "skill": sk}
 
     @app.delete("/api/skills/{name}")
@@ -2927,7 +3291,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
         try: return {"ok":True, **manager.get_diff(staging_id)}
         except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/subagents/staging/{staging_id}/apply")
     async def subagent_staging_apply(staging_id: str):
@@ -2937,7 +3301,7 @@ def create_app() -> FastAPI:
         try: return {"ok":True, **manager.apply(staging_id)}
         except StagingConflict as exc: return JSONResponse({"ok":False,"error":"Konflikt plików — workspace zmienił się od startu subagenta.","conflicts":exc.paths},status_code=409)
         except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.post("/api/subagents/staging/{staging_id}/discard")
     async def subagent_staging_discard(staging_id: str):
@@ -2945,19 +3309,21 @@ def create_app() -> FastAPI:
         if manager is None: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
         try: return {"ok":True, **manager.discard(staging_id)}
         except KeyError: return JSONResponse({"ok":False,"error":"Nie znaleziono kopii roboczej."},status_code=404)
-        except Exception as exc: return JSONResponse({"ok":False,"error":str(exc)},status_code=400)
+        except Exception as exc: return JSONResponse({"ok":False,"error":_safe_api_error(exc)},status_code=400)
 
     @app.get("/api/session/{session_id}/context")
     async def session_context(session_id: str):
-        from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, prune_tool_outputs
-        from app.reasoning_config import context_window_for_model
-        data = session_persist.load_session_data(ROOT, session_id)
-        if not data:
-            return JSONResponse({"ok": False, "error": "Session not found"}, status_code=404)
-        _, sess = get_or_create_session(session_id)
+        from app.context_compress import estimate_messages_tokens, compact_tool_params, estimate_payload, estimate_messages_signature, prune_tool_outputs, message_payload, _role, estimate_tokens
+        from app.reasoning_config import context_window_for_model, sanitize_context_window
+        with SESSION_LOCK:
+            sess = SESSIONS.get(session_id)
+        if sess is None:
+            data = await asyncio.to_thread(session_persist.load_session_data, ROOT, session_id)
+            if not data:
+                return JSONResponse({"ok": False, "error": "Session not found"}, status_code=404)
+            _, sess = get_or_create_session(session_id)
         llm = getattr(sess, "llm_config", None) or settings_store.data.get("llm") or {}
         model = (llm.get("model") or "")
-        from app.reasoning_config import sanitize_context_window
         override = sanitize_context_window((llm.get("context_window") or 0), 0)
         default_cw = context_window_for_model(model)
         window = override if override > 0 else default_cw
@@ -2965,7 +3331,19 @@ def create_app() -> FastAPI:
         tools=compact_tool_params(sess.tools.to_params() if getattr(sess,"tools",None) else [])
         send_msgs=prune_tool_outputs(msgs,recent_results=2,max_chars=1400,recent_max_chars=6000)
         breakdown=estimate_payload(send_msgs,tools)
-        breakdown["history_raw"]=estimate_payload(msgs,tools)["history"]
+        raw_sig = estimate_messages_signature(msgs)
+        raw_cache = getattr(sess, "_history_raw_cache", None)
+        if isinstance(raw_cache, tuple) and len(raw_cache) == 2 and raw_cache[0] == raw_sig:
+            breakdown["history_raw"] = dict(raw_cache[1])
+        else:
+            raw_history = [message_payload(m) for m in msgs if _role(m) != "system"]
+            raw_hist_json = json.dumps(raw_history, ensure_ascii=False, separators=(",", ":"))
+            raw_stats = {"messages": len(raw_history), "chars": len(raw_hist_json), "tokens": estimate_tokens(raw_hist_json)}
+            try:
+                sess._history_raw_cache = (raw_sig, raw_stats)
+            except Exception:
+                pass
+            breakdown["history_raw"] = dict(raw_stats)
         est=breakdown["total"]["tokens"]
         usage=getattr(sess,"last_usage",{}) or {}
         actual=int(usage.get("prompt_tokens") or 0)
@@ -3120,25 +3498,7 @@ def create_app() -> FastAPI:
     except Exception:
         pass
 
-    @app.on_event("startup")
-    async def _warm_active_provider_model_cache():
-        async def _refresh():
-            try:
-                llm=settings_store.data.get("llm") or {}
-                provider=settings_store.data.get("provider") or {}
-                base=str(llm.get("base_url") or provider.get("base_url") or "").strip()
-                key=str(llm.get("api_key") or provider.get("api_key") or "")
-                if not base:return
-                models=await provider_models.fetch_provider_models(base,key)
-                if models:
-                    cache=settings_store.data.setdefault("models_cache",{})
-                    if isinstance(cache,dict):
-                        cache[base.rstrip("/")]=models
-                        settings_store.save()
-            except Exception:
-                return
-        if os.environ.get("NEMO_SKIP_PROVIDER_WARMUP") != "1":
-            asyncio.create_task(_refresh())
+    # Provider model cache warmup is handled by FastAPI lifespan above.
 
     # Local automations: REST-only control plane; deliberately not registered as LLM tools.
     from app.automations import AutomationStore, AutomationRunner, AutomationScheduler
@@ -3173,7 +3533,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=400)
 
     @app.put("/api/automations/{automation_id}")
     async def automations_update(automation_id: str, req: Request):
@@ -3188,7 +3548,7 @@ def create_app() -> FastAPI:
         except FileNotFoundError:
             return JSONResponse({"ok": False, "error": "recipe_not_found"}, status_code=404)
         except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=400)
 
     @app.post("/api/automations/{automation_id}/toggle")
     async def automations_toggle(automation_id: str, req: Request):
@@ -3209,7 +3569,7 @@ def create_app() -> FastAPI:
         await asyncio.sleep(0)
         if task.done():
             try: return {"ok": True, "result": task.result()}
-            except Exception as exc: return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=409)
+            except Exception as exc: return JSONResponse({"ok": False, "error": _safe_api_error(exc, 300)}, status_code=409)
         return JSONResponse({"ok": True, "started": True}, status_code=202)
 
     @app.post("/api/automations/{automation_id}/stop")
@@ -3236,14 +3596,8 @@ def create_app() -> FastAPI:
         if automation_id in automation_runner.active: return JSONResponse({"ok": False, "error": "automation_running"}, status_code=409)
         return {"ok": True, "deleted": automation_store.delete(automation_id)}
 
-    @app.on_event("startup")
-    async def _start_local_automation_scheduler():
-        if os.environ.get("NEMO_DISABLE_AUTOMATION_SCHEDULER") != "1":
-            await automation_scheduler.start()
+    # Automation scheduler startup/shutdown is handled by FastAPI lifespan above.
 
-    @app.on_event("shutdown")
-    async def _stop_local_automation_scheduler():
-        await automation_scheduler.stop()
-
+    app.add_middleware(GZipSSEBypassMiddleware)
     app.add_middleware(NemoApiSecurityMiddleware)
     return app

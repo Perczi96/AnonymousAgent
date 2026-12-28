@@ -328,6 +328,8 @@ class SubagentRunTool(BaseTool):
             "task": {"type": "string"},
             "mode": {"type": "string", "enum": ["readonly", "research", "staging_files"]},
             "paths": {"type": "array", "items": {"type": "string"}},
+            "global_goal": {"type": "string", "description": "Optional 1-2 sentence overarching goal."},
+            "peer_context": {"type": "string", "description": "Optional brief context/findings from another subagent (to be verified)."},
         },
         "required": ["title", "task"],
     }
@@ -337,7 +339,7 @@ class SubagentRunTool(BaseTool):
     default_mode: str = "research"
 
 
-    async def execute(self, title="", task="", mode=None, paths=None, **_):
+    async def execute(self, title="", task="", mode=None, paths=None, global_goal="", peer_context="", **_):
         if not self.enabled:
             return ToolResult(output="Subagenci są wyłączone. Wykonaj to zadanie bezpośrednio w głównym wątku.")
         if not str(task).strip():
@@ -348,8 +350,22 @@ class SubagentRunTool(BaseTool):
         selected = mode if mode is not None else self.default_mode
         if selected not in allowed_modes:
             return ToolResult.fail("Nieprawidłowy domyślny mode subagenta. Dozwolone: readonly, research, staging_files.")
+        safe_title = str(title or "Podzadanie")[:100]
+        safe_task = str(task)[:12000]
+        safe_paths = paths or []
+        safe_goal = str(global_goal or "").strip()[:600]
+        safe_peer = str(peer_context or "").strip()[:2000]
         try:
-            result = await self.runner(str(title or "Podzadanie")[:100], str(task)[:12000], selected, paths or [])
+            try:
+                result = await self.runner(
+                    safe_title, safe_task, selected, safe_paths,
+                    global_goal=safe_goal, peer_context=safe_peer,
+                )
+            except TypeError as type_err:
+                if "global_goal" in str(type_err) or "peer_context" in str(type_err) or "unexpected keyword" in str(type_err):
+                    result = await self.runner(safe_title, safe_task, selected, safe_paths)
+                else:
+                    raise
             return ToolResult(output=str(result)[:12000])
         except asyncio.CancelledError:
             raise

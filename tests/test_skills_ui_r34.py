@@ -63,7 +63,7 @@ def test_skills_ui_and_cache_static_contracts():
     assert "Nie zapisano skilla /" in js
     assert "Zapisz ustawienia” zapisuje wyłącznie ustawienia aplikacji" in html
     assert "20261225-v1.4.1-r41" in html and "20261225-v1.4.1-r41" in sw
-    assert "const CACHE='nemo-shell-v1.4.1-r41'" in sw
+    assert "const CACHE='nemo-shell-v1.4.2-r47'" in sw
     assert "20261225-v1.4.1-r40" in html and "20261225-v1.4.1-r40" in sw
     assert "nemo-skill-list-description" in js and "description.textContent" in js
     assert "backdrop-filter" not in html.lower() + css.lower()

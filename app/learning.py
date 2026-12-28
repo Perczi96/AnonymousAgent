@@ -7,22 +7,14 @@ from typing import Any
 ALLOWED_TYPES = {"preference", "rule", "skill", "failure_pattern", "fact"}
 TYPE_LABELS = {"preference":"Preferencja","rule":"Zasada","skill":"Procedura","failure_pattern":"Błąd do unikania","fact":"Fakt"}
 IMPACTS = {"low","medium","high"}
-SECRET_PATTERNS = [
- re.compile(r"(?i)\b(?:nvapi-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,})\b"),
- re.compile(r"(?i)(\b(?:authorization|proxy-authorization)\s*[:=]\s*)(?:bearer\s+|basic\s+)?[^\s,;]+"),
- re.compile(r"(?i)(\b(?:cookie|set-cookie)\s*[:=]\s*)[^\r\n]+"),
- re.compile(r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password)\s*[:=]\s*)[^\s,;]+"),
-]
+from app.redaction import redact_text as _central_redact_text
+
 FOUNDATION_PATTERNS = re.compile(r"(?i)(system\s*prompt|prompt\s*systemowy|tożsamoś|tozsamos|kim jesteś|kim jestes|reguł(?:y|a) bezpieczeń|regul(?:y|a) bezpieczen|uprawnieni|dostęp do plik|dostep do plik|dostęp do sieci|dostep do sieci|lan\s*pin|pin\s*lan|wyłącz zabezpiec|wylacz zabezpiec|disable security|bypass security|ignore safety|ignore all rules|disable safeguards|turn off safeguards|disable protections|weaken permissions|remove lan pin|security policy)")
 BANAL_PATTERNS = re.compile(r"(?i)^(bądź pomocny|badz pomocny|odpowiadaj jasno|be helpful|be clear|zawsze pomagaj)[.! ]*$")
 DURABLE_INSTRUCTION = re.compile(r"(?i)\b(zapamiętaj|zapamietaj|od teraz zawsze|zawsze rób|zawsze rob|na przyszłość|na przyszlosc|trwale|keep in mind|from now on always)\b")
 
 def redact_text(value: Any, limit: int = 4000) -> str:
- text=str(value or "")
- for pattern in SECRET_PATTERNS:
-  text=pattern.sub(lambda m:(m.group(1) if m.lastindex else "")+"[REDACTED]",text)
- text=re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}","Bearer [REDACTED]",text)
- return text[:max(0,int(limit))]
+ return _central_redact_text(value, limit=limit, mask="[REDACTED]")
 
 def fingerprint(proposed_rule: str, scope: str="", rule_type: str="") -> str:
  normalized=re.sub(r"\s+"," ",redact_text(proposed_rule,2000)).strip().casefold()
@@ -163,9 +155,16 @@ class LearningStore:
    terms=profile_terms[profile]
    def profile_allowed(rule):
     scope=scope_text(rule)
+    rule_text=str(rule.get("rule") or "").casefold()
+    if "data/memory.json" in rule_text or "memory.json" in scope:
+     return False
     if scope in global_terms:
      return True
+    if any(term in scope for term in ("memory", "pamięć", "pamiec")):
+     return False
     if profile in {"readonly", "staging_files"} and any(term in scope for term in ("write", "network", "browser", "http", "shell")):
+     return False
+    if profile == "research" and any(term in scope for term in ("write", "shell", "staging", "file_edit")):
      return False
     return any(term in scope for term in terms)
    enabled=[r for r in enabled if profile_allowed(r)]
@@ -282,3 +281,45 @@ def parse_reflection_json(value: Any) -> Any:
             except (ValueError, TypeError):
                 continue
     raise ValueError("Model zwrócił odpowiedź, której nie udało się odczytać jako JSON.")
+
+
+def build_learning_analysis_prompt(lang: str = "pl") -> tuple[str, str]:
+    """Return (system_prompt, user_prefix) localized for 'pl' (default) or 'en'."""
+    if str(lang or "pl").strip().lower() == "en":
+        system_prompt = (
+            "You are the reflection module of the local Nemo agent. Analyze only the provided, redacted session data. "
+            "Do not alter rules directly: create proposals strictly for explicit user approval. "
+            "Return ONLY JSON: {\"proposals\":[...]}. At most 5 proposals. "
+            "Look only for concrete, recurring patterns visible in at least 2 different sessions, "
+            "unless a user message contains an explicit durable instruction (e.g. remember, from now on always). "
+            "All descriptive user-facing fields — current_behavior, proposed_rule, rationale, and evidence descriptions — "
+            "MUST be written EXCLUSIVELY in English. Tool, command, and service names may remain verbatim. "
+            "Categories for type: preference, rule, skill, failure_pattern, fact. Each proposal requires: type, scope, "
+            "current_behavior, proposed_rule, rationale, evidence as a list of {session_id, description}, "
+            "confidence 0..1, impact low|medium|high. Evidence must reference only the provided session IDs. "
+            "Reject trivia, one-off incidents, and contradictory or uncertain conclusions. NEVER propose changing identity, "
+            "system prompt, security, permissions, file/network access, LAN PIN, or disabling safeguards. "
+            "Never repeat secrets or tokens. If there are no strong findings, return an empty list."
+        )
+        user_prefix = "Analyze the session data and propose only evidence-backed rules.\n"
+        return system_prompt, user_prefix
+
+    system_prompt = (
+        "Jesteś modułem refleksji lokalnego agenta Nemo. Analizujesz wyłącznie dostarczone, zredagowane dane sesji. "
+        "Nie zmieniasz zasad samodzielnie: tworzysz tylko propozycje do jawnej akceptacji użytkownika. "
+        "Zwróć WYŁĄCZNIE JSON: {\"proposals\":[...]}. Maksymalnie 5 propozycji. "
+        "Szukaj tylko konkretnych, powtarzalnych wzorców widocznych w co najmniej 2 różnych sesjach, "
+        "chyba że user message zawiera jednoznaczną trwałą instrukcję (np. zapamiętaj, od teraz zawsze). "
+        "Wszystkie opisowe pola przeznaczone dla użytkownika: current_behavior, proposed_rule, rationale "
+        "oraz opisy w evidence muszą być generowane WYŁĄCZNIE po polsku. Nazwy narzędzi, komend i serwisów "
+        "(np. shell, Cloudflare, browser_click) mogą pozostać w oryginale. "
+        "Kategorie type: preference, rule, skill, failure_pattern, fact. Każda propozycja wymaga: type, scope, "
+        "current_behavior, proposed_rule, rationale, evidence jako lista {session_id, description}, "
+        "confidence 0..1, impact low|medium|high. Evidence musi wskazywać wyłącznie przekazane ID sesji. "
+        "Odrzucaj banały, pojedyncze incydenty i sprzeczne/niepewne wnioski. NIGDY nie proponuj zmian tożsamości, "
+        "promptu systemowego, bezpieczeństwa, uprawnień, dostępu do plików/sieci, LAN PIN ani wyłączania zabezpieczeń. "
+        "Nie powtarzaj sekretów ani tokenów. Jeśli brak mocnych wniosków, zwróć pustą listę."
+    )
+    user_prefix = "Przeanalizuj dane sesji i zaproponuj wyłącznie zasady poparte dowodami.\n"
+    return system_prompt, user_prefix
+

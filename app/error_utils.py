@@ -2,24 +2,11 @@
 from __future__ import annotations
 import re
 
-_SECRET_PATTERNS = (
-    re.compile(r"(?i)nvapi-[A-Za-z0-9_-]{8,}"),
-    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"(?i)Bearer\s+[^\s,;]+"),
-    re.compile(r"(?i)Authorization\s*[:=]\s*[^\r\n]+"),
-    re.compile(r"(?i)(?:Cookie|Set-Cookie)\s*[:=]\s*[^\r\n]+"),
-    re.compile(r"(?i)\bPIN\s*[:=]\s*[^\s,;]+"),
-    re.compile(r"(?i)(api[_-]?key|access[_-]?token|token|secret)\s*[:=]\s*[^\s,;]+"),
-)
+from app.redaction import redact_text
+
 
 def sanitize_error(value: object, limit: int = 1000) -> str:
-    text = str(value or "")
-    for pattern in _SECRET_PATTERNS:
-        text = pattern.sub("[SECRET MASKED]", text)
-    text = re.sub(r"https?://[^/@\s]+@", "https://[SECRET MASKED]@", text)
-    return text[:max(0, limit)]
+    return redact_text(value, limit=limit, mask="[SECRET MASKED]")
 
 def _provider_body_excerpt(exc: BaseException, limit: int = 320) -> str:
     """Extract a short upstream diagnostic from an SDK exception without exposing secrets."""

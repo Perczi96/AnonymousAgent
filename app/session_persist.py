@@ -21,7 +21,9 @@ def sessions_dir(root: Path) -> Path:
 
 
 def session_path(root: Path, session_id: str) -> Path:
+    from app.platform_utils import sanitize_windows_segment
     safe = "".join(c for c in session_id if c.isalnum() or c in ("-", "_")) or "session"
+    safe = sanitize_windows_segment(safe, fallback="session")
     return sessions_dir(root) / f"{safe}.json"
 
 
@@ -97,15 +99,70 @@ def resolve_workspace_path(
     return candidate
 
 
-def _dump_message(msg: Message) -> dict[str, Any]:
+_RAW_COOKIE_SESSION_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:cookie|set-cookie)[\"']?\s*[:=]\s*\S"
+    r"|\b(?:sessionid|phpsessid|jsessionid|connect\.sid|csrftoken|xsrf[-_]?token)[\"']?\s*[:=]\s*\S"
+    r"|\bsession[_-]?id\s*=\s*\S"
+    r")"
+)
+
+
+def _has_raw_cookie_or_session_pattern(content: Any) -> bool:
+    if not isinstance(content, str) or not content:
+        return False
+    return bool(_RAW_COOKIE_SESSION_RE.search(content))
+
+
+def _redact_dict_message(m: dict[str, Any], sensitive_ids: set[str] | None = None) -> dict[str, Any]:
+    meta_dict = m.get("meta") if isinstance(m.get("meta"), dict) else None
+    tcid = str(m.get("tool_call_id") or "")
+    content = m.get("content")
+    is_sensitive = bool(
+        m.get("sensitive")
+        or (meta_dict and meta_dict.get("sensitive"))
+        or (sensitive_ids and tcid and tcid in sensitive_ids)
+        or _has_raw_cookie_or_session_pattern(content)
+    )
+    if not is_sensitive:
+        return m
+    from app.redaction import redact_sensitive_session_output
+    out = dict(m)
+    if out.get("content") is not None:
+        out["content"] = redact_sensitive_session_output(out.get("content"), for_ui=False)
+    out["sensitive"] = True
+    meta_copy = dict(meta_dict) if meta_dict is not None else {}
+    meta_copy["sensitive"] = True
+    out["meta"] = meta_copy
+    return out
+
+
+def _dump_message(msg: Message, sensitive_ids: set[str] | None = None) -> dict[str, Any]:
     sanitize_text_tree(msg)
     try:
-        return sanitize_text_tree(msg.model_dump(mode="json"))
+        dumped = sanitize_text_tree(msg.model_dump(mode="json"))
     except Exception:
         try:
-            return sanitize_text_tree(json.loads(msg.model_dump_json()))
+            dumped = sanitize_text_tree(json.loads(msg.model_dump_json()))
         except Exception:
-            return sanitize_text_tree({"role": getattr(msg, "role", "assistant"), "content": getattr(msg, "content", None)})
+            dumped = sanitize_text_tree({"role": getattr(msg, "role", "assistant"), "content": getattr(msg, "content", None)})
+    if isinstance(dumped, dict):
+        tcid = str(getattr(msg, "tool_call_id", "") or dumped.get("tool_call_id") or "")
+        is_sensitive = bool(
+            getattr(msg, "_nemo_sensitive_session_data", False)
+            or (isinstance(dumped.get("meta"), dict) and dumped["meta"].get("sensitive"))
+            or (sensitive_ids and tcid and tcid in sensitive_ids)
+            or _has_raw_cookie_or_session_pattern(dumped.get("content"))
+        )
+        if is_sensitive:
+            from app.redaction import redact_sensitive_session_output
+            if dumped.get("content") is not None:
+                dumped["content"] = redact_sensitive_session_output(dumped.get("content"), for_ui=False)
+            dumped["sensitive"] = True
+            meta = dict(dumped.get("meta") or {}) if isinstance(dumped.get("meta"), dict) else {}
+            meta["sensitive"] = True
+            dumped["meta"] = meta
+    return dumped
 
 
 def _load_message(data: dict[str, Any]) -> Optional[Message]:
@@ -125,7 +182,7 @@ def _load_message(data: dict[str, Any]) -> Optional[Message]:
 
 def _robust_write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(sanitize_text_tree(data), ensure_ascii=False, indent=2)
+    content = json.dumps(sanitize_text_tree(data), ensure_ascii=False, separators=(",", ":"))
     last_err = None
     for attempt in range(4):
         try:
@@ -172,12 +229,14 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             setattr(sess, "updated_at", updated_at)
         except Exception:
             pass
+        raw_sensitive_ids = getattr(sess, "_sensitive_tool_call_ids", None) or ()
+        sensitive_ids = {str(x) for x in raw_sensitive_ids if x}
         messages = []
         for m in getattr(sess, "messages", []) or []:
             if isinstance(m, Message):
-                messages.append(_dump_message(m))
+                messages.append(_dump_message(m, sensitive_ids=sensitive_ids))
             elif isinstance(m, dict):
-                messages.append(m)
+                messages.append(_redact_dict_message(m, sensitive_ids=sensitive_ids))
         title = getattr(sess, "title", "") or ""
         if not title:
             # derive from first user message
@@ -223,9 +282,16 @@ def save_session(root: Path, sess: Any, touch: bool = True) -> None:
             "subagent_cards": getattr(sess, "subagent_cards", []) or [],
             "last_prompt_estimate": int(getattr(sess,"last_prompt_estimate",0) or 0),
             "messages": messages,
-            "archived_messages": [(_dump_message(m) if isinstance(m, Message) else m) for m in (getattr(sess, "archived_messages", []) or [])],
+            "archived_messages": [
+                _dump_message(m, sensitive_ids=sensitive_ids)
+                if isinstance(m, Message)
+                else (_redact_dict_message(m, sensitive_ids=sensitive_ids) if isinstance(m, dict) else m)
+                for m in (getattr(sess, "archived_messages", []) or [])
+            ],
         }
-        _robust_write_json(path, sanitize_text_tree(data))
+        clean_data = sanitize_text_tree(data)
+        _robust_write_json(path, clean_data)
+        _update_index_entry(root, path, clean_data)
     except Exception as e:
         try:
             log_path = root / "data" / "app.log"
@@ -283,35 +349,135 @@ def load_session_archived_messages(root: Path, session_id: str) -> list[Message]
     return out
 
 
-def list_sessions(root: Path) -> list[dict[str, Any]]:
-    items = []
-    for p in sessions_dir(root).glob("*.json"):
+_INDEX_LOCK = __import__("threading").RLock()
+_INDEX_CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, dict[str, Any]]]] = {}
+
+
+def _index_path(root: Path) -> Path:
+    return sessions_dir(root).parent / "sessions_index.json"
+
+
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+
+
+def _extract_meta(p: Path, data: dict[str, Any]) -> dict[str, Any]:
+    msgs = data.get("messages") or []
+    preview = data.get("title") or ""
+    if not preview:
+        for m in (msgs or []):
+            if isinstance(m, dict):
+                role = m.get("role")
+                if hasattr(role, "value"):
+                    role = role.value
+                if role == "user":
+                    txt = (m.get("content") or "").strip().replace("\n", " ")
+                    if txt:
+                        preview = txt[:60]
+                        break
+    return {
+        "id": data.get("id") or p.stem,
+        "title": preview or "Nowa sesja",
+        "access_mode": data.get("access_mode", "workspace"),
+        "created_at": data.get("created_at"),
+        "updated_at": data.get("updated_at"),
+        "workspace_dir_name": data.get("workspace_dir_name") or str(data.get("id") or p.stem),
+        "message_count": len(msgs),
+    }
+
+
+def _load_index(root: Path) -> dict[str, dict[str, Any]]:
+    idx_path = _index_path(root)
+    cache_key = str(idx_path)
+    sig = _stat_sig(idx_path)
+    with _INDEX_LOCK:
+        cached = _INDEX_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig and sig is not None:
+            return dict(cached[1])
+        entries: dict[str, dict[str, Any]] = {}
+        if sig is not None:
+            try:
+                raw = json.loads(idx_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    entries = {
+                        str(k): v
+                        for k, v in raw.items()
+                        if isinstance(v, dict) and isinstance(v.get("meta"), dict)
+                    }
+            except Exception:
+                entries = {}
+        _INDEX_CACHE[cache_key] = (sig, dict(entries))
+        return entries
+
+
+def _write_index(root: Path, entries: dict[str, dict[str, Any]]) -> None:
+    idx_path = _index_path(root)
+    cache_key = str(idx_path)
+    with _INDEX_LOCK:
         try:
-            data = sanitize_text_tree(json.loads(p.read_text(encoding="utf-8")))
-            msgs = data.get("messages") or []
-            preview = data.get("title") or ""
-            if not preview:
-                for m in (msgs or []):
-                    if isinstance(m, dict):
-                        role = m.get("role")
-                        if hasattr(role, "value"):
-                            role = role.value
-                        if role == "user":
-                            txt = (m.get("content") or "").strip().replace("\n", " ")
-                            if txt:
-                                preview = txt[:60]
-                                break
-            items.append({
-                "id": data.get("id") or p.stem,
-                "title": preview or "Nowa sesja",
-                "access_mode": data.get("access_mode", "workspace"),
-                "created_at": data.get("created_at"),
-                "updated_at": data.get("updated_at"),
-                "workspace_dir_name": data.get("workspace_dir_name") or str(data.get("id") or p.stem),
-                "message_count": len(msgs),
-            })
+            idx_path.parent.mkdir(parents=True, exist_ok=True)
+            content = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
+            tmp = idx_path.with_name(idx_path.name + ".tmp")
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(str(tmp), str(idx_path))
+            _INDEX_CACHE[cache_key] = (_stat_sig(idx_path), dict(entries))
         except Exception:
-            continue
+            pass
+
+
+def _update_index_entry(root: Path, path: Path, data: dict[str, Any]) -> None:
+    sig = _stat_sig(path)
+    if sig is None:
+        return
+    with _INDEX_LOCK:
+        entries = _load_index(root)
+        entries[path.name] = {"mtime_ns": sig[0], "size": sig[1], "meta": _extract_meta(path, data)}
+        _write_index(root, entries)
+
+
+def _remove_index_entry(root: Path, path: Path) -> None:
+    with _INDEX_LOCK:
+        entries = _load_index(root)
+        if path.name in entries:
+            entries.pop(path.name, None)
+            _write_index(root, entries)
+
+
+def list_sessions(root: Path) -> list[dict[str, Any]]:
+    sdir = sessions_dir(root)
+    with _INDEX_LOCK:
+        entries = _load_index(root)
+        dirty = False
+        seen_files: set[str] = set()
+        items = []
+        for p in sdir.glob("*.json"):
+            seen_files.add(p.name)
+            sig = _stat_sig(p)
+            if sig is None:
+                continue
+            cached = entries.get(p.name)
+            if cached and cached.get("mtime_ns") == sig[0] and cached.get("size") == sig[1] and isinstance(cached.get("meta"), dict):
+                items.append(dict(cached["meta"]))
+                continue
+            try:
+                data = sanitize_text_tree(json.loads(p.read_text(encoding="utf-8")))
+                meta = _extract_meta(p, data)
+                entries[p.name] = {"mtime_ns": sig[0], "size": sig[1], "meta": meta}
+                dirty = True
+                items.append(dict(meta))
+            except Exception:
+                continue
+        stale = [name for name in list(entries.keys()) if name not in seen_files]
+        if stale:
+            for name in stale:
+                entries.pop(name, None)
+            dirty = True
+        if dirty:
+            _write_index(root, entries)
     items.sort(key=lambda x: float(x.get("updated_at") or x.get("created_at") or 0), reverse=True)
     return items
 
@@ -321,6 +487,7 @@ def delete_session(root: Path, session_id: str) -> bool:
     try:
         if path.exists():
             path.unlink()
+            _remove_index_entry(root, path)
             return True
     except Exception:
         pass
@@ -334,8 +501,17 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
     if not terms:
         return list_sessions(root)
 
-    results = []
+    cap = max(1, min(int(limit or 50), 200))
+    candidates: list[tuple[float, Path]] = []
     for p in sessions_dir(root).glob("*.json"):
+        try:
+            candidates.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    candidates.sort(key=lambda x: x[0], reverse=True)
+
+    results = []
+    for _mtime, p in candidates:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -356,6 +532,8 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
         message_texts: list[tuple[str, str]] = []
         for message in messages:
             if not isinstance(message, dict):
+                continue
+            if message.get("sensitive") or (isinstance(message.get("meta"), dict) and message["meta"].get("sensitive")):
                 continue
             role = message.get("role")
             if hasattr(role, "value"):
@@ -403,6 +581,8 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
             "message_count": len(messages),
             "snippet": snippet,
         })
+        if len(results) >= cap:
+            break
 
     def _sort_timestamp(item: dict[str, Any]) -> float:
         try:
@@ -411,4 +591,4 @@ def search_sessions(root: Path, query: str, limit: int = 50) -> list[dict[str, A
             return 0.0
 
     results.sort(key=_sort_timestamp, reverse=True)
-    return results[: max(1, min(limit, 200))]
+    return results[:cap]
