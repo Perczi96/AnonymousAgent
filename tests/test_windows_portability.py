@@ -77,7 +77,7 @@ def test_win32_run_uses_creationflags_and_taskkill_on_timeout(tmp_path, monkeypa
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(pu.subprocess, "run", fake_taskkill)
-    monkeypatch.setattr(os, "killpg", lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.killpg must not be called on win32")))
+    monkeypatch.setattr(os, "killpg", lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.killpg must not be called on win32")), raising=False)
 
     res = asyncio.run(nemo_session._run("echo witaj", tmp_path, 0.15, shell=True))
     assert not res.ok and "timed out" in (res.error or "").lower()
@@ -122,7 +122,7 @@ def test_background_process_win32_creationflags_and_taskkill(tmp_path, monkeypat
 
     monkeypatch.setattr(bg.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(pu.subprocess, "run", lambda cmd, **k: (killed_cmds.append(list(cmd)), subprocess.CompletedProcess(cmd, 0))[1])
-    monkeypatch.setattr(os, "killpg", lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.killpg must not be called on win32")))
+    monkeypatch.setattr(os, "killpg", lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.killpg must not be called on win32")), raising=False)
 
     tool = bg.BackgroundProcessTool(root=tmp_path, workspace=tmp_path / "ws", session_id="win-bg")
     res = asyncio.run(tool.execute(action="start", command="echo hi", name="winproc"))
@@ -160,7 +160,7 @@ def test_linux_only_modules_gracefully_fallback_on_win32(tmp_path, monkeypatch):
 
     killed_cmds = []
     monkeypatch.setattr(pu.subprocess, "run", lambda cmd, **k: (killed_cmds.append(list(cmd)), subprocess.CompletedProcess(cmd, 0))[1])
-    monkeypatch.setattr(os, "killpg", lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.killpg must not be called on win32")))
+    monkeypatch.setattr(os, "killpg", lambda *a, **k: (_ for _ in ()).throw(AssertionError("os.killpg must not be called on win32")), raising=False)
 
     class FakeAppProc:
         pid = 5555

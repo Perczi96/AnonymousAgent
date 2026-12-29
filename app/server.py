@@ -2386,7 +2386,15 @@ def create_app() -> FastAPI:
         for a in attachments:
             workspace_rel = a.get("workspace_rel_path") or Path(str(a.get("path") or a.get("name") or "plik")).name
             if a.get("text"):
-                attach_blocks.append(f"[Załącznik: {a.get('name')} | plik w workspace: {workspace_rel} | {a.get('text_chars')} znaków]\n{a.get('text')}\n[/Załącznik]")
+                from app.provenance import wrap_untrusted_content
+                att_origin = str(a.get("name") or workspace_rel)
+                wrapped_att = wrap_untrusted_content(
+                    a.get("text"),
+                    source="attachment",
+                    origin=att_origin,
+                    extra_meta={"workspace_rel": workspace_rel, "chars": a.get("text_chars")},
+                )
+                attach_blocks.append(wrapped_att)
             elif a.get("kind")=="image": attach_blocks.append(f"[Obraz: {a.get('name')} | plik w workspace: {workspace_rel}]")
         vision_summary=""
         vision_pending=any(a.get("kind")=="image" for a in attachments)

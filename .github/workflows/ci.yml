@@ -1,0 +1,291 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "dev/**"
+      - "feat/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (Python 3.12 + Node 20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest
+
+      - name: Bytecode compile check
+        run: python -m compileall -q app tests
+
+      - name: Check static JS and inline scripts
+        shell: python
+        run: |
+          import pathlib, re, subprocess, sys, tempfile
+          js_files = sorted(pathlib.Path("app/static").glob("*.js"))
+          if not js_files:
+              raise SystemExit("No JS files found in app/static")
+          for path in js_files:
+              res = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+              if res.returncode != 0:
+                  raise SystemExit(f"node --check failed for {path}: {res.stderr}")
+          html = pathlib.Path("app/ui.html").read_text(encoding="utf-8")
+          blocks = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, re.S | re.I)
+          checked_inline = 0
+          for idx, block in enumerate(blocks):
+              if not block.strip():
+                  continue
+              with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                  tf.write(block)
+                  tmp_name = tf.name
+              try:
+                  res = subprocess.run(["node", "--check", tmp_name], capture_output=True, text=True)
+                  if res.returncode != 0:
+                      raise SystemExit(f"Inline script block {idx} failed: {res.stderr}")
+                  checked_inline += 1
+              finally:
+                  pathlib.Path(tmp_name).unlink(missing_ok=True)
+          print(f"JS check PASS: {len(js_files)} files, {checked_inline} inline blocks")
+
+      - name: Static audit
+        run: python tests/static_audit.py
+
+      - name: Feature pack audit
+        run: python tests/run_feature_pack_audit.py
+
+      - name: Full pytest suite
+        run: env -u DISPLAY python -m pytest -q tests/ --ignore=tests/run_full_self_test.py
+
+      - name: Server smoke test (isolated temp data dir)
+        shell: python
+        run: |
+          import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.request
+          repo_root = pathlib.Path.cwd()
+
+          def pick_free_port():
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  return s.getsockname()[1]
+
+          with tempfile.TemporaryDirectory(prefix="nemo-ci-smoke-") as tmpd:
+              tmp_root = pathlib.Path(tmpd)
+              shutil.copytree(repo_root / "app", tmp_root / "app")
+              shutil.copy2(repo_root / "VERSION", tmp_root / "VERSION")
+              (tmp_root / "data").mkdir(parents=True, exist_ok=True)
+
+              last_err = None
+              for attempt in range(5):
+                  port = pick_free_port()
+                  env = os.environ.copy()
+                  env.update({
+                      "PYTHONPATH": str(tmp_root),
+                      "ANONYMOUS_AGENT_PORT": str(port),
+                      "NEMO_SKIP_BROWSER": "1",
+                      "NEMO_SKIP_PROVIDER_WARMUP": "1",
+                      "NEMO_SKIP_SETTINGS_SHUTDOWN_SAVE": "1",
+                      "NEMO_SKIP_SESSION_SHUTDOWN_SAVE": "1",
+                      "NEMO_DISABLE_AUTOMATION_SCHEDULER": "1",
+                  })
+                  proc = subprocess.Popen(
+                      [sys.executable, "-m", "uvicorn", "app.server:create_app", "--factory",
+                       "--host", "127.0.0.1", "--port", str(port), "--log-level", "critical"],
+                      cwd=str(tmp_root),
+                      env=env,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  try:
+                      ready = False
+                      for _ in range(60):
+                          if proc.poll() is not None:
+                              last_err = f"uvicorn exited early with code {proc.returncode}"
+                              break
+                          try:
+                              with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as resp:
+                                  if resp.status == 200:
+                                      data = json.loads(resp.read().decode("utf-8"))
+                                      assert data.get("ok") is True, f"unexpected ok: {data}"
+                                      sh = data.get("storage_health") or {}
+                                      assert sh.get("status") == "storage_ok", f"unexpected storage_health: {sh}"
+                                      print(f"Linux smoke PASS on 127.0.0.1:{port}: {data}")
+                                      ready = True
+                                      break
+                          except AssertionError:
+                              raise
+                          except Exception as exc:
+                              last_err = str(exc)
+                              time.sleep(0.25)
+                      if ready:
+                          break
+                  finally:
+                      if proc.poll() is None:
+                          proc.terminate()
+                          try:
+                              proc.wait(timeout=5)
+                          except subprocess.TimeoutExpired:
+                              proc.kill()
+                              proc.wait(timeout=5)
+                      assert proc.poll() is not None, "smoke-test server process leaked!"
+              else:
+                  raise SystemExit(f"Smoke test failed after retries: {last_err}")
+
+  windows:
+    name: Windows (Python 3.12 + Node 20)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest
+
+      - name: Bytecode compile check
+        run: python -m compileall -q app tests
+
+      - name: Check static JS and inline scripts
+        shell: python
+        run: |
+          import pathlib, re, subprocess, tempfile
+          js_files = sorted(pathlib.Path("app/static").glob("*.js"))
+          if not js_files:
+              raise SystemExit("No JS files found in app/static")
+          for path in js_files:
+              res = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+              if res.returncode != 0:
+                  raise SystemExit(f"node --check failed for {path}: {res.stderr}")
+          html = pathlib.Path("app/ui.html").read_text(encoding="utf-8")
+          blocks = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, re.S | re.I)
+          checked_inline = 0
+          for idx, block in enumerate(blocks):
+              if not block.strip():
+                  continue
+              with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                  tf.write(block)
+                  tmp_name = tf.name
+              try:
+                  res = subprocess.run(["node", "--check", tmp_name], capture_output=True, text=True)
+                  if res.returncode != 0:
+                      raise SystemExit(f"Inline script block {idx} failed: {res.stderr}")
+                  checked_inline += 1
+              finally:
+                  pathlib.Path(tmp_name).unlink(missing_ok=True)
+          print(f"JS check PASS: {len(js_files)} files, {checked_inline} inline blocks")
+
+      - name: Windows portability and core pytest suite
+        run: python -m pytest -q tests/test_windows_portability.py tests/test_storage_safety.py tests/test_profile_backup.py tests/test_provenance.py tests/test_golden_tasks.py
+
+      - name: Server smoke test (isolated temp data dir)
+        shell: python
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
+          repo_root = pathlib.Path.cwd()
+
+          def pick_free_port():
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  return s.getsockname()[1]
+
+          with tempfile.TemporaryDirectory(prefix="nemo-ci-smoke-") as tmpd:
+              tmp_root = pathlib.Path(tmpd)
+              shutil.copytree(repo_root / "app", tmp_root / "app")
+              shutil.copy2(repo_root / "VERSION", tmp_root / "VERSION")
+              (tmp_root / "data").mkdir(parents=True, exist_ok=True)
+
+              last_err = None
+              for attempt in range(5):
+                  port = pick_free_port()
+                  env = os.environ.copy()
+                  env.update({
+                      "PYTHONPATH": str(tmp_root),
+                      "ANONYMOUS_AGENT_PORT": str(port),
+                      "NEMO_SKIP_BROWSER": "1",
+                      "NEMO_SKIP_PROVIDER_WARMUP": "1",
+                      "NEMO_SKIP_SETTINGS_SHUTDOWN_SAVE": "1",
+                      "NEMO_SKIP_SESSION_SHUTDOWN_SAVE": "1",
+                      "NEMO_DISABLE_AUTOMATION_SCHEDULER": "1",
+                      "PYTHONUTF8": "1",
+                  })
+                  proc = subprocess.Popen(
+                      [sys.executable, "-m", "uvicorn", "app.server:create_app", "--factory",
+                       "--host", "127.0.0.1", "--port", str(port), "--log-level", "critical"],
+                      cwd=str(tmp_root),
+                      env=env,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  try:
+                      ready = False
+                      health_data = None
+                      for _ in range(60):
+                          if proc.poll() is not None:
+                              last_err = f"uvicorn exited early with code {proc.returncode}"
+                              break
+                          try:
+                              with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as resp:
+                                  if resp.status == 200:
+                                      health_data = json.loads(resp.read().decode("utf-8"))
+                                      ready = True
+                                      break
+                          except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
+                              last_err = str(exc)
+                              time.sleep(0.25)
+                      if ready:
+                          assert health_data.get("ok") is True, f"unexpected ok: {health_data}"
+                          sb = health_data.get("workspace_sandbox") or {}
+                          assert sb.get("supported_os") is False, f"expected unsupported OS fallback on Windows: {sb}"
+                          print(f"Windows smoke PASS on 127.0.0.1:{port}: {json.dumps(health_data, ensure_ascii=True)}")
+                          break
+                  finally:
+                      if proc.poll() is None:
+                          proc.terminate()
+                          try:
+                              proc.wait(timeout=5)
+                          except subprocess.TimeoutExpired:
+                              proc.kill()
+                              proc.wait(timeout=5)
+                      assert proc.poll() is not None, "smoke-test server process leaked!"
+              else:
+                  raise SystemExit(f"Smoke test failed after retries: {last_err}")
