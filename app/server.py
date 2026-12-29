@@ -1143,6 +1143,19 @@ def create_app() -> FastAPI:
                 await scheduler.stop()
 
     app = FastAPI(title="Anonymous Agent", lifespan=lifespan)
+    app.state.restore_in_progress = False
+
+    def _is_restore_in_progress() -> bool:
+        with SESSION_LOCK:
+            return bool(getattr(app.state, "restore_in_progress", False))
+
+    def _restore_busy_response() -> JSONResponse:
+        msg = (
+            "A profile backup restore is currently in progress. Wait until it finishes."
+            if _ui_lang() == "en"
+            else "Trwa przywracanie kopii zapasowej profilu. Poczekaj na jego zakończenie."
+        )
+        return JSONResponse({"ok": False, "error": "restore_in_progress", "message": msg}, status_code=409)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -2342,10 +2355,14 @@ def create_app() -> FastAPI:
 
     @app.post("/api/chat")
     async def chat(req: Request):
+        if _is_restore_in_progress():
+            return _restore_busy_response()
         body = await req.json()
         sid = body.get("session_id")
         text = (body.get("text") or "").strip()
         access_mode = body.get("access_mode")
+        if _is_restore_in_progress():
+            return _restore_busy_response()
         sid, sess = get_or_create_session(sid, access_mode)
         if not text and not (body.get("attachment_ids") or []):
             return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
@@ -2547,8 +2564,10 @@ def create_app() -> FastAPI:
                     try: queue.put_nowait({"type":"done","session_id":sid,"access_mode":getattr(sess,"access_mode","workspace"),"run_id":run_id})
                     except Exception: pass
 
-        task=asyncio.create_task(run_and_stream())
         with SESSION_LOCK:
+            if getattr(app.state, "restore_in_progress", False):
+                return _restore_busy_response()
+            task = asyncio.create_task(run_and_stream())
             ACTIVE_CHATS[sid]={"task":task,"cancel":cancel_event,"pause":pause_event,"resume":resume_event,"paused":False,"emit":emit,"run_id":run_id}
 
         async def gen():
@@ -3579,10 +3598,15 @@ def create_app() -> FastAPI:
 
     @app.post("/api/automations/{automation_id}/run")
     async def automations_run(automation_id: str):
+        if _is_restore_in_progress():
+            return _restore_busy_response()
         if not automation_store.get(automation_id): return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
-        if automation_id in automation_runner.active or automation_runner.locks.get(automation_id, asyncio.Lock()).locked():
-            return JSONResponse({"ok": False, "error": "automation_already_running"}, status_code=409)
-        task = asyncio.create_task(automation_runner.run(automation_id, "manual"), name="nemo-automation-" + automation_id)
+        with SESSION_LOCK:
+            if getattr(app.state, "restore_in_progress", False):
+                return _restore_busy_response()
+            if automation_id in automation_runner.active or automation_runner.locks.get(automation_id, asyncio.Lock()).locked():
+                return JSONResponse({"ok": False, "error": "automation_already_running"}, status_code=409)
+            task = asyncio.create_task(automation_runner.run(automation_id, "manual"), name="nemo-automation-" + automation_id)
         await asyncio.sleep(0)
         if task.done():
             try: return {"ok": True, "result": task.result()}
@@ -3732,7 +3756,13 @@ def create_app() -> FastAPI:
             if snapshot is not None:
                 settings_store.data = snapshot
 
-        automation_scheduler.pause()
+        acquired_gate = False
+        with SESSION_LOCK:
+            if getattr(app.state, "restore_in_progress", False):
+                return _restore_busy_response()
+            app.state.restore_in_progress = True
+            acquired_gate = True
+            automation_scheduler.pause()
         try:
             busy_reason = _has_active_tasks()
             if busy_reason is not None:
@@ -3773,7 +3803,10 @@ def create_app() -> FastAPI:
         except Exception as exc:
             return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
         finally:
-            automation_scheduler.resume()
+            if acquired_gate:
+                with SESSION_LOCK:
+                    app.state.restore_in_progress = False
+                    automation_scheduler.resume()
 
     app.add_middleware(GZipSSEBypassMiddleware)
     app.add_middleware(NemoApiSecurityMiddleware)

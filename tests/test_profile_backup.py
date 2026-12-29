@@ -696,6 +696,119 @@ def test_restore_returns_409_for_active_chat_and_automation_without_consuming_pr
         app.state.automation_runner.active.pop("auto1", None)
 
 
+def test_restore_in_progress_gate_blocks_chat_automation_and_second_restore(tmp_path, monkeypatch):
+    import threading
+    from app.session_persist import load_session_data
+
+    _seed_profile(tmp_path)
+    sfile = tmp_path / "data" / "sessions" / "sess1.json"
+    clean_sess = json.loads(sfile.read_text(encoding="utf-8"))
+    clean_sess["title"] = "Restored Race Title"
+    clean_sess["messages"] = [{"role": "user", "content": "restored-race-marker"}]
+    atomic_write_json(sfile, clean_sess, mode=0o600, keep_backup=False)
+
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    app = server.create_app()
+    client = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
+
+    # Export backup and create TWO independent previews.
+    exp = client.post("/api/backup/export", json={"include_sessions": True})
+    assert exp.status_code == 200
+    prev1 = client.post("/api/backup/preview", files={"file": ("b1.zip", exp.content, "application/zip")}).json()
+    prev2 = client.post("/api/backup/preview", files={"file": ("b2.zip", exp.content, "application/zip")}).json()
+    pid1, sha1 = prev1["preview_id"], prev1["zip_sha256"]
+    pid2, sha2 = prev2["preview_id"], prev2["zip_sha256"]
+    staged2 = tmp_path / "data" / "backups" / ".preview_staging" / f"{pid2}.zip"
+    assert staged2.is_file()
+
+    # Overwrite session on disk to prove restore overwrites it cleanly without race overwrite.
+    mutated_sess = dict(clean_sess, title="Before Restore", messages=[{"role": "user", "content": "before-restore-marker"}])
+    atomic_write_json(sfile, mutated_sess, mode=0o600, keep_backup=False)
+
+    # Gate events to pause restore #1 mid-flight deterministically.
+    import app.profile_backup as pb
+    entered_restore = threading.Event()
+    release_restore = threading.Event()
+    orig_apply = pb.apply_profile_restore
+
+    def slow_apply(*args, **kwargs):
+        entered_restore.set()
+        assert release_restore.wait(timeout=5.0), "restore release timed out"
+        return orig_apply(*args, **kwargs)
+
+    monkeypatch.setattr(pb, "apply_profile_restore", slow_apply)
+
+    restore_results: list[tuple[int, dict]] = []
+
+    def run_restore_1():
+        r = client.post("/api/backup/restore", json={"preview_id": pid1, "zip_sha256": sha1, "confirm": True})
+        restore_results.append((r.status_code, r.json()))
+
+    t1 = threading.Thread(target=run_restore_1)
+    t1.start()
+    try:
+        assert entered_restore.wait(timeout=5.0), "restore #1 did not enter apply_profile_restore"
+        scheduler = app.state.automation_scheduler
+        assert app.state.restore_in_progress is True
+        assert scheduler.paused is True
+
+        # 1. Start chat during restore -> 409
+        r_chat = client.post("/api/chat", json={"session_id": "sess1", "text": "overwrite attempt"})
+        assert r_chat.status_code == 409
+        assert r_chat.json()["error"] == "restore_in_progress"
+        assert app.state.restore_in_progress is True
+        assert scheduler.paused is True
+
+        # 2. Manual automation start during restore -> 409
+        r_auto = client.post("/api/automations/a1/run")
+        assert r_auto.status_code == 409
+        assert r_auto.json()["error"] == "restore_in_progress"
+        assert app.state.restore_in_progress is True
+        assert scheduler.paused is True
+
+        # 3. Second parallel restore -> 409, preview_id #2 NOT consumed, scheduler STILL paused!
+        r_rest2 = client.post("/api/backup/restore", json={"preview_id": pid2, "zip_sha256": sha2, "confirm": True})
+        assert r_rest2.status_code == 409
+        assert r_rest2.json()["error"] == "restore_in_progress"
+        assert pid2 in _PREVIEW_REGISTRY
+        assert staged2.is_file()
+        assert app.state.restore_in_progress is True
+        assert scheduler.paused is True
+    finally:
+        release_restore.set()
+        t1.join(timeout=5.0)
+
+    assert len(restore_results) == 1
+    assert restore_results[0][0] == 200
+    assert restore_results[0][1]["ok"] is True
+    assert app.state.restore_in_progress is False
+    assert app.state.automation_scheduler.paused is False
+
+    # 5. Restored session was NOT overwritten by any blocked request during restore.
+    loaded = load_session_data(tmp_path, "sess1")
+    assert loaded is not None
+    assert loaded["title"] == "Restored Race Title"
+    assert loaded["messages"][0]["content"] == "restored-race-marker"
+
+    # 4. After restore completes: chat start and manual automation run work again (not 409 restore_in_progress).
+    async def _fake_runner_run(aid, trigger="manual"):
+        return {"status": "ok", "changed": False, "summary": "done", "session_id": None}
+
+    monkeypatch.setattr(app.state.automation_runner, "run", _fake_runner_run)
+    r_auto_after = client.post("/api/automations/a1/run")
+    assert r_auto_after.status_code in (200, 202)
+
+    # Chat endpoint accepts request past the restore gate (stub empty text -> 400 proves gate is open).
+    r_chat_after = client.post("/api/chat", json={"session_id": "sess1", "text": ""})
+    assert r_chat_after.status_code == 400
+
+    # Also verify gate and scheduler release after an error (400 bad preview_id).
+    r_bad = client.post("/api/backup/restore", json={"preview_id": "nonexistent-id", "confirm": True})
+    assert r_bad.status_code == 400
+    assert app.state.restore_in_progress is False
+    assert app.state.automation_scheduler.paused is False
+
+
 def test_backup_ui_i18n_parity_and_sw_r51():
     root = Path(__file__).resolve().parents[1]
     html = (root / "app" / "ui.html").read_text(encoding="utf-8")
