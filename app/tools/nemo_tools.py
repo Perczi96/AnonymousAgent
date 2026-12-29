@@ -421,7 +421,9 @@ class DocumentReadTool(BaseTool):
                 except Exception:
                     out=f'Obraz: {p.name}, rozmiar={p.stat().st_size} B; Pillow nie jest dostępny.'
             else:return ToolResult.fail(f'Nieobsługiwany typ: {ext}')
-            return ToolResult(output=out[:cap]+(f'\n[ucięto do {cap} znaków]' if len(out)>cap else ''))
+            from app.provenance import wrap_untrusted_content
+            clipped=out[:cap]+(f'\n[ucięto do {cap} znaków]' if len(out)>cap else '')
+            return ToolResult(output=wrap_untrusted_content(clipped, source='attachment', origin=p.name))
         except Exception as e:return ToolResult.fail(f'document_read: {type(e).__name__}: {e}')
 
 

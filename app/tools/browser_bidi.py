@@ -999,7 +999,8 @@ class BiDiDispatcher:
             ui_lines = [f"[element_id={e['id']}] {_role_for(e)} {e.get('label','')} value={e.get('value','')} checked={e.get('checked')} disabled={e.get('disabled')} x={e.get('x')} y={e.get('y')}" for e in elements]
             text_part, ui_part, notice = budget_read_sections(str(data.get("text") or ""), "\n".join(ui_lines), max_chars, data.get("text_length"))
             lines += ["", "Tekst strony:", text_part, "", "Elementy interaktywne:", ui_part]
-        wrapped = _UNTRUSTED_OPEN + "\n" + "\n".join(lines) + "\n" + _UNTRUSTED_CLOSE
+        from app.provenance import sanitize_provenance_payload
+        wrapped = _UNTRUSTED_OPEN + "\n" + sanitize_provenance_payload("\n".join(lines)) + "\n" + _UNTRUSTED_CLOSE
         if mode == "default" and notice:
             wrapped += "\n" + notice
         if diff:
@@ -1011,7 +1012,7 @@ class BiDiDispatcher:
             delta = list(difflib.unified_diff(previous[2].splitlines(), wrapped.splitlines(), lineterm=""))
             if not delta:
                 return f"No visible changes since previous snapshot (page_rev={rev[:12]})"
-            return f"page_rev: {rev[:12]}\n" + _UNTRUSTED_OPEN + "\n" + "\n".join(delta[:100]) + "\n" + _UNTRUSTED_CLOSE
+            return f"page_rev: {rev[:12]}\n" + _UNTRUSTED_OPEN + "\n" + sanitize_provenance_payload("\n".join(delta[:100])) + "\n" + _UNTRUSTED_CLOSE
         mgr.snapshots[cid] = (url, mode, wrapped)
         return wrapped
 

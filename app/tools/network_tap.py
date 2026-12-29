@@ -266,7 +266,8 @@ class NetworkTapStore:
             if not found:
                 return _UNTRUSTED_OPEN + f"\nNie znaleziono odpowiedzi {network_id} w buforze tej karty." + _UNTRUSTED_CLOSE
             body = found.get("body", "")
-            clipped = body[:MAX_PREVIEW_CHARS]
+            from app.provenance import sanitize_provenance_payload
+            clipped = sanitize_provenance_payload(body[:MAX_PREVIEW_CHARS])
             suffix = "\n… [JSON przycięty do bezpiecznego limitu 6000 znaków]" if len(body) > MAX_PREVIEW_CHARS else ""
             return _UNTRUSTED_OPEN + "\n" + f"[{found['id']}] {found['method']} {found['url']} • {found['status']}\n" + clipped + suffix + "\n" + _UNTRUSTED_CLOSE
         if not rows:

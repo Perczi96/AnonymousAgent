@@ -143,13 +143,14 @@ def select_relevant_memories(
 
 
 def format_memory_context(memories: list[dict[str, Any]]) -> str:
-    """Formatuje wybrane wpisy pamięci jako blok kontekstu dla LLM."""
+    """Formatuje wybrane wpisy pamięci jako blok kontekstu (local_data) dla LLM."""
     if not memories:
         return ""
     
+    from app.provenance import wrap_memory_context
     from app.tools.nemo_tools import CATEGORY_LABELS
     
-    lines = ["\n=== KONTEKST PAMIĘCI (auto-wybrane) ==="]
+    lines = ["=== KONTEKST PAMIĘCI (auto-wybrane) ==="]
     for i, entry in enumerate(memories, 1):
         cat = entry.get("category", "knowledge")
         label = CATEGORY_LABELS.get(cat, cat)
@@ -157,5 +158,5 @@ def format_memory_context(memories: list[dict[str, Any]]) -> str:
         tags = f" #{' #'.join(entry.get('tags', []))}" if entry.get('tags') else ""
         text = entry.get("text", "").strip()
         lines.append(f"{i}. [{label}{project}{tags}] {text}")
-    lines.append("=== KONIEC KONTEKSTU PAMIĘCI ===\n")
-    return "\n".join(lines)
+    lines.append("=== KONIEC KONTEKSTU PAMIĘCI ===")
+    return "\n" + wrap_memory_context("\n".join(lines), origin="memory.json") + "\n"

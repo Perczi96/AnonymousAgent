@@ -243,35 +243,99 @@ async def call_server_tool(server: dict[str, Any], tool_name: str, arguments: di
         return await session.call_tool(tool_name, arguments or {})
 
 
-def _result_to_toolresult(result: Any) -> ToolResult:
+def _result_to_toolresult(result: Any, *, server_name: str = "MCP", tool_name: str = "tool") -> ToolResult:
     # MCP CallToolResult typically has .content (list of TextContent/ImageContent/...) and .isError
+    from app.provenance import (
+        format_mcp_text_payload,
+        sanitize_provenance_meta,
+        sanitize_provenance_payload,
+        wrap_untrusted_content,
+    )
+    from app.redaction import redact_text
+
+    def _clean_text(val: Any) -> str:
+        return redact_text(str(val or ""), mask="[REDACTED]")
+
+    def _to_block_dict(item: Any) -> dict[str, Any] | Any:
+        if hasattr(item, "model_dump"):
+            try:
+                return item.model_dump()
+            except Exception:
+                pass
+        return item
+
+    def _redact_and_sanitize_block(block: Any) -> Any:
+        if isinstance(block, dict):
+            btype = str(block.get("type") or "").lower()
+            out: dict[str, Any] = {}
+            for k, v in block.items():
+                if btype == "image" and k in {"data", "mimeType", "mime_type", "type"}:
+                    out[k] = v
+                elif isinstance(v, str):
+                    out[k] = sanitize_provenance_payload(_clean_text(v))
+                else:
+                    out[k] = _redact_and_sanitize_block(v)
+            return out
+        if isinstance(block, list):
+            return [_redact_and_sanitize_block(x) for x in block]
+        if isinstance(block, str):
+            return sanitize_provenance_payload(_clean_text(block))
+        return block
+
     try:
         is_error = bool(getattr(result, "isError", False))
         content = getattr(result, "content", None)
-        parts: list[str] = []
+        origin = f"{sanitize_provenance_meta(server_name, 60)}/{sanitize_provenance_meta(tool_name, 60)}"
+        rendered = ""
+
         if isinstance(content, list):
-            for c in content:
-                ctype = getattr(c, "type", None) or (c.get("type") if isinstance(c, dict) else None)
-                if ctype == "text":
-                    parts.append(str(getattr(c, "text", "") if not isinstance(c, dict) else c.get("text", "")))
-                elif isinstance(c, dict) and "text" in c:
-                    parts.append(str(c.get("text", "")))
-                else:
-                    try:
-                        parts.append(str(c.model_dump() if hasattr(c, "model_dump") else c))
-                    except Exception:
-                        parts.append(str(c))
+            has_non_text = any(
+                (getattr(c, "type", None) or (c.get("type") if isinstance(c, dict) else None)) != "text"
+                and not (isinstance(c, dict) and "text" in c and c.get("type") in (None, "text"))
+                for c in content
+            )
+            if has_non_text:
+                # Preserve structured block order and binary/image metadata intact.
+                blocks = [_redact_and_sanitize_block(_to_block_dict(c)) for c in content]
+                envelope: dict[str, Any] = {
+                    "_provenance": {"source": "mcp", "origin": origin, "trust": "untrusted"},
+                    "content": blocks,
+                }
+                if is_error:
+                    envelope["isError"] = True
+                rendered = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+            else:
+                parts: list[str] = []
+                for c in content:
+                    ctype = getattr(c, "type", None) or (c.get("type") if isinstance(c, dict) else None)
+                    if ctype == "text":
+                        parts.append(_clean_text(getattr(c, "text", "") if not isinstance(c, dict) else c.get("text", "")))
+                    elif isinstance(c, dict) and "text" in c:
+                        parts.append(_clean_text(c.get("text", "")))
+                raw_text = "\n".join([p for p in parts if p]).strip()
+                if raw_text:
+                    rendered = format_mcp_text_payload(raw_text, server_name=server_name, tool_name=tool_name, is_error=is_error)
+        elif isinstance(content, (dict, list)):
+            rendered = json.dumps(_redact_and_sanitize_block(content), ensure_ascii=False, separators=(",", ":"))
         elif content is not None:
-            parts.append(str(content))
-        text = "\n".join([p for p in parts if p]).strip()
-        if not text:
+            raw_text = _clean_text(content).strip()
+            if raw_text:
+                rendered = format_mcp_text_payload(raw_text, server_name=server_name, tool_name=tool_name, is_error=is_error)
+
+        if not rendered:
             try:
-                text = str(result.model_dump() if hasattr(result, "model_dump") else result)
+                dumped = result.model_dump() if hasattr(result, "model_dump") else result
+                if isinstance(dumped, (dict, list)):
+                    rendered = json.dumps(_redact_and_sanitize_block(dumped), ensure_ascii=False, separators=(",", ":"))
+                else:
+                    rendered = wrap_untrusted_content(_clean_text(dumped), source="mcp", origin=origin)
             except Exception:
-                text = str(result)
+                rendered = wrap_untrusted_content(_clean_text(result), source="mcp", origin=origin)
+
+        clipped = rendered[:12000]
         if is_error:
-            return ToolResult.fail(text[:12000])
-        return ToolResult(output=text[:12000])
+            return ToolResult.fail(clipped)
+        return ToolResult(output=clipped)
     except Exception as e:
         return ToolResult.fail(f"Błąd odczytu wyniku MCP: {e}")
 
@@ -304,7 +368,11 @@ class MCPToolWrapper(BaseTool):
         kwargs.pop("step", None)
         try:
             res = await asyncio.wait_for(call_server_tool(self._server, self._original_name, kwargs), timeout=self._timeout)
-            return _result_to_toolresult(res)
+            return _result_to_toolresult(
+                res,
+                server_name=str(self._server.get("name") or "MCP"),
+                tool_name=self._original_name,
+            )
         except asyncio.TimeoutError:
             return ToolResult.fail(f"Timeout MCP: {self._server.get('name','?')} / {self._original_name}")
         except Exception as e:
@@ -399,7 +467,7 @@ class MCPCallTool(BaseTool):
         try:
             result=await call_server_tool(selected,str(tool),arguments or {})
             record_runtime_status(selected,True,tool_names=_MCP_TOOL_CACHE.get(_runtime_key(selected),[]))
-            return _result_to_toolresult(result)
+            return _result_to_toolresult(result, server_name=str(selected.get("name") or server), tool_name=str(tool))
         except Exception as e:
             record_runtime_status(selected,False,error=_friendly_mcp_error(e,selected))
             return ToolResult.fail(_friendly_mcp_error(e,selected))

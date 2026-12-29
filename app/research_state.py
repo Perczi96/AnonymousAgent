@@ -229,6 +229,8 @@ def content_read_output(url: str, raw: str) -> str:
     if not first_line:
         truncated = "tak" if any(x in raw_text.lower() for x in ("truncated", "ucięto")) else "nie"
     body = info["body"] if first_line else raw_text
+    from app.provenance import wrap_web_content
+    body = wrap_web_content(body, origin=safe_url)
     return f"CONTENT READ: {safe_url} | date: {info['date']} | chars: {info['chars']} | truncated: {truncated}\n{body}"
 
 
