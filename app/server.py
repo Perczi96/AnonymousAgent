@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any, Dict
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse
 
 from app.settings_store import AppSettings, new_session_id
@@ -1143,6 +1143,19 @@ def create_app() -> FastAPI:
                 await scheduler.stop()
 
     app = FastAPI(title="Anonymous Agent", lifespan=lifespan)
+    app.state.restore_in_progress = False
+
+    def _is_restore_in_progress() -> bool:
+        with SESSION_LOCK:
+            return bool(getattr(app.state, "restore_in_progress", False))
+
+    def _restore_busy_response() -> JSONResponse:
+        msg = (
+            "A profile backup restore is currently in progress. Wait until it finishes."
+            if _ui_lang() == "en"
+            else "Trwa przywracanie kopii zapasowej profilu. Poczekaj na jego zakończenie."
+        )
+        return JSONResponse({"ok": False, "error": "restore_in_progress", "message": msg}, status_code=409)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -1558,11 +1571,11 @@ def create_app() -> FastAPI:
 
     @app.get("/api/memory")
     async def memory_list(q: str | None = None, category: str | None = None):
+        from app.storage_safety import safe_load_json
+
         path=ROOT / "data" / "memory.json"
-        try:
-            items=json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(items,list):items=[]
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         query=(q or "").strip().lower()
         cat = (category or "").strip().lower()
         valid_cats = {"user", "project", "episodic", "knowledge"}
@@ -1574,44 +1587,51 @@ def create_app() -> FastAPI:
 
     @app.post("/api/memory")
     async def memory_save(req: Request):
+        from app.storage_safety import atomic_write_json, safe_load_json
+
         body=await req.json();text=(body.get("text") or "").strip()
         if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
         if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
         path=ROOT / "data" / "memory.json";path.parent.mkdir(parents=True,exist_ok=True)
-        try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         import uuid,time
         cat = (body.get("category") or "knowledge").strip().lower()
         if cat not in {"user", "project", "episodic", "knowledge"}:
             cat = "knowledge"
         project = (body.get("project") or "").strip()
         rec={"id":uuid.uuid4().hex[:12],"text":text[:100000],"tags":[str(t)[:60] for t in (body.get("tags") or [])[:30]],"category":cat,"project":project,"created_at":time.time()}
-        items.append(rec);tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
+        items.append(rec)
+        atomic_write_json(path, items, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
         return {"ok":True,"item":rec}
 
     @app.put("/api/memory/{memory_id}")
     async def memory_update(memory_id: str, req: Request):
+        from app.storage_safety import atomic_write_json, safe_load_json
+
         body=await req.json();text=(body.get("text") or "").strip()
         if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
         if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
         path=ROOT / "data" / "memory.json"
-        try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         import time
         rec=next((x for x in items if str(x.get("id"))==memory_id),None)
         if rec is None:return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
         rec["text"]=text;rec["updated_at"]=time.time()
-        tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
+        atomic_write_json(path, items, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
         return {"ok":True,"item":rec}
 
     @app.delete("/api/memory/{memory_id}")
     async def memory_delete(memory_id: str):
+        from app.storage_safety import atomic_write_json, safe_load_json
+
         path=ROOT / "data" / "memory.json"
-        try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         new=[x for x in items if str(x.get("id"))!=memory_id]
         if len(new)==len(items):return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-        tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(new,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
+        atomic_write_json(path, new, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
         return {"ok":True}
 
     @app.get("/api/learning")
@@ -2335,10 +2355,14 @@ def create_app() -> FastAPI:
 
     @app.post("/api/chat")
     async def chat(req: Request):
+        if _is_restore_in_progress():
+            return _restore_busy_response()
         body = await req.json()
         sid = body.get("session_id")
         text = (body.get("text") or "").strip()
         access_mode = body.get("access_mode")
+        if _is_restore_in_progress():
+            return _restore_busy_response()
         sid, sess = get_or_create_session(sid, access_mode)
         if not text and not (body.get("attachment_ids") or []):
             return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
@@ -2540,8 +2564,10 @@ def create_app() -> FastAPI:
                     try: queue.put_nowait({"type":"done","session_id":sid,"access_mode":getattr(sess,"access_mode","workspace"),"run_id":run_id})
                     except Exception: pass
 
-        task=asyncio.create_task(run_and_stream())
         with SESSION_LOCK:
+            if getattr(app.state, "restore_in_progress", False):
+                return _restore_busy_response()
+            task = asyncio.create_task(run_and_stream())
             ACTIVE_CHATS[sid]={"task":task,"cancel":cancel_event,"pause":pause_event,"resume":resume_event,"paused":False,"emit":emit,"run_id":run_id}
 
         async def gen():
@@ -3227,9 +3253,16 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     async def health():
+        from app.storage_safety import get_storage_health
         from app.tools.bwrap_sandbox import get_bwrap_status, localize_bwrap_status
         sb_status = localize_bwrap_status(await asyncio.to_thread(get_bwrap_status), _ui_lang())
-        return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo", "workspace_sandbox": sb_status}
+        return {
+            "ok": True,
+            "app": "Anonymous Agent",
+            "agent": "Nemo",
+            "workspace_sandbox": sb_status,
+            "storage_health": get_storage_health(),
+        }
 
     # --- Feature pack: addons API (moduły: reasoning_config, skills, approvals, context_compress) ---
 
@@ -3565,10 +3598,15 @@ def create_app() -> FastAPI:
 
     @app.post("/api/automations/{automation_id}/run")
     async def automations_run(automation_id: str):
+        if _is_restore_in_progress():
+            return _restore_busy_response()
         if not automation_store.get(automation_id): return JSONResponse({"ok": False, "error": "automation_not_found"}, status_code=404)
-        if automation_id in automation_runner.active or automation_runner.locks.get(automation_id, asyncio.Lock()).locked():
-            return JSONResponse({"ok": False, "error": "automation_already_running"}, status_code=409)
-        task = asyncio.create_task(automation_runner.run(automation_id, "manual"), name="nemo-automation-" + automation_id)
+        with SESSION_LOCK:
+            if getattr(app.state, "restore_in_progress", False):
+                return _restore_busy_response()
+            if automation_id in automation_runner.active or automation_runner.locks.get(automation_id, asyncio.Lock()).locked():
+                return JSONResponse({"ok": False, "error": "automation_already_running"}, status_code=409)
+            task = asyncio.create_task(automation_runner.run(automation_id, "manual"), name="nemo-automation-" + automation_id)
         await asyncio.sleep(0)
         if task.done():
             try: return {"ok": True, "result": task.result()}
@@ -3600,6 +3638,175 @@ def create_app() -> FastAPI:
         return {"ok": True, "deleted": automation_store.delete(automation_id)}
 
     # Automation scheduler startup/shutdown is handled by FastAPI lifespan above.
+
+    @app.post("/api/backup/export")
+    async def backup_export(req: Request):
+        from fastapi.responses import Response
+        from app.profile_backup import BackupExportSecurityError, export_profile_zip
+        from app.redaction import redact_text
+
+        try:
+            raw_body = await req.body()
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        include_sessions = bool(body.get("include_sessions", True))
+        try:
+            zip_bytes, filename, _manifest = await asyncio.to_thread(
+                export_profile_zip, ROOT, include_sessions=include_sessions
+            )
+        except BackupExportSecurityError as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/api/backup/preview")
+    async def backup_preview(file: UploadFile = File(...)):
+        from app.profile_backup import (
+            MAX_ZIP_UPLOAD_BYTES,
+            BackupValidationError,
+            preview_profile_restore,
+        )
+        from app.redaction import redact_text
+
+        try:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_ZIP_UPLOAD_BYTES:
+                    return JSONResponse(
+                        {"ok": False, "error": "Plik backupu przekracza maksymalny rozmiar 100 MB."},
+                        status_code=400,
+                    )
+                chunks.append(chunk)
+            payload = b"".join(chunks)
+            result = await asyncio.to_thread(preview_profile_restore, payload, ROOT)
+            return JSONResponse(result, status_code=200)
+        except BackupValidationError as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=400)
+
+    @app.post("/api/backup/restore")
+    async def backup_restore(req: Request):
+        from app.profile_backup import BackupValidationError, apply_profile_restore
+        from app.redaction import redact_text
+
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        preview_id = str(body.get("preview_id") or "").strip()
+        confirm = body.get("confirm") is True
+        zip_sha256 = body.get("zip_sha256")
+        if zip_sha256 is not None:
+            zip_sha256 = str(zip_sha256).strip()
+
+        def _has_active_tasks() -> str | None:
+            with SESSION_LOCK:
+                for entry in list(ACTIVE_CHATS.values()):
+                    if not isinstance(entry, dict):
+                        return "active_chat_in_progress"
+                    task = entry.get("task")
+                    if task is None or not hasattr(task, "done") or not task.done():
+                        return "active_chat_in_progress"
+            active_autos = getattr(automation_runner, "active", None) or {}
+            for pair in list(active_autos.values()):
+                task = pair[0] if isinstance(pair, (tuple, list)) and pair else pair
+                if task is None or not hasattr(task, "done") or not task.done():
+                    return "active_automation_in_progress"
+            sched_jobs = getattr(automation_scheduler, "jobs", None) or ()
+            for job in list(sched_jobs):
+                if job is None or not hasattr(job, "done") or not job.done():
+                    return "active_automation_in_progress"
+            return None
+
+        def _precheck_active_tasks() -> None:
+            reason = _has_active_tasks()
+            if reason is not None:
+                raise RuntimeError(f"CONFLICT:{reason}")
+
+        def _reload_ram():
+            with SESSION_LOCK:
+                SESSIONS.clear()
+            try:
+                settings_store.load()
+            except Exception:
+                pass
+
+        def _rollback_ram(snapshot):
+            with SESSION_LOCK:
+                SESSIONS.clear()
+            if snapshot is not None:
+                settings_store.data = snapshot
+
+        acquired_gate = False
+        with SESSION_LOCK:
+            if getattr(app.state, "restore_in_progress", False):
+                return _restore_busy_response()
+            app.state.restore_in_progress = True
+            acquired_gate = True
+            automation_scheduler.pause()
+        try:
+            busy_reason = _has_active_tasks()
+            if busy_reason is not None:
+                msg = (
+                    "Finish or stop the active task before restoring a backup."
+                    if _ui_lang() == "en"
+                    else "Zakończ lub zatrzymaj aktywne zadanie przed przywróceniem kopii zapasowej."
+                )
+                return JSONResponse({"ok": False, "error": busy_reason, "message": msg}, status_code=409)
+
+            result = await asyncio.to_thread(
+                apply_profile_restore,
+                preview_id,
+                ROOT,
+                confirm=confirm,
+                expected_zip_sha256=zip_sha256,
+                settings_store=settings_store,
+                learning_store=learning_store,
+                automation_store=automation_store,
+                reload_callback=_reload_ram,
+                rollback_callback=_rollback_ram,
+                precheck_callback=_precheck_active_tasks,
+            )
+            return JSONResponse(result, status_code=200)
+        except BackupValidationError as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=400)
+        except RuntimeError as exc:
+            err_text = str(exc)
+            if err_text.startswith("CONFLICT:"):
+                reason = err_text.split(":", 1)[1]
+                msg = (
+                    "Finish or stop the active task before restoring a backup."
+                    if _ui_lang() == "en"
+                    else "Zakończ lub zatrzymaj aktywne zadanie przed przywróceniem kopii zapasowej."
+                )
+                return JSONResponse({"ok": False, "error": reason, "message": msg}, status_code=409)
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
+        finally:
+            if acquired_gate:
+                with SESSION_LOCK:
+                    app.state.restore_in_progress = False
+                    automation_scheduler.resume()
 
     app.add_middleware(GZipSSEBypassMiddleware)
     app.add_middleware(NemoApiSecurityMiddleware)

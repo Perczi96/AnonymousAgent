@@ -3046,3 +3046,26 @@ select option{background:#0D1B33!important;color:#E2E8F0!important}
 .nemo-attachment-menu[hidden]{display:none!important}
 .nemo-attachment-menu button{display:flex;align-items:center;gap:8px;min-height:40px;padding:8px 10px;border:1px solid #23385C;border-radius:8px;background:#132647;color:#E2E8F0;text-align:left;font-size:12px;cursor:pointer}
 .nemo-attachment-menu button:hover,.nemo-attachment-menu button:focus-visible{border-color:#14F1D9;outline:none}
+
+/* r51: Profile backup, preview, and restore controls (Spatial HUD, light-theme safe) */
+#nemoBackupSettings .backup-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center}
+#nemoBackupSettings .backup-file-row{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+#nemoBackupSettings input[type="file"]{max-width:100%;box-sizing:border-box;font-size:13px;padding:8px 10px;border-radius:8px;border:1px solid #2A436C;background:#0D1B33;color:#E2E8F0}
+#nemoBackupSettings .backup-preview-box{margin-top:10px;padding:10px 12px;border:1px solid #1E6B7B;border-radius:10px;background:#0B1A30;color:#E2E8F0;font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}
+#nemoBackupSettings .backup-preview-box[hidden]{display:none!important}
+#nemoBackupSettings .backup-preview-title{font-weight:700;color:#14F1D9;margin-bottom:4px}
+#nemoBackupSettings .backup-preview-line{margin:3px 0}
+#nemoBackupSettings .backup-status{margin-top:8px;min-height:1.2em;overflow-wrap:anywhere}
+#nemoBackupSettings .backup-lan-note{margin-top:6px;padding:8px 10px;border:1px solid #35527E;border-radius:8px;background:#10223F;color:#CBE4FF;font-size:12px}
+#nemoBackupSettings .backup-lan-note[hidden]{display:none!important}
+#nemoBackupSettings .backup-privacy-warn{color:#F6C46D}
+[data-theme="light"] #nemoBackupSettings input[type="file"]{border-color:#C5D2E3;background:#F4F7FB;color:#132238}
+[data-theme="light"] #nemoBackupSettings .backup-preview-box{border-color:#82B8C7;background:#EEF6FA;color:#132238}
+[data-theme="light"] #nemoBackupSettings .backup-preview-title{color:#0A6B78}
+[data-theme="light"] #nemoBackupSettings .backup-lan-note{border-color:#B5C9E2;background:#EEF4FB;color:#1B365D}
+[data-theme="light"] #nemoBackupSettings .backup-privacy-warn{color:#8A5600}
+@media (max-width:760px),(max-width:980px) and (max-height:520px) and (orientation:landscape){
+ #nemoBackupSettings input[type="file"]{font-size:16px!important;width:100%}
+ #nemoBackupSettings .backup-actions button{flex:1 1 auto;min-height:40px}
+}
+

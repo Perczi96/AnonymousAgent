@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="pl">
 <head>
-  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; historical active asset query: 20261226-v1.4.2-r46; historical active asset query: 20261227-v1.4.2-r47; previous active asset query: 20261229-v1.5.0-r48; current active asset query: 20261229-v1.5.0-r50. -->
+  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; historical active asset query: 20261226-v1.4.2-r46; historical active asset query: 20261227-v1.4.2-r47; previous active asset query: 20261229-v1.5.0-r48; previous active asset query: 20261229-v1.5.0-r50; current active asset query: 20261229-v1.5.1-r51. -->
   <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -14,7 +14,7 @@
   <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
   <title>Anonymous Agent — Nemo</title>
   <!-- Legacy cache compatibility markers for historical regression tests only; active assets use r33. -->
-  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; historical active asset queries used 20261226-v1.4.2-r45; historical active asset queries used 20261226-v1.4.2-r46; historical active asset queries used 20261227-v1.4.2-r47; previous active asset queries used 20261229-v1.5.0-r48; current active asset queries use 20261229-v1.5.0-r50. -->
+  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; historical active asset queries used 20261226-v1.4.2-r45; historical active asset queries used 20261226-v1.4.2-r46; historical active asset queries used 20261227-v1.4.2-r47; previous active asset queries used 20261229-v1.5.0-r48; previous active asset queries used 20261229-v1.5.0-r50; current active asset queries use 20261229-v1.5.1-r51. -->
   <!-- Historical cache namespace marker: nemo-shell-v1.4.0-r34. -->
   <!-- /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22 -->
   <!-- /static/nemo_addons.css?v=20261208-v1.3.0" /static/nemo_addons.js?v=20261208-v1.3.0" -->
@@ -154,7 +154,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.0-r50">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.1-r51">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -357,8 +357,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261229-v1.5.0-r50" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.0-r50" defer></script>
+<script src="/static/nemo_i18n.js?v=20261229-v1.5.1-r51" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.1-r51" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -2669,14 +2669,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261229-v1.5.0-r50" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.0-r50" defer></script>
+<script src="/static/nemo_addons.js?v=20261229-v1.5.1-r51" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.1-r51" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261229-v1.5.0-r50" defer></script>
-<script src="/static/nemo_automations.js?v=20261229-v1.5.0-r50" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261229-v1.5.0-r50" defer></script>
+<script src="/static/nemo_learning.js?v=20261229-v1.5.1-r51" defer></script>
+<script src="/static/nemo_automations.js?v=20261229-v1.5.1-r51" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261229-v1.5.1-r51" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -2909,6 +2909,27 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
 
       <section class="app-network-section" id="nemoNucleiSettings"><h3 data-i18n="nuclei_title">Nuclei — skaner bezpieczeństwa</h3><label class="inline-check" for="nemoNucleiEnabled"><input id="nemoNucleiEnabled" type="checkbox"/> <span data-i18n="nuclei_enable">Włącz narzędzie Nuclei dla głównego agenta</span></label><label><span data-i18n="nuclei_path_label">Ścieżka do binarki (opcjonalnie):</span> <input id="nemoNucleiBinaryPath" type="text" autocomplete="off" placeholder="Autodetekcja: ~/go/bin/nuclei" data-i18n-placeholder="nuclei_path_ph"/></label><div class="hint" id="nemoNucleiStatus" data-i18n="nuclei_checking">Sprawdzanie Nuclei…</div><button id="nemoNucleiSave" class="small" type="button" data-i18n="nuclei_save">Zapisz ustawienia Nuclei</button><p class="hint" data-i18n="nuclei_hint">Domyślnie wyłączone. Narzędzie nie jest udostępniane profilom subagentów. Aktualizacja szablonów jest osobną, jawną akcją.</p></section>
       <section class="app-network-section" id="nemoVirtualDesktopSettings"><h3 data-i18n="vdesk_cfg_title">Wirtualny pulpit X11 (Xvfb)</h3><label class="inline-check" for="nemoVirtualDesktopEnabled"><input id="nemoVirtualDesktopEnabled" type="checkbox"/> <span data-i18n="vdesk_cfg_enable">Włącz dla agenta</span></label><label><span data-i18n="vdesk_cfg_res">Rozdzielczość:</span> <select id="nemoVirtualDesktopResolution"><option value="1280x720">1280 × 720</option><option value="1024x600">1024 × 600</option></select></label><label><span data-i18n="vdesk_cfg_idle">Limit bezczynności (minuty):</span> <input id="nemoVirtualDesktopIdle" type="number" min="1" max="120" value="15"/></label><div class="hint" id="nemoVirtualDesktopStatus" data-i18n="vdesk_cfg_checking">Sprawdzanie Xvfb…</div><button id="nemoVirtualDesktopSave" class="small" type="button" data-i18n="vdesk_cfg_save">Zapisz pulpit</button><p class="hint" data-i18n="vdesk_cfg_hint">Domyślnie wyłączony. Nie uruchamia Xvfb ani nie zajmuje pamięci, dopóki go jawnie nie uruchomisz.</p></section>
+
+      <section class="app-network-section" id="nemoBackupSettings">
+        <h3 data-i18n="backup_title">Kopia zapasowa profilu</h3>
+        <p class="hint" data-i18n="backup_desc">Eksportuj i przywracaj lokalne ustawienia (bez sekretów), zasady, pamięć, automatyzacje oraz opcjonalnie zapisane sesje.</p>
+        <div id="backupLanNotice" class="backup-lan-note" hidden role="note" data-i18n="backup_lan_notice">Połączenie LAN: kod PIN można zmieniać wyłącznie lokalnie na komputerze. Przywracanie zachowuje lokalne klucze API i obecny kod PIN.</div>
+        <label class="inline-check" for="backupIncludeSessions"><input id="backupIncludeSessions" type="checkbox" checked /> <span data-i18n="backup_include_sessions">Dołącz zapisane sesje</span></label>
+        <p class="hint backup-privacy-warn" data-i18n="backup_privacy_note">Klucze API, tokeny z ustawień, hash/sól LAN PIN i profile przeglądarek są wykluczone, a treści sesji, pamięci, zasad i automatyzacji są redagowane. Zapisane rozmowy mogą jednak nadal zawierać prywatne dane użytkownika.</p>
+        <div class="backup-actions">
+          <button id="backupExportBtn" type="button" class="small" data-i18n="backup_export_btn">Eksportuj profil (.zip)</button>
+        </div>
+        <div class="backup-file-row">
+          <label for="backupFileInput"><span data-i18n="backup_file_label">Wybierz plik kopii (.zip):</span></label>
+          <input id="backupFileInput" type="file" accept=".zip,application/zip" />
+        </div>
+        <div class="backup-actions">
+          <button id="backupPreviewBtn" type="button" class="small" data-i18n="backup_preview_btn">Podgląd przywracania</button>
+          <button id="backupRestoreBtn" type="button" class="small primary" disabled data-i18n="backup_restore_btn">Przywróć profil</button>
+        </div>
+        <div id="backupPreviewBox" class="backup-preview-box" hidden aria-live="polite"></div>
+        <div id="backupStatus" class="hint backup-status" role="status" aria-live="polite"></div>
+      </section>
 
       <section class="app-network-section" id="nemoUpdateSettings">
         <h3 data-i18n="update_title">Wersja i aktualizacje</h3>

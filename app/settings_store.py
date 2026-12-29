@@ -132,9 +132,16 @@ class AppSettings:
         self.load()
 
     def load(self) -> None:
+        from app.storage_safety import safe_load_json
+
         if self.path.exists():
             try:
-                loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                loaded = safe_load_json(
+                    self.path,
+                    lambda: None,
+                    sensitive=True,
+                    validator=lambda d: isinstance(d, dict),
+                )
                 if isinstance(loaded, dict):
                     merged = default_settings()
                     merged.update({k: v for k, v in loaded.items() if k not in ("providers", "llm", "browser", "app_network")})
@@ -183,10 +190,16 @@ class AppSettings:
                 pass
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        from app.storage_safety import atomic_write_json
+
+        atomic_write_json(
+            self.path,
+            self.data,
+            mode=0o600,
+            keep_backup=True,
+            fsync_dir=True,
+            validator=lambda d: isinstance(d, dict),
+        )
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.data.get(key, default)
