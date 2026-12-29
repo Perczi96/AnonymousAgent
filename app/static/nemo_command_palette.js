@@ -44,12 +44,27 @@
       makeCommand(nt('cmd_toggle_plan', 'Przełącz: Plan'), nt('cmd_grp_modes', 'Tryby'), () => toggleCheckbox('planFirstToggle'), () => $('planFirstToggle')?.checked ? onLbl() : offLbl()),
       makeCommand(nt('cmd_toggle_exact', 'Przełącz: Tryb dokładny'), nt('cmd_grp_modes', 'Tryby'), () => toggleCheckbox('exactMode'), () => $('exactMode')?.checked ? onLbl() : offLbl(), 'weryfikacja reasoning exact'),
       makeCommand(nt('cmd_toggle_subagents', 'Przełącz: Subagenci'), nt('cmd_grp_modes', 'Tryby'), async () => {
+        if (window.nemoToggleQuickSetting) { await window.nemoToggleQuickSetting('subagents_enabled'); return; }
         const box = $('subagentsEnabled'); if (!box) return;
-        if (typeof window.openSettings === 'function') window.openSettings('subagents');
         box.checked = !box.checked;
         box.dispatchEvent(new Event('change', { bubbles: true }));
         if (typeof window.saveSettings === 'function') await window.saveSettings();
       }, () => $('subagentsEnabled')?.checked ? onLbl() : offLbl(), 'delegacja agenci subagents'),
+      makeCommand(nt('cmd_toggle_ask_risky', 'Przełącz: Pytaj przed ryzykownymi akcjami'), nt('cmd_grp_modes', 'Tryby'), async () => {
+        if (window.nemoToggleQuickSetting) { await window.nemoToggleQuickSetting('ask_before_risky'); return; }
+        toggleCheckbox('askBeforeRisky');
+      }, () => $('askBeforeRisky')?.checked ? onLbl() : offLbl(), 'bezpieczeństwo zgoda approval risky'),
+      makeCommand(nt('cmd_toggle_clipboard', 'Przełącz: Narzędzie schowka (clipboard)'), nt('cmd_grp_modes', 'Tryby'), async () => {
+        if (window.nemoToggleQuickSetting) { await window.nemoToggleQuickSetting('enable_clipboard_tool'); return; }
+        toggleCheckbox('enableClipboardTool');
+      }, () => $('enableClipboardTool')?.checked ? onLbl() : offLbl(), 'schowek clipboard opt-in'),
+      makeCommand(nt('cmd_toggle_lang', 'Przełącz język: PL ↔ EN'), nt('cmd_grp_settings', 'Ustawienia'), async () => {
+        const cur = window.nemoGetLang ? window.nemoGetLang() : 'pl';
+        const next = cur === 'en' ? 'pl' : 'en';
+        if (window.nemoSetQuickLanguage) await window.nemoSetQuickLanguage(next);
+        else { const sel = $('uiLang'); if (sel) { sel.value = next; sel.dispatchEvent(new Event('change', { bubbles: true })); } }
+      }, () => (window.nemoGetLang ? window.nemoGetLang().toUpperCase() : 'PL'), 'język language polish english pl en'),
+      makeCommand(nt('cmd_quick_controls', 'Otwórz: Szybkie ustawienia'), nt('cmd_grp_settings', 'Ustawienia'), () => click('nemoQuickControlsBtn'), null, 'szybkie ustawienia quick controls toggles'),
       makeCommand(nt('cmd_compress_now', 'Skompresuj kontekst teraz'), nt('cmd_grp_context', 'Kontekst'), () => click('nemo-ctx-compress'), null, 'tokeny pamięć kompresja compress', 'compress'),
       makeCommand(nt('cmd_takeover', 'Przejmij / Oddaj kontrolę przeglądarki'), nt('cmd_grp_browser', 'Przeglądarka'), () => {
         const takeover = $('takeoverInlineBtn');
@@ -59,12 +74,16 @@
       makeCommand(nt('settings_btn', 'Ustawienia'), nt('cmd_grp_settings', 'Ustawienia'), () => window.openSettings?.('model')),
       addSettingsTab('Model AI', 'model'),
       addSettingsTab('Instrukcja', 'instr'),
-      addSettingsTab('Skille', 'skills'),
-      addSettingsTab('Serwery MCP', 'mcp'),
       addSettingsTab('Pamięć', 'memory'),
-      addSettingsTab('Subagenci', 'subagents'),
+      addSettingsTab('Skille', 'skills'),
       addSettingsTab('Dostęp do stron', 'site-filter'),
-      addSettingsTab('Aplikacja', 'app')
+      addSettingsTab('Subagenci', 'subagents'),
+      addSettingsTab('Serwery MCP', 'mcp'),
+      addSettingsTab('Aplikacja', 'app'),
+      makeCommand(nt('cmd_shutdown', 'Zamknij aplikację (serwer Nemo)'), nt('cmd_grp_actions', 'Akcje'), () => {
+        if (typeof window.shutdownApp === 'function') window.shutdownApp();
+        else click('shutdownSettingsBtn');
+      }, null, 'zamknij wyłącz serwer quit shutdown exit power')
     ];
 
     const model = $('quickModelSelect');
@@ -97,11 +116,17 @@
     return rows;
   }
 
+  const isApplePlatform = () => /Mac|iPhone|iPad|iPod/i.test((navigator.platform || navigator.userAgent || ''));
+  const shortcutLabel = () => (isApplePlatform() ? '⌘K' : 'Ctrl+K');
+  const shortcutTitle = () => (isApplePlatform() ? nt('cmd_trigger_title_mac', 'Paleta poleceń (⌘K)') : nt('cmd_trigger_title', 'Paleta poleceń (Ctrl+K)'));
+
   function applyPaletteLang() {
     const trig = $('nemoCommandPaletteTrigger');
     if (trig) {
       trig.setAttribute('aria-label', nt('cmd_trigger_aria', 'Paleta poleceń'));
-      trig.title = nt('cmd_trigger_title', 'Paleta poleceń (Ctrl+K)');
+      trig.title = shortcutTitle();
+      const kbd = trig.querySelector('span');
+      if (kbd) kbd.textContent = shortcutLabel();
     }
     if (dialogEl) dialogEl.setAttribute('aria-label', nt('cmd_trigger_aria', 'Paleta poleceń'));
     if (dialogTitle) dialogTitle.textContent = nt('cmd_trigger_aria', 'Paleta poleceń');
@@ -119,8 +144,8 @@
     if (system && !$('nemoCommandPaletteTrigger')) {
       const button = document.createElement('button');
       button.id = 'nemoCommandPaletteTrigger'; button.type = 'button'; button.className = 'nemo-command-trigger';
-      button.setAttribute('aria-label', nt('cmd_trigger_aria', 'Paleta poleceń')); button.title = nt('cmd_trigger_title', 'Paleta poleceń (Ctrl+K)');
-      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg><span>⌘K</span>';
+      button.setAttribute('aria-label', nt('cmd_trigger_aria', 'Paleta poleceń')); button.title = shortcutTitle();
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 5 5"></path></svg><span>' + shortcutLabel() + '</span>';
       const settings = $('nemoSettingsMount');
       if (settings?.parentElement === system) system.insertBefore(button, settings); else system.appendChild(button);
       button.addEventListener('click', open);

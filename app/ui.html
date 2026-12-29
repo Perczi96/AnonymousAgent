@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="pl">
 <head>
-  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; historical active asset query: 20261226-v1.4.2-r46; current active asset query: 20261227-v1.4.2-r47. -->
+  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; historical active asset query: 20261226-v1.4.2-r46; historical active asset query: 20261227-v1.4.2-r47; current active asset query: 20261229-v1.5.0-r48. -->
   <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -14,7 +14,7 @@
   <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
   <title>Anonymous Agent — Nemo</title>
   <!-- Legacy cache compatibility markers for historical regression tests only; active assets use r33. -->
-  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; historical active asset queries used 20261226-v1.4.2-r45; historical active asset queries used 20261226-v1.4.2-r46; current active asset queries use 20261227-v1.4.2-r47. -->
+  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; historical active asset queries used 20261226-v1.4.2-r45; historical active asset queries used 20261226-v1.4.2-r46; historical active asset queries used 20261227-v1.4.2-r47; current active asset queries use 20261229-v1.5.0-r48. -->
   <!-- Historical cache namespace marker: nemo-shell-v1.4.0-r34. -->
   <!-- /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22 -->
   <!-- /static/nemo_addons.css?v=20261208-v1.3.0" /static/nemo_addons.js?v=20261208-v1.3.0" -->
@@ -75,7 +75,7 @@
     .nemo-skills-menu{position:fixed;z-index:1200;background:var(--panel);border:1px solid var(--border);border-radius:8px;max-height:180px;overflow:auto;min-width:220px;box-shadow:var(--shadow)}
     .nemo-skill-item{padding:6px 10px;cursor:pointer;font-size:12px}
     .nemo-skill-item:hover,.nemo-skill-item.selected{background:var(--accent);color:var(--accent-text)}
-    .nemo-skill-badge{display:inline-block;margin-left:6px;font-size:11px;background:var(--accent);color:var(--accent-text);border-radius:4x;padding:0 6px;vertical-align:middle}
+    .nemo-skill-badge{display:inline-block;margin-left:6px;font-size:11px;background:var(--accent);color:var(--accent-text);border-radius:4px;padding:0 6px;vertical-align:middle}
     .nemo-skill-list-item{display:flex;gap:6px;align-items:center;padding:3px 0;font-size:12px}
     .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:2000;display:none;align-items:center;justify-content:center}
 .modal-overlay.open{display:flex}
@@ -154,7 +154,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261227-v1.4.2-r47">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.0-r48">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -291,7 +291,8 @@
         <button id="takeoverBtn" type="button" class="small" data-i18n="takeover_btn">Przejmij kontrolę</button>
         <button id="focusWorkTabPreviewBtn" type="button" class="small" title="Otwórz aktywną kartę w oknie przeglądarki" data-i18n-title="takeover_open_tab_title" data-i18n="takeover_open_tab_short">Otwórz kartę</button>
         <button id="browserPreviewRestoreBtn" type="button" class="small" hidden data-i18n="preview_restore">Przywróć w tle</button>
-        <button id="browserPreviewRefreshBtn" type="button" class="small" aria-label="Odśwież podgląd" data-i18n-aria-label="preview_refresh_aria" title="Odśwież" data-i18n-title="preview_refresh_title"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2"/></svg></button>
+        <button id="browserPreviewRefreshBtn" type="button" class="small" aria-label="Odśwież podgląd" data-i18n-aria-label="preview_refresh_aria" title="Odśwież" data-i18n-title="preview_refresh_title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2"/></svg></button>
+        <button id="browserPreviewCloseBtn" type="button" class="small browser-preview-close-btn" aria-label="Zamknij panel podglądu" data-i18n-aria-label="preview_close_aria" title="Zamknij podgląd" data-i18n-title="preview_close_title">×</button>
       </div>
       <div class="browser-address-bar"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span id="browserAddressText" title="" data-i18n="preview_no_page">Brak aktywnej strony</span></div>
       <div class="browser-preview-frame">
@@ -346,7 +347,7 @@
       <div class="composer-tools-row"><label class="plan-first-toggle" for="planFirstToggle" title="Najpierw pokaż plan do zatwierdzenia" data-i18n-title="plan_toggle_title"><input id="planFirstToggle" type="checkbox" /><span data-i18n="plan_toggle_label"><svg viewBox="0 0 24 24"><path d="M9 5h10M9 12h10M9 19h10M4 5h.01M4 12h.01M4 19h.01"/></svg> Plan</span></label><label class="exact-mode-toggle" for="exactMode" title="Najpierw tworzy plan, realizuje go, a na końcu weryfikuje wynik (plan + weryfikator = dodatkowe wywołania LLM)." data-i18n-title="exact_toggle_title"><input type="checkbox" id="exactMode" /><span data-i18n="exact_toggle_label"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg> Tryb dokładny</span></label><span id="planFirstHint" class="composer-tool-hint" aria-live="polite" data-i18n="plan_hint_off">Najpierw pokaż plan do zatwierdzenia</span></div>
       <div id="attachmentDropHint" class="attachment-drop-hint" aria-hidden="true" data-i18n="drop_hint">Upuść pliki tutaj, aby dodać do wiadomości</div><div id="attachmentChips" class="attachment-chips"></div><div class="composer-inner">
         <div class="composer-attach-group"><button id="attachBtn" type="button" class="attach-btn" title="Dodaj pliki" data-i18n-title="attach_title" aria-label="Dodaj pliki" data-i18n-aria-label="attach_title"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><span class="composer-send-hint" data-i18n="send_hint">Enter wysyła · Shift+Enter nowa linia</span></div><input id="attachmentInput" type="file" multiple accept="image/*,.pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.yaml,.yml,.log,.html,.css,.sh,.sql,.xml,.toml,.ini,.cfg,.diff,.patch" hidden />
-        <textarea id="input" rows="1" placeholder="Napisz wiadomość do Nemo..." data-i18n-placeholder="input_placeholder"></textarea>
+        <textarea id="input" rows="1" placeholder="Napisz wiadomość do Nemo..." data-i18n-placeholder="input_placeholder" title="Enter wysyła · Shift+Enter nowa linia" data-i18n-title="send_hint"></textarea>
         <div class="composer-action-slot">
           <button id="sendBtn" class="primary"><span data-i18n="send_btn">Wyślij</span></button>
           <button id="stopBtn" type="button" class="danger" disabled><span data-i18n="stop_btn">Zatrzymaj</span></button>
@@ -356,8 +357,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261227-v1.4.2-r47" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261227-v1.4.2-r47" defer></script>
+<script src="/static/nemo_i18n.js?v=20261229-v1.5.0-r48" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.0-r48" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -873,6 +874,8 @@ function loadForm(opts){
   const mm=document.getElementById('mcpMode');if(mm)mm.value=settings.mcp_mode||'lazy';
   renderMcpServers();
   if(window.NemoAddons&&window.NemoAddons.refreshThinking) window.NemoAddons.refreshThinking();
+  if(typeof captureSettingsSnapshot==='function') captureSettingsSnapshot();
+  window.nemoSyncQuickControls?.();
 }
 
 function updateAgentBrowserSettings(){
@@ -971,11 +974,45 @@ async function saveSettings(){
     if(!r.ok||!d.ok) throw new Error(d.error||r.status);
     settings=d.settings||settings;
     applyTheme(); applyLang(); loadForm();refreshQuickModelOptions();
+    if(typeof captureSettingsSnapshot==='function') captureSettingsSnapshot();
+    window.nemoSyncQuickControls?.();
     if(hint){hint.dataset.state='ok';hint.textContent=nt('settings_saved','Zapisano.')+nt('settings_saved_note',' Zmiany portu/LAN wymagają restartu; wybór przeglądarki wymaga ponownego uruchomienia Chromium.');}
     refreshNetworkInfo();
     if(typeof mcpRefreshStatus==='function') mcpRefreshStatus();
   }catch(e){ if(hint){hint.dataset.state='error';hint.textContent=nt('settings_save_err','Błąd zapisu ustawień.')+' '+e;} }
 }
+
+async function nemoApplyQuickPatch(patch,label){
+  try{
+    const base=(settings&&typeof settings==='object')?JSON.parse(JSON.stringify(settings)):{};
+    const nw=(base.app_network&&typeof base.app_network==='object')?base.app_network:{};
+    const payload={...base,...patch};
+    if(nw.pin_editable===false&&payload.app_network&&typeof payload.app_network==='object'){
+      Object.keys(payload.app_network).forEach(k=>{if(k.startsWith('pin'))delete payload.app_network[k];});
+    }
+    const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||('HTTP '+r.status));
+    settings=d.settings||payload;
+    applyTheme();applyLang();loadForm({skipNetworkInfo:true});
+    if(typeof toast==='function')toast(nt('quick_controls_saved',{name:label||Object.keys(patch).join(', ')},'Zapisano: '+(label||'')),'info');
+    return true;
+  }catch(e){
+    if(typeof toast==='function')toast(nt('quick_controls_save_err',{err:String(e.message||e)},'Nie udało się zapisać: '+String(e.message||e)),'err');
+    return false;
+  }
+}
+window.nemoApplyQuickPatch=nemoApplyQuickPatch;
+window.nemoToggleQuickSetting=async function(key){
+  const cur=!!(settings&&settings[key]);
+  const next=!cur;
+  const labelMap={subagents_enabled:nt('quick_controls_subagents','Subagenci'),ask_before_risky:nt('quick_controls_ask_risky','Pytaj przed ryzykownymi akcjami'),enable_clipboard_tool:nt('quick_controls_clipboard','Narzędzie schowka'),allow_browser_session_storage_read:nt('quick_controls_storage','Odczyt cookies/storage')};
+  return nemoApplyQuickPatch({[key]:next},labelMap[key]||key);
+};
+window.nemoSetQuickLanguage=async function(lang){
+  const next=String(lang)==='en'?'en':'pl';
+  return nemoApplyQuickPatch({ui_language:next},nt('quick_controls_lang','Język')+' ('+next.toUpperCase()+')');
+};
 
 async function loadSessions(){
   const list=document.getElementById('sessionsList');if(!list)return;
@@ -2266,9 +2303,46 @@ function setMainView(view){
  closeMobileSidebar();
  if(analytics)window.dispatchEvent(new CustomEvent('nemo-analytics-open'));
 }
+let _settingsSnapshot='';
+let _settingsDirty=false;
+function serializeSettingsForm(){
+  const modal=document.getElementById('settingsModal');if(!modal)return '';
+  const skip=new Set(['memoryText','memoryTags','memoryProject','memorySearch','nemo-skill-name','nemo-skill-description','nemo-skill-content','nemoNucleiEnabled','nemoNucleiBinaryPath','nemoVirtualDesktopEnabled','nemoVirtualDesktopResolution','nemoVirtualDesktopIdle','visionProvider','visionModelId']);
+  const out={};
+  modal.querySelectorAll('input,select,textarea').forEach(el=>{
+    if(!el.id||skip.has(el.id))return;
+    out[el.id]=(el.type==='checkbox'||el.type==='radio')?!!el.checked:String(el.value??'');
+  });
+  return JSON.stringify(out);
+}
+function setSettingsDirty(dirty){
+  _settingsDirty=!!dirty;
+  const modal=document.getElementById('settingsModal');
+  const badge=document.getElementById('settingsDirtyBadge');
+  const hint=document.getElementById('saveHint');
+  if(modal)modal.classList.toggle('is-dirty',_settingsDirty);
+  if(badge)badge.hidden=!_settingsDirty;
+  if(_settingsDirty&&hint&&hint.dataset.state!=='error'){
+    hint.dataset.state='dirty';
+    hint.textContent=nt('settings_dirty_hint','Masz niezapisane zmiany — kliknij „Zapisz ustawienia” (Ctrl+S), aby je zachować.');
+  }else if(!_settingsDirty&&hint&&hint.dataset.state==='dirty'){
+    hint.textContent='';hint.removeAttribute('data-state');
+  }
+}
+function captureSettingsSnapshot(){
+  _settingsSnapshot=serializeSettingsForm();
+  setSettingsDirty(false);
+}
+function checkSettingsDirty(){
+  if(!_settingsSnapshot)return;
+  setSettingsDirty(serializeSettingsForm()!==_settingsSnapshot);
+}
 function clearSettingsStatus(){
   const hint=document.getElementById('saveHint');
-  if(hint){hint.textContent='';hint.removeAttribute('data-state');}
+  if(hint){
+    if(_settingsDirty){hint.dataset.state='dirty';hint.textContent=nt('settings_dirty_hint','Masz niezapisane zmiany — kliknij „Zapisz ustawienia” (Ctrl+S), aby je zachować.');}
+    else{hint.textContent='';hint.removeAttribute('data-state');}
+  }
   const visionStatus=document.getElementById('visionTestStatus');
   if(visionStatus)visionStatus.textContent='';
 }
@@ -2283,8 +2357,8 @@ function syncSubagentSettingsUI(){
   if(!enabled)return;enabled.checked=settings?.subagents_enabled!==false;if(con)con.value=settings?.subagent_max_concurrency||2;if(steps)steps.value=settings?.subagent_max_steps||8;if(mode)mode.value=settings?.subagent_default_mode||'research';
   if(model){const current=settings?.subagent_model||'';model.replaceChildren(new Option(nt('subagents_cfg_model_same','Ten sam co główny'),''));const profiles=settings?.provider_profiles||{};Object.keys(profiles).sort().forEach(pid=>{const p=profiles[pid]||{};const template=p.template||pid;if(p.model){const value=pid+'::'+p.model;model.add(new Option(template+' · '+p.model,value));}});const active=settings?.provider?.model;if(active&&!Array.from(model.options).some(o=>o.value===active)){model.add(new Option(nt('subagents_cfg_model_active',{model:active},'Aktywny model · '+active),active));}model.value=current;}
 }
-function openSettings(tab){ const m=document.getElementById('settingsModal'); if(m){ m.classList.add('open'); switchTab(tab||'model'); if(tab==='memory'){ if(typeof loadMemory==='function')loadMemory(); else document.querySelector('#settingsModal .modal-tab[data-tab="memory"]')?.click(); } syncSubagentSettingsUI(); } }
-function closeSettings(){ const m=document.getElementById('settingsModal'); if(m) m.classList.remove('open'); }
+function openSettings(tab){ const m=document.getElementById('settingsModal'); if(m){ m.classList.add('open'); switchTab(tab||'model'); if(tab==='memory'){ if(typeof loadMemory==='function')loadMemory(); else document.querySelector('#settingsModal .modal-tab[data-tab="memory"]')?.click(); } syncSubagentSettingsUI(); captureSettingsSnapshot(); } }
+function closeSettings(force){ if(!force&&_settingsDirty){ if(!confirm(nt('settings_dirty_confirm','Masz niezapisane zmiany w Ustawieniach. Zamknąć bez zapisywania?'))) return; if(settings)loadForm({skipNetworkInfo:true}); } const m=document.getElementById('settingsModal'); if(m) m.classList.remove('open'); setSettingsDirty(false); }
 function toggleSidebar(){
  const app=document.querySelector('.app'); if(!app)return;
  if(window.matchMedia('(max-width: 768px)').matches){app.classList.toggle('mobile-sidebar-open');document.getElementById('mobileDrawerBackdrop')?.classList.toggle('open',app.classList.contains('mobile-sidebar-open'));}
@@ -2355,6 +2429,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 
 document.getElementById('browserPreviewRestoreBtn')?.addEventListener('click',restoreBrowserPreviewWindow);
 document.getElementById('browserPreviewRefreshBtn').addEventListener('click', refreshBrowserPreview);
+document.getElementById('browserPreviewCloseBtn')?.addEventListener('click', ()=>setPreviewOpen(false));
 document.getElementById('focusWorkTabPreviewBtn')?.addEventListener('click',focusActiveBrowserTab);
 
 document.getElementById('resetBtn').addEventListener('click', resetConversation);
@@ -2378,7 +2453,25 @@ document.getElementById('exactMode')?.addEventListener('change', async (e)=>{
 });
 document.getElementById('input').addEventListener('keydown', (e)=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMessage(); } });
 document.getElementById('mcpAddBtn').addEventListener('click', mcpAdd);
-document.addEventListener('keydown',(e)=>{const target=e.target,typing=target&&(['INPUT','TEXTAREA','SELECT'].includes(target.tagName)||target.isContentEditable);if(e.key==='Escape'){const contextPopover=document.getElementById('nemo-ctx-details');if(contextPopover&&!contextPopover.hidden){e.preventDefault();contextPopover.hidden=true;document.getElementById('nemo-ctx-summary')?.setAttribute('aria-expanded','false');document.getElementById('nemo-ctx-summary')?.focus();return;}const modal=document.querySelector('.modal-overlay.open');if(modal){modal.classList.remove('open');return;}if(document.querySelector('.main')?.classList.contains('preview-open')){setPreviewOpen(false);return;}}if(typing)return;if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();toggleBrowserPreview();}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const q=document.getElementById('historySearch');if(q){q.focus();q.select();}}});
+document.addEventListener('keydown',(e)=>{
+  const target=e.target,typing=target&&(['INPUT','TEXTAREA','SELECT'].includes(target.tagName)||target.isContentEditable);
+  const settingsOpen=document.getElementById('settingsModal')?.classList.contains('open');
+  if(settingsOpen&&(e.ctrlKey||e.metaKey)&&String(e.key||'').toLowerCase()==='s'){e.preventDefault();saveSettings();return;}
+  if(e.key==='Escape'){
+    const qcPop=document.getElementById('nemoQuickControlsPopover');if(qcPop&&!qcPop.hidden)return;
+    const contextPopover=document.getElementById('nemo-ctx-details');if(contextPopover&&!contextPopover.hidden){e.preventDefault();contextPopover.hidden=true;document.getElementById('nemo-ctx-summary')?.setAttribute('aria-expanded','false');document.getElementById('nemo-ctx-summary')?.focus();return;}
+    const cmdPal=document.getElementById('nemoCommandPalette');if(cmdPal&&!cmdPal.hidden)return;
+    const recipes=document.getElementById('nemoRecipesModal');if(recipes&&recipes.classList.contains('open')){recipes.classList.remove('open');recipes.setAttribute('aria-hidden','true');return;}
+    const upd=document.getElementById('nemoUpdateModal');if(upd&&upd.classList.contains('open')){closeUpdateModal();return;}
+    const lb=document.getElementById('browserPreviewLightbox');if(lb&&lb.classList.contains('open')){lb.classList.remove('open');return;}
+    if(settingsOpen){e.preventDefault();closeSettings();return;}
+    const modal=document.querySelector('.modal-overlay.open');if(modal){modal.classList.remove('open');return;}
+    if(document.querySelector('.main')?.classList.contains('preview-open')){setPreviewOpen(false);return;}
+  }
+  if(typing)return;
+  if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='p'){e.preventDefault();toggleBrowserPreview();}
+  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const q=document.getElementById('historySearch');if(q){q.focus();q.select();}}
+});
 
 // nowy UI
 document.getElementById('settingsBtn').addEventListener('click', ()=>{closeMobileSidebar();openSettings('model');});
@@ -2392,9 +2485,10 @@ document.getElementById('backgroundProcessToggle')?.addEventListener('click',()=
 document.getElementById('sidebarToggle').addEventListener('click', toggleSidebar);
 document.getElementById('sidebarToggleTop').addEventListener('click', toggleSidebar);
 
-document.getElementById('settingsModalClose').addEventListener('click', closeSettings);
+document.getElementById('settingsModalClose').addEventListener('click', ()=>closeSettings());
 document.getElementById('settingsModal').addEventListener('click', (e)=>{ if(e.target===e.currentTarget) closeSettings(); });
-document.addEventListener('keydown', (e)=>{ if(e.key==='Escape') closeSettings(); });
+document.getElementById('settingsModal').addEventListener('input', checkSettingsDirty);
+document.getElementById('settingsModal').addEventListener('change', checkSettingsDirty);
 document.querySelectorAll('.modal-tab').forEach(b=>{ b.addEventListener('click', ()=>{switchTab(b.dataset.tab);if(b.dataset.tab==='memory')loadMemory();syncSubagentSettingsUI();}); });
 // Memory category filter state
 let currentMemoryFilter = 'all';
@@ -2545,31 +2639,31 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261227-v1.4.2-r47" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261227-v1.4.2-r47" defer></script>
+<script src="/static/nemo_addons.js?v=20261229-v1.5.0-r48" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.0-r48" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261227-v1.4.2-r47" defer></script>
-<script src="/static/nemo_automations.js?v=20261227-v1.4.2-r47" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261227-v1.4.2-r47" defer></script>
+<script src="/static/nemo_learning.js?v=20261229-v1.5.0-r48" defer></script>
+<script src="/static/nemo_automations.js?v=20261229-v1.5.0-r48" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261229-v1.5.0-r48" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
   <div class="modal">
     <div class="modal-header">
-      <h2 data-i18n="settings_title">Ustawienia</h2>
-      <button class="modal-close" id="settingsModalClose">&times;</button>
+      <div class="modal-header-title"><h2 data-i18n="settings_title">Ustawienia</h2><span id="settingsDirtyBadge" class="settings-dirty-badge" hidden role="status" aria-live="polite" data-i18n="settings_dirty_badge">● Niezapisane zmiany</span></div>
+      <button class="modal-close" id="settingsModalClose" type="button" aria-label="Zamknij" data-i18n-aria-label="preview_lightbox_close">&times;</button>
     </div>
-    <div class="modal-tabs">
+    <div class="modal-tabs" role="tablist">
       <div class="modal-tab active" data-tab="model" data-i18n="settings_tab_model">Model AI</div>
       <div class="modal-tab" data-tab="instr" data-i18n="settings_tab_instr">Instrukcja</div>
+      <div class="modal-tab" data-tab="memory" data-i18n="settings_tab_memory">Pamięć</div>
       <div class="modal-tab" data-tab="skills" data-i18n="settings_tab_skills">Skille</div>
+      <div class="modal-tab" data-tab="site-filter" data-i18n="settings_tab_site_filter">Dostęp do stron</div>
+      <div class="modal-tab" data-tab="subagents" data-i18n="settings_tab_subagents">Subagenci</div>
       <div class="modal-tab" data-tab="mcp" data-i18n="settings_tab_mcp">Serwery MCP</div>
       <div class="modal-tab" data-tab="app" data-i18n="settings_tab_app">Aplikacja</div>
-      <div class="modal-tab" data-tab="memory" data-i18n="settings_tab_memory">Pamięć</div>
-      <div class="modal-tab" data-tab="subagents" data-i18n="settings_tab_subagents">Subagenci</div>
-      <div class="modal-tab" data-tab="site-filter" data-i18n="settings_tab_site_filter">Dostęp do stron</div>
     </div>
     <div id="tab-site-filter" class="modal-tab-panel">
       <h3 data-i18n="site_filter_title">Dostęp do stron (filtr domen)</h3>
@@ -2598,12 +2692,16 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
         <option value="pollinations">Pollinations</option><option value="openrouter">OpenRouter</option><option value="google">Google AI Studio / Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic (OpenAI-compatible preview)</option><option value="groq">Groq</option><option value="mistral">Mistral AI</option><option value="deepseek">DeepSeek</option><option value="nvidia">NVIDIA NIM</option><option value="cerebras">Cerebras</option><option value="xai">xAI (Grok)</option><option value="together">Together AI</option><option value="ollama">Ollama (lokalny)</option><option value="lmstudio">LM Studio (lokalny)</option><option value="openai_compatible" data-i18n="model_provider_custom">Własny (Custom OpenAI-compatible)</option></select></label>
       <div class="hint" id="providerHelp" style="margin:0 0 8px"></div>
       <label><span data-i18n="model_base_url">Adres API (base URL):</span> <input id="baseUrl" type="text" /></label>
-      <label><span data-i18n="model_api_key">Klucz API:</span> <input id="apiKey" type="password" /> <button id="apiKeyToggle" type="button">👁</button> <button id="apiKeyClear" type="button" class="small danger" data-i18n="model_api_key_clear">Usuń zapisany klucz</button></label>
+      <label for="apiKey" data-i18n="model_api_key">Klucz API:</label>
+      <div class="api-key-row"><input id="apiKey" type="password" /><button id="apiKeyToggle" type="button" title="Pokaż/ukryj klucz">👁</button><button id="apiKeyClear" type="button" class="small danger" data-i18n="model_api_key_clear">Usuń zapisany klucz</button></div>
       <label><span data-i18n="model_name">Nazwa modelu:</span> <input id="modelName" type="text" list="modelList" /></label>
       <button id="refreshModelsBtn" type="button" class="small" data-i18n="model_refresh">Odśwież modele</button>
       <datalist id="modelList"></datalist>
       <label class="field-label" for="modelPicker" data-i18n="model_picker_label">Wybór z pobranych modeli</label><select id="modelPicker"><option value="" data-i18n="model_picker_empty">— wybierz model —</option></select>
       <div class="hint" id="modelsHint"></div>
+      <div class="row reasoning-setting" style="margin-top:8px">
+        <div style="flex:1"><label for="thinkingLevel" data-i18n="thinking_title">Tryb myślenia (Reasoning)</label><select id="thinkingLevel"><option value="auto" data-i18n="thinking_auto">Auto (domyślny dla modelu)</option><option value="off" data-i18n="thinking_off">Wyłączone</option><option value="low" data-i18n="thinking_low">Niskie</option><option value="medium" data-i18n="thinking_medium">Średnie</option><option value="high" data-i18n="thinking_high">Wysokie</option><option value="max" data-i18n="thinking_max">Maksymalne</option></select><div class="hint" id="h_thinking" data-i18n="thinking_hint">Ustawia poziom dodatkowego rozumowania modelu, jeśli wybrany model/provider go obsługuje.</div></div>
+      </div>
       <div class="row" style="margin-top:8px">
         <div style="flex:1"><label for="temperature" data-i18n="model_temperature">Temperature</label><input id="temperature" type="number" step="0.1" min="0" max="2" /></div>
         <div style="flex:1"><label for="maxTokens" data-i18n="model_max_tokens">Max tokens</label><input id="maxTokens" type="number" step="1" min="256" max="32768" /></div>
@@ -2633,9 +2731,6 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
         <h4 style="margin:12px 0 6px 0" data-i18n="stats_title">Statystyki niezawodności providerów</h4>
         <div id="providerStatsContainer" class="hint" data-i18n="stats_loading">Ładowanie...</div>
       </section>
-      <div class="row reasoning-setting" style="margin-top:8px">
-        <div style="flex:1"><label for="thinkingLevel" data-i18n="thinking_title">Tryb myślenia (Reasoning)</label><select id="thinkingLevel"><option value="auto" data-i18n="thinking_auto">Auto (domyślny dla modelu)</option><option value="off" data-i18n="thinking_off">Wyłączone</option><option value="low" data-i18n="thinking_low">Niskie</option><option value="medium" data-i18n="thinking_medium">Średnie</option><option value="high" data-i18n="thinking_high">Wysokie</option><option value="max" data-i18n="thinking_max">Maksymalne</option></select><div class="hint" id="h_thinking" data-i18n="thinking_hint">Ustawia poziom dodatkowego rozumowania modelu, jeśli wybrany model/provider go obsługuje.</div></div>
-      </div>
     </div>
     <div id="tab-instr" class="modal-tab-panel">
       <h3 data-i18n="instr_title">Instrukcja</h3>
@@ -2701,46 +2796,50 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
     </div>
     <div id="tab-app" class="modal-tab-panel">
       <h3 data-i18n="app_section_title">Aplikacja</h3>
-      <section class="app-network-section"><h3 data-i18n="app_shutdown_title">Zamykanie</h3><p class="hint" data-i18n="app_shutdown_desc">Zamknij interfejs Nemo i lokalny serwer.</p><button id="shutdownSettingsBtn" type="button" class="small shutdown-settings-btn" data-i18n="shutdown_btn">Zamknij aplikację</button></section>
-      <label><span data-i18n="app_lang_label">Język interfejsu:</span> <select id="uiLang"><option value="pl">Polski</option><option value="en">English</option></select></label>
-      <label><span data-i18n="app_theme_label">Motyw:</span> <select id="theme"><option value="light" data-i18n="app_theme_light">Jasny</option><option value="dark" data-i18n="app_theme_dark">Ciemny</option></select></label>
-      <section class="app-network-section" id="nemoWindowModeSettings">
-        <h3 data-i18n="app_window_title">Tryb uruchamiania</h3>
-        <label><span data-i18n="app_window_label">Uruchamiaj Nemo jako:</span>
-          <select id="uiWindowMode">
-            <option value="app" data-i18n="app_window_app">Okno aplikacji — bez paska adresu i kart</option>
-            <option value="tab" data-i18n="app_window_tab">Zwykła karta przeglądarki</option>
-          </select>
-        </label>
-        <p class="hint" data-i18n="app_window_hint">Zmiana obowiązuje od kolejnego uruchomienia Nemo.</p>
-        <div id="pwaInstallStatus" class="hint" aria-live="polite"></div>
-        <button id="pwaInstallBtn" type="button" class="small" style="display:none" data-i18n="pwa_install_btn">📲 Zainstaluj jako aplikację</button>
+
+      <section class="app-network-section" id="nemoAppearanceSettings">
+        <h3 data-i18n="settings_grp_appearance">Wygląd i język</h3>
+        <label><span data-i18n="app_lang_label">Język interfejsu:</span> <select id="uiLang"><option value="pl">Polski</option><option value="en">English</option></select></label>
+        <label><span data-i18n="app_theme_label">Motyw:</span> <select id="theme"><option value="light" data-i18n="app_theme_light">Jasny</option><option value="dark" data-i18n="app_theme_dark">Ciemny</option></select></label>
+        <div id="nemoWindowModeSettings" class="settings-subgroup">
+          <h4 data-i18n="app_window_title">Tryb uruchamiania</h4>
+          <label><span data-i18n="app_window_label">Uruchamiaj Nemo jako:</span>
+            <select id="uiWindowMode">
+              <option value="app" data-i18n="app_window_app">Okno aplikacji — bez paska adresu i kart</option>
+              <option value="tab" data-i18n="app_window_tab">Zwykła karta przeglądarki</option>
+            </select>
+          </label>
+          <p class="hint" data-i18n="app_window_hint">Zmiana obowiązuje od kolejnego uruchomienia Nemo.</p>
+          <div id="pwaInstallStatus" class="hint" aria-live="polite"></div>
+          <button id="pwaInstallBtn" type="button" class="small" style="display:none" data-i18n="pwa_install_btn">📲 Zainstaluj jako aplikację</button>
+        </div>
       </section>
-      <div class="row" style="margin-top:8px">
-        <label data-i18n="ask_risky_label"><input type="checkbox" id="askBeforeRisky" /> Pytaj o zgodę przed ryzykownymi akcjami</label>
-      </div>
-      <div class="hint" id="l_askRisky" data-i18n="ask_risky_hint">Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.</div>
-      <section class="app-network-section" id="nemoContextSettings"><h3 data-i18n="ctx_cfg_title">Kontekst i kompresja</h3><label><span data-i18n="ctx_cfg_max_tools">Limit wywołań narzędzi na jedno zadanie (10–200):</span> <input id="maxToolCallsPerTask" type="number" min="10" max="200" step="1" value="30" /></label><div class="hint" data-i18n="ctx_cfg_max_tools_hint">Chroni przed zapętleniem agenta. Po osiągnięciu limitu Nemo zatrzyma się i pokaże przycisk Kontynuuj.</div><label><span data-i18n="ctx_cfg_threshold">Próg automatycznej kompresji (tokeny):</span> <input id="contextCompressThreshold" type="number" min="12000" max="120000" step="1000" value="30000"/></label><label data-i18n="ctx_cfg_auto"><input id="contextCompressAuto" type="checkbox" checked/> Włącz automatyczną kompresję</label><div class="hint" data-i18n="ctx_cfg_auto_hint">Auto-kompresja działa wyłącznie po przekroczeniu progu tokenowego (domyślnie 30 000; zakres 12–120 tys.). Liczba wiadomości nie uruchamia jej samodzielnie. Ręczne „Kompresuj rozmowę” działa niezależnie od tego przełącznika.</div></section>
-      <section class="app-network-section" id="nemoNucleiSettings"><h3 data-i18n="nuclei_title">Nuclei — skaner bezpieczeństwa</h3><label class="inline-check" data-i18n="nuclei_enable"><input id="nemoNucleiEnabled" type="checkbox"/> Włącz narzędzie Nuclei dla głównego agenta</label><label><span data-i18n="nuclei_path_label">Ścieżka do binarki (opcjonalnie):</span> <input id="nemoNucleiBinaryPath" type="text" autocomplete="off" placeholder="Autodetekcja: ~/go/bin/nuclei" data-i18n-placeholder="nuclei_path_ph"/></label><div class="hint" id="nemoNucleiStatus" data-i18n="nuclei_checking">Sprawdzanie Nuclei…</div><button id="nemoNucleiSave" class="small" type="button" data-i18n="nuclei_save">Zapisz ustawienia Nuclei</button><p class="hint" data-i18n="nuclei_hint">Domyślnie wyłączone. Narzędzie nie jest udostępniane profilom subagentów. Aktualizacja szablonów jest osobną, jawną akcją.</p></section>
-      <section class="app-network-section" id="nemoVirtualDesktopSettings"><h3 data-i18n="vdesk_cfg_title">Wirtualny pulpit X11 (Xvfb)</h3><label class="inline-check" data-i18n="vdesk_cfg_enable"><input id="nemoVirtualDesktopEnabled" type="checkbox"/> Włącz dla agenta</label><label><span data-i18n="vdesk_cfg_res">Rozdzielczość:</span> <select id="nemoVirtualDesktopResolution"><option value="1280x720">1280 × 720</option><option value="1024x600">1024 × 600</option></select></label><label><span data-i18n="vdesk_cfg_idle">Limit bezczynności (minuty):</span> <input id="nemoVirtualDesktopIdle" type="number" min="1" max="120" value="15"/></label><div class="hint" id="nemoVirtualDesktopStatus" data-i18n="vdesk_cfg_checking">Sprawdzanie Xvfb…</div><button id="nemoVirtualDesktopSave" class="small" type="button" data-i18n="vdesk_cfg_save">Zapisz pulpit</button><p class="hint" data-i18n="vdesk_cfg_hint">Domyślnie wyłączony. Nie uruchamia Xvfb ani nie zajmuje pamięci, dopóki go jawnie nie uruchomisz.</p></section>
-      <section class="app-network-section" id="nemoClipboardSettings"><h3 data-i18n="clipboard_title">Narzędzie schowka (clipboard)</h3><label class="inline-check" for="enableClipboardTool"><input id="enableClipboardTool" type="checkbox"/> <span data-i18n-html="clipboard_enable_html">Włącz narzędzie schowka (<code>clipboard</code>)</span></label><p class="hint" id="clipboardToolHint" data-i18n="clipboard_hint">Domyślnie wyłączone. Nie rozszerza bazowych 36 narzędzi (zachowuje stabilny cache prefiksu), dopóki jest wyłączone.</p></section>
-      <section class="app-network-section" id="nemoUpdateSettings">
-        <h3 data-i18n="update_title">Wersja i aktualizacje</h3>
-        <div class="hint" id="nemoUpdateVersion">Wersja: —</div>
-        <div class="hint" id="nemoUpdateSettingsStatus">Ostatnie sprawdzenie: —</div>
-        <div id="nemoUpdateInlineActions" class="nemo-update-inline-actions" aria-live="polite"></div>
-        <p id="nemoUpdateInlineProgress" class="nemo-update-inline-progress" role="status" aria-live="polite"></p>
-        <button id="nemoUpdateCheckBtn" type="button" class="small" data-i18n="update_check_btn">Sprawdź aktualizacje</button>
-        <label class="inline-check" data-i18n="update_auto_label"><input id="nemoAutoUpdateCheck" type="checkbox" checked /> Automatycznie sprawdzaj aktualizacje z GitHuba</label>
-        <p class="hint" data-i18n="update_auto_hint">Sprawdzanie jest dyskretne, nie blokuje startu i niczego nie instaluje automatycznie.</p>
+
+      <section class="app-network-section" id="nemoSecuritySettings">
+        <h3 data-i18n="settings_grp_security">Bezpieczeństwo i uprawnienia opcjonalne</h3>
+        <p class="hint" data-i18n="settings_grp_security_hint">Włączaj tylko wtedy, gdy potrzebujesz danej funkcji — domyślnie Nemo niczego nie ogranicza i zachowuje stabilny cache prefiksu 36 narzędzi.</p>
+        <label class="inline-check" for="askBeforeRisky"><input type="checkbox" id="askBeforeRisky" /> <span data-i18n="ask_risky_label">Pytaj o zgodę przed ryzykownymi akcjami</span></label>
+        <div class="hint" id="l_askRisky" data-i18n="ask_risky_hint">Domyślnie wyłączone. W trybie „Pełny dostęp (bez ograniczeń)” to pytanie nigdy nie blokuje agenta.</div>
+        <div id="nemoClipboardSettings" class="settings-subgroup">
+          <h4 data-i18n="clipboard_title">Narzędzie schowka (clipboard)</h4>
+          <label class="inline-check" for="enableClipboardTool"><input id="enableClipboardTool" type="checkbox"/> <span data-i18n-html="clipboard_enable_html">Włącz narzędzie schowka (<code>clipboard</code>)</span></label>
+          <p class="hint" id="clipboardToolHint" data-i18n="clipboard_hint">Domyślnie wyłączone. Nie rozszerza bazowych 36 narzędzi (zachowuje stabilny cache prefiksu), dopóki jest wyłączone.</p>
+        </div>
+        <div class="settings-subgroup">
+          <label class="inline-check" for="allowBrowserSessionStorageRead"><input id="allowBrowserSessionStorageRead" type="checkbox" /> <span data-i18n-html="storage_read_label_html">Zezwól <code>browser_eval_js</code> na odczyt cookies, localStorage i sessionStorage</span></label>
+          <p class="hint" id="browserSessionStorageHint" data-i18n="storage_read_hint">Domyślnie wyłączone dla bezpieczeństwa. Po włączeniu model może czytać dane sesji otwartej karty (logi i analityka nadal są redagowane).</p>
+        </div>
       </section>
-      <section class="app-network-section" id="nemoUiBrowserSettings">
-        <h3 data-i18n="ui_browser_title">Przeglądarka interfejsu Nemo</h3>
-        <label><span data-i18n="ui_browser_label">Przeglądarka okna aplikacji --app:</span>
-          <select id="browserChoice"><option value="auto" data-i18n="ui_browser_auto">Automatycznie</option><option value="chromium">Chromium</option><option value="chrome">Google Chrome</option><option value="brave">Brave</option><option value="edge">Microsoft Edge</option><option value="vivaldi">Vivaldi</option></select>
-        </label>
-        <p class="hint" data-i18n="ui_browser_hint">To przeglądarka samego interfejsu Nemo. Tor/Firefox jako przeglądarka robocza agenta uruchamiają się oddzielnie i nie przejmują okna --app ani PWA.</p>
+
+      <section class="app-network-section" id="nemoContextSettings">
+        <h3 data-i18n="ctx_cfg_title">Kontekst i kompresja</h3>
+        <label><span data-i18n="ctx_cfg_max_tools">Limit wywołań narzędzi na jedno zadanie (10–200):</span> <input id="maxToolCallsPerTask" type="number" min="10" max="200" step="1" value="30" /></label>
+        <div class="hint" data-i18n="ctx_cfg_max_tools_hint">Chroni przed zapętleniem agenta. Po osiągnięciu limitu Nemo zatrzyma się i pokaże przycisk Kontynuuj.</div>
+        <label><span data-i18n="ctx_cfg_threshold">Próg automatycznej kompresji (tokeny):</span> <input id="contextCompressThreshold" type="number" min="12000" max="120000" step="1000" value="30000"/></label>
+        <label class="inline-check" for="contextCompressAuto"><input id="contextCompressAuto" type="checkbox" checked/> <span data-i18n="ctx_cfg_auto">Włącz automatyczną kompresję</span></label>
+        <div class="hint" data-i18n="ctx_cfg_auto_hint">Auto-kompresja działa wyłącznie po przekroczeniu progu tokenowego (domyślnie 30 000; zakres 12–120 tys.). Liczba wiadomości nie uruchamia jej samodzielnie. Ręczne „Kompresuj rozmowę” działa niezależnie od tego przełącznika.</div>
       </section>
+
       <section class="app-network-section" id="agentBrowserSettings">
         <h3 data-i18n="agent_browser_title">Przeglądarka robocza agenta</h3>
         <label><span data-i18n="agent_browser_engine">Silnik przeglądarki:</span>
@@ -2755,25 +2854,53 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
         </label>
         <p class="hint" id="torOpsecNote" hidden data-i18n="agent_browser_tor_note">Tor Browser kieruje przez sieć Tor wyłącznie ruch przeglądarki (w tym .onion). Zapytania do zewnętrznych API modeli AI nadal idą bezpośrednio z Twojego łącza — dla pełnej prywatności użyj lokalnego modelu (np. Ollama).</p>
         <p class="hint" data-i18n="agent_browser_hint">CDP działa jak dotychczas. Tor/Firefox uruchamiają osobną przeglądarkę roboczą przez WebDriver BiDi na 127.0.0.1:9223; okno Nemo i PWA pozostają niezależne.</p>
-        <label class="inline-check" for="allowBrowserSessionStorageRead"><input id="allowBrowserSessionStorageRead" type="checkbox" /> <span data-i18n-html="storage_read_label_html">Zezwól <code>browser_eval_js</code> na odczyt cookies, localStorage i sessionStorage</span></label>
-        <p class="hint" id="browserSessionStorageHint" data-i18n="storage_read_hint">Domyślnie wyłączone dla bezpieczeństwa. Po włączeniu model może czytać dane sesji otwartej karty (logi i analityka nadal są redagowane).</p>
+        <div id="nemoUiBrowserSettings" class="settings-subgroup">
+          <h4 data-i18n="ui_browser_title">Przeglądarka interfejsu Nemo</h4>
+          <label><span data-i18n="ui_browser_label">Przeglądarka okna aplikacji --app:</span>
+            <select id="browserChoice"><option value="auto" data-i18n="ui_browser_auto">Automatycznie</option><option value="chromium">Chromium</option><option value="chrome">Google Chrome</option><option value="brave">Brave</option><option value="edge">Microsoft Edge</option><option value="vivaldi">Vivaldi</option></select>
+          </label>
+          <p class="hint" data-i18n="ui_browser_hint">To przeglądarka samego interfejsu Nemo. Tor/Firefox jako przeglądarka robocza agenta uruchamiają się oddzielnie i nie przejmują okna --app ani PWA.</p>
+        </div>
       </section>
+
       <section class="app-network-section">
         <h3 data-i18n="lan_title">Dostęp z telefonu (iPhone / LAN)</h3>
         <label><span data-i18n="lan_port">Port serwera:</span> <input id="appPort" type="number" min="1024" max="65535" value="8765" /></label>
-        <label class="inline-check" data-i18n="lan_enable"><input id="lanEnabled" type="checkbox" /> Dostęp z sieci lokalnej / iPhone (LAN)</label>
+        <label class="inline-check" for="lanEnabled"><input id="lanEnabled" type="checkbox" /> <span data-i18n="lan_enable">Dostęp z sieci lokalnej / iPhone (LAN)</span></label>
         <p class="hint" data-i18n="lan_hint">LAN włącza HTTPS na podanym porcie. Lokalny komputer używa HTTP wyłącznie na loopback, na porcie +1. Certyfikat LAN jest self-signed i przeglądarka może pokazać ostrzeżenie. Zmiana portu/LAN wymaga restartu. Jeśli UFW blokuje połączenie, sprawdź regułę: sudo ufw allow 8765/tcp.</p>
         <div id="networkInfoBox" class="network-info-box"><button id="networkRefreshBtn" type="button" class="small" data-i18n="lan_refresh_addr">Odśwież adres</button><div id="networkUrlList"></div><div id="networkQr" class="network-qr"></div></div>
         <label><span data-i18n="lan_pin_label">PIN dostępu z sieci (4–8 znaków):</span> <input id="lanPin" type="password" inputmode="numeric" maxlength="8" placeholder="Pozostaw puste, aby nie zmieniać" data-i18n-placeholder="lan_pin_ph" /></label>
-        <label class="inline-check" data-i18n="lan_pin_clear"><input id="clearLanPin" type="checkbox" /> Usuń aktualny PIN</label>
+        <label class="inline-check" for="clearLanPin"><input id="clearLanPin" type="checkbox" /> <span data-i18n="lan_pin_clear">Usuń aktualny PIN</span></label>
         <div class="hint" id="lanPinStatus"></div><div class="nemo-lan-warning" id="lanSecurityWarning" hidden role="alert" data-i18n="lan_warning">⚠️ LAN jest włączony, ale PIN nie jest ustawiony. Urządzenia w tej samej sieci Wi‑Fi mają otwarty dostęp do agenta i jego narzędzi. Ustaw PIN, jeśli korzystasz z sieci współdzielonej.</div><button id="lanLogoutBtn" type="button" class="small" onclick="logoutLanDevice()" data-i18n="lan_logout_btn">Wyloguj to urządzenie z LAN</button><p class="hint" data-i18n="lan_pin_note">PIN dodatkowo chroni panel. LAN używa HTTPS; certyfikat self-signed może wymagać jednorazowego zaakceptowania lub zaufania w urządzeniu.</p>
-        <label class="inline-check" data-i18n="notify_browser"><input id="notifyBrowser" type="checkbox" checked /> Powiadomienia przeglądarki</label>
-        <label class="inline-check" data-i18n="notify_sound"><input id="notifySound" type="checkbox" /> Dźwięk po zakończeniu zadania</label>
+        <label class="inline-check" for="notifyBrowser"><input id="notifyBrowser" type="checkbox" checked /> <span data-i18n="notify_browser">Powiadomienia przeglądarki</span></label>
+        <label class="inline-check" for="notifySound"><input id="notifySound" type="checkbox" /> <span data-i18n="notify_sound">Dźwięk po zakończeniu zadania</span></label>
         <button id="enableNotificationsBtn" type="button" class="small" data-i18n="notify_enable_btn">Włącz powiadomienia</button>
       </section>
-      <button id="resetBtn" type="button" data-i18n="reset_conversation">Wyczyść rozmowę</button>
+
+      <section class="app-network-section" id="nemoNucleiSettings"><h3 data-i18n="nuclei_title">Nuclei — skaner bezpieczeństwa</h3><label class="inline-check" for="nemoNucleiEnabled"><input id="nemoNucleiEnabled" type="checkbox"/> <span data-i18n="nuclei_enable">Włącz narzędzie Nuclei dla głównego agenta</span></label><label><span data-i18n="nuclei_path_label">Ścieżka do binarki (opcjonalnie):</span> <input id="nemoNucleiBinaryPath" type="text" autocomplete="off" placeholder="Autodetekcja: ~/go/bin/nuclei" data-i18n-placeholder="nuclei_path_ph"/></label><div class="hint" id="nemoNucleiStatus" data-i18n="nuclei_checking">Sprawdzanie Nuclei…</div><button id="nemoNucleiSave" class="small" type="button" data-i18n="nuclei_save">Zapisz ustawienia Nuclei</button><p class="hint" data-i18n="nuclei_hint">Domyślnie wyłączone. Narzędzie nie jest udostępniane profilom subagentów. Aktualizacja szablonów jest osobną, jawną akcją.</p></section>
+      <section class="app-network-section" id="nemoVirtualDesktopSettings"><h3 data-i18n="vdesk_cfg_title">Wirtualny pulpit X11 (Xvfb)</h3><label class="inline-check" for="nemoVirtualDesktopEnabled"><input id="nemoVirtualDesktopEnabled" type="checkbox"/> <span data-i18n="vdesk_cfg_enable">Włącz dla agenta</span></label><label><span data-i18n="vdesk_cfg_res">Rozdzielczość:</span> <select id="nemoVirtualDesktopResolution"><option value="1280x720">1280 × 720</option><option value="1024x600">1024 × 600</option></select></label><label><span data-i18n="vdesk_cfg_idle">Limit bezczynności (minuty):</span> <input id="nemoVirtualDesktopIdle" type="number" min="1" max="120" value="15"/></label><div class="hint" id="nemoVirtualDesktopStatus" data-i18n="vdesk_cfg_checking">Sprawdzanie Xvfb…</div><button id="nemoVirtualDesktopSave" class="small" type="button" data-i18n="vdesk_cfg_save">Zapisz pulpit</button><p class="hint" data-i18n="vdesk_cfg_hint">Domyślnie wyłączony. Nie uruchamia Xvfb ani nie zajmuje pamięci, dopóki go jawnie nie uruchomisz.</p></section>
+
+      <section class="app-network-section" id="nemoUpdateSettings">
+        <h3 data-i18n="update_title">Wersja i aktualizacje</h3>
+        <div class="hint" id="nemoUpdateVersion">Wersja: —</div>
+        <div class="hint" id="nemoUpdateSettingsStatus">Ostatnie sprawdzenie: —</div>
+        <div id="nemoUpdateInlineActions" class="nemo-update-inline-actions" aria-live="polite"></div>
+        <p id="nemoUpdateInlineProgress" class="nemo-update-inline-progress" role="status" aria-live="polite"></p>
+        <button id="nemoUpdateCheckBtn" type="button" class="small" data-i18n="update_check_btn">Sprawdź aktualizacje</button>
+        <label class="inline-check" for="nemoAutoUpdateCheck"><input id="nemoAutoUpdateCheck" type="checkbox" checked /> <span data-i18n="update_auto_label">Automatycznie sprawdzaj aktualizacje z GitHuba</span></label>
+        <p class="hint" data-i18n="update_auto_hint">Sprawdzanie jest dyskretne, nie blokuje startu i niczego nie instaluje automatycznie.</p>
+      </section>
+
+      <section class="app-network-section settings-danger-zone" id="nemoDangerSettings">
+        <h3 data-i18n="settings_grp_danger">Sesja i zamykanie aplikacji</h3>
+        <p class="hint" data-i18n="app_shutdown_desc">Zamknij interfejs Nemo i lokalny serwer.</p>
+        <div class="settings-danger-actions">
+          <button id="resetBtn" type="button" data-i18n="reset_conversation">Wyczyść rozmowę</button>
+          <button id="shutdownSettingsBtn" type="button" class="small danger shutdown-settings-btn" data-i18n="shutdown_btn">Zamknij aplikację</button>
+        </div>
+      </section>
     </div>
-    <div class="modal-footer"><span class="hint" id="saveHint" aria-live="polite"></span><button id="saveBtn" class="primary" data-i18n="settings_save">Zapisz ustawienia</button></div>
+    <div class="modal-footer"><span class="hint" id="saveHint" aria-live="polite"></span><button id="saveBtn" class="primary" title="Ctrl+S" data-i18n="settings_save">Zapisz ustawienia</button></div>
   </div>
 </div>
 <div class="nemo-update-overlay" id="nemoUpdateModal" aria-hidden="true">

@@ -38,7 +38,15 @@
   if(el('analyticsViewBtn')){el('analyticsViewBtn').setAttribute('data-i18n','view_analytics');el('analyticsViewBtn').textContent=nt('view_analytics','Analityka');}
   move(r.model,shell.querySelector('#nemoModelMount'));move(r.status,shell.querySelector('#nemoStatusMount'));move(r.environment,shell.querySelector('#nemoEnvironmentMount'));move(r.timer,shell.querySelector('#nemoTimerMount'));move(r.takeover,shell.querySelector('#nemoTakeoverMount'));move(r.preview,shell.querySelector('#nemoPreviewMount'));move(r.settings,shell.querySelector('#nemoSettingsMount'));
   if(r.search||r.sessions){const dd=el('nemoSessionDropdown');move(r.newSession,dd);move(r.search,dd);move(r.sessions,dd);shell.querySelector('.nemo-brand-pill').appendChild(el('nemoSessionBackdrop'));shell.querySelector('.nemo-brand-pill').appendChild(dd);}
-  if(r.shutdown){const b=document.createElement('button');b.id='nemoShutdownQuick';b.type='button';b.className='nemo-icon-action';b.title=nt('shutdown_btn','Zamknij aplikację');b.setAttribute('aria-label',nt('shutdown_btn','Zamknij aplikację'));b.setAttribute('data-i18n-title','shutdown_btn');b.setAttribute('data-i18n-aria-label','shutdown_btn');b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M6.2 5.8a8 8 0 1 0 11.6 0"/></svg>';shell.querySelector('#nemoSettingsMount').appendChild(b);b.addEventListener('click',()=>r.shutdown.click());}
+  const settingsMount=shell.querySelector('#nemoSettingsMount');
+  if(settingsMount&&!el('nemoQuickControlsBtn')){
+   const qBtn=document.createElement('button');qBtn.id='nemoQuickControlsBtn';qBtn.type='button';qBtn.className='nemo-icon-action nemo-quick-controls-btn';
+   qBtn.setAttribute('aria-expanded','false');qBtn.setAttribute('aria-controls','nemoQuickControlsPopover');
+   qBtn.setAttribute('aria-label',nt('quick_controls_btn','Szybkie ustawienia'));qBtn.setAttribute('data-i18n-aria-label','quick_controls_btn');
+   qBtn.title=nt('quick_controls_title','Szybkie ustawienia (PL/EN, zgody, schowek, filtr domen)');qBtn.setAttribute('data-i18n-title','quick_controls_title');
+   qBtn.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg><i id="nemoQuickControlsDot" class="nemo-qc-dot" hidden aria-hidden="true"></i>';
+   settingsMount.insertBefore(qBtn,r.settings||null);
+  }
   const mission=document.createElement('section');mission.id='nemoMissionStage';mission.className='nemo-mission-stage';
   mission.innerHTML=[
    '<div class="nemo-mission-card"><div class="nemo-orbital-core"><svg viewBox="0 0 112 112" aria-hidden="true"><circle cx="56" cy="56" r="53"/><circle cx="56" cy="56" r="45"/><circle cx="56" cy="56" r="38"/></svg><img src="/static/nemo-mask-logo.jpg" alt="Anonymous mask"></div>',
@@ -71,13 +79,20 @@
    if(existingSubagents&&destination&&existingSubagents.parentElement!==destination){move(existingSubagents,destination);existingSubagents.hidden=false;}
   };
   const refreshSubagentOverview=()=>{const list=el('nemo-preview-subagent-list'),count=el('nemo-preview-active-count'),dest=el('nemoOrchestrationBranches');if(dest){dest.replaceChildren();const entries=list?[...list.children].filter(n=>n.textContent.trim()):[];if(!entries.length){const p=document.createElement('p');p.textContent=nt('subagents_none_active','Brak aktywnych subagentów.');dest.appendChild(p);}else entries.forEach((entry,i)=>{const row=document.createElement('div');row.className='nemo-orchestration-node';row.textContent='├─ '+(entry.textContent.trim().slice(0,110)||('Subagent '+(i+1)));dest.appendChild(row);});}if(el('nemoSubagentLiveCount'))el('nemoSubagentLiveCount').textContent=count?.textContent||String(list?.children.length||0);};
-  const closeSpecial=()=>{previewSubagents();main.classList.remove('spatial-special-open');subView.hidden=true;automationsView.hidden=true;[mission,el('nemo-output-heading'),chat,el('nemoBrowserStrip'),composer].filter(Boolean).forEach(n=>n.hidden=false);if(analyticsView)analyticsView.hidden=true;};
-  const openSpecial=view=>{main.classList.remove('analytics-open');main.classList.add('spatial-special-open');[mission,el('nemo-output-heading'),chat,el('nemoBrowserStrip'),composer].filter(Boolean).forEach(n=>n.hidden=true);if(analyticsView)analyticsView.hidden=true;subView.hidden=view!=='subagents';automationsView.hidden=view!=='automations';if(view==='subagents'){pageSubagents();refreshSubagentOverview();}else previewSubagents();if(view==='automations')window.NemoAutomations?.open();};
+  const syncSpecialNavActive=active=>{
+   const map={chat:'chatViewBtn',analytics:'analyticsViewBtn',subagents:'nemoSubagentsNavBtn',automations:'nemoAutomationsNavBtn'};
+   Object.entries(map).forEach(([k,id])=>{const b=el(id);if(!b)return;const on=k===active;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));});
+  };
+  const closeSpecial=(nextView)=>{previewSubagents();main.classList.remove('spatial-special-open');subView.hidden=true;automationsView.hidden=true;[mission,el('nemo-output-heading'),chat,el('nemoBrowserStrip'),composer].filter(Boolean).forEach(n=>n.hidden=false);if(analyticsView)analyticsView.hidden=true;if(nextView==='analytics'||nextView==='chat')syncSpecialNavActive(nextView);};
+  const openSpecial=view=>{main.classList.remove('analytics-open');main.classList.add('spatial-special-open');[mission,el('nemo-output-heading'),chat,el('nemoBrowserStrip'),composer].filter(Boolean).forEach(n=>n.hidden=true);if(analyticsView)analyticsView.hidden=true;subView.hidden=view!=='subagents';automationsView.hidden=view!=='automations';syncSpecialNavActive(view);if(view==='subagents'){pageSubagents();refreshSubagentOverview();}else previewSubagents();if(view==='automations')window.NemoAutomations?.open();};
   document.querySelectorAll('[data-preview-tab]').forEach(button=>button.addEventListener('click',previewSubagents,{capture:true}));
   el('nemoSubagentsNavBtn')?.addEventListener('click',()=>openSpecial('subagents'));
   el('nemoAutomationsNavBtn')?.addEventListener('click',()=>openSpecial('automations'));
-  [el('chatViewBtn'),el('analyticsViewBtn'),el('newSessionBtn')].filter(Boolean).forEach(b=>b.addEventListener('click',closeSpecial));
-  el('sessionsList')?.addEventListener('click',closeSpecial);
+  el('chatViewBtn')?.addEventListener('click',()=>closeSpecial('chat'));
+  el('analyticsViewBtn')?.addEventListener('click',()=>closeSpecial('analytics'));
+  el('newSessionBtn')?.addEventListener('click',()=>closeSpecial('chat'));
+  el('sessionsList')?.addEventListener('click',()=>closeSpecial('chat'));
+  syncSpecialNavActive('chat');
   const subObserver=new MutationObserver(refreshSubagentOverview);if(el('nemo-preview-subagent-list'))subObserver.observe(el('nemo-preview-subagent-list'),{childList:true,subtree:true,characterData:true});
 
   const welcome=el('welcomeScreen');if(welcome&&!chat.querySelector('.msg'))welcome.style.display='flex';
@@ -92,7 +107,14 @@
     if(options){options.setAttribute('aria-controls','nemoOptionsPanel');options.setAttribute('aria-expanded','false');options.textContent=nt('options_btn_thinking','Opcje · Myślenie');composer.insertBefore(options,sheet);}
    }
    const strip=document.createElement('section');strip.id='nemoBrowserStrip';strip.className='nemo-browser-strip';strip.innerHTML='<div class="nemo-browser-left"><span class="material-symbols-outlined">language</span><div><strong id="nemoBrowserEngine" data-i18n="preview_browser_strip_title">Przeglądarka robocza</strong><small id="nemoBrowserState" data-i18n="preview_browser_strip_checking">Stan połączenia: sprawdzanie</small></div><span class="nemo-pill-separator"></span><span class="material-symbols-outlined">lock</span><span id="nemoBrowserAddress" data-i18n="preview_no_page">Brak aktywnej strony</span></div><button type="button" id="nemoBrowserOpenBtn"><span class="material-symbols-outlined">open_in_full</span> <span data-i18n="preview_btn_title">Podgląd przeglądarki</span></button>';main.insertBefore(strip,composer);
-   const tools=document.querySelector('.composer-tools-row');if(tools){const access=tools.querySelector('.topbar-select-label');if(access)access.classList.add('nemo-dock-access');const extra=document.createElement('span');extra.className='nemo-dock-token-readout';extra.innerHTML='<span class="material-symbols-outlined">memory</span><span id="nemoDockTokenText" data-i18n="ctx_local_label">KONTEKST LOKALNY</span>';tools.appendChild(extra);}}
+   const tools=document.querySelector('.composer-tools-row');if(tools){const access=tools.querySelector('.topbar-select-label');if(access)access.classList.add('nemo-dock-access');const extra=document.createElement('span');extra.className='nemo-dock-token-readout';extra.innerHTML='<span class="material-symbols-outlined">memory</span><span id="nemoDockTokenText" data-i18n="ctx_local_label">KONTEKST LOKALNY</span>';tools.appendChild(extra);
+    if(!el('nemoSiteFilterBadge')){
+     const sfBadge=document.createElement('button');sfBadge.id='nemoSiteFilterBadge';sfBadge.type='button';sfBadge.className='nemo-site-filter-badge';sfBadge.hidden=true;
+     sfBadge.setAttribute('data-i18n-title','site_filter_badge_title');sfBadge.title=nt('site_filter_badge_title','Aktywny filtr domen — kliknij, aby zmienić');
+     sfBadge.addEventListener('click',()=>window.openSettings?.('site-filter'));
+     tools.appendChild(sfBadge);
+    }
+   }}
   const nav=el('nemoModeMount')?.parentElement,subBtn=el('nemoSubagentsNavBtn'),autoBtn=el('nemoAutomationsNavBtn'),analyticsBtn=el('analyticsViewBtn');if(nav&&subBtn&&analyticsBtn)nav.insertBefore(analyticsBtn,autoBtn);if(subBtn)subBtn.innerHTML='<span data-i18n="view_subagents">'+nt('view_subagents','Subagenci')+'</span><span id="nemoSubagentCount">0</span>';if(autoBtn){autoBtn.setAttribute('data-i18n','view_automations');autoBtn.textContent=nt('view_automations','Automatyzacje');}
   const trigger=el('nemoSessionTrigger'),dd=el('nemoSessionDropdown'),sessionBackdrop=el('nemoSessionBackdrop');
   const closeSessions=(restore=true)=>{if(!dd)return;dd.hidden=true;sessionBackdrop.hidden=true;shell.classList.remove('nemo-sessions-open');trigger?.setAttribute('aria-expanded','false');if(restore)trigger?.focus();};
@@ -104,13 +126,121 @@
   el('newSessionBtn')?.addEventListener('click',()=>closeSessions());
   document.addEventListener('click',e=>{if(!e.target.closest('.nemo-brand-pill')&&!dd?.hidden)closeSessions(false);});
   const options=el('mobileOptionsBtn'),optionsPanel=el('nemoOptionsPanel');
+  const syncOptionsPanelOffset=()=>{
+   if(!optionsPanel||!composer||!composer.classList.contains('nemo-options-open'))return;
+   const rect=composer.getBoundingClientRect();
+   const vh=window.innerHeight||document.documentElement.clientHeight||0;
+   const gap=8;
+   const bottomPx=Math.max(gap,Math.round(vh-rect.top+gap));
+   const maxH=Math.max(120,Math.round(rect.top-gap-56));
+   optionsPanel.style.bottom=bottomPx+'px';
+   optionsPanel.style.maxHeight=Math.min(340,maxH)+'px';
+  };
   const closeOptions=(restore=true)=>{composer?.classList.remove('nemo-options-open');options?.setAttribute('aria-expanded','false');if(restore)options?.focus();};
-  options?.addEventListener('click',()=>{const open=!composer.classList.contains('nemo-options-open');composer.classList.toggle('nemo-options-open',open);options.setAttribute('aria-expanded',String(open));if(open)el('nemoOptionsClose')?.focus();});
+  options?.addEventListener('click',()=>{const open=!composer.classList.contains('nemo-options-open');composer.classList.toggle('nemo-options-open',open);options.setAttribute('aria-expanded',String(open));if(open){syncOptionsPanelOffset();el('nemoOptionsClose')?.focus();}});
   el('nemoOptionsClose')?.addEventListener('click',()=>closeOptions());
   document.addEventListener('pointerdown',e=>{if(composer?.classList.contains('nemo-options-open')&&!e.target.closest('#nemoOptionsPanel')&&!e.target.closest('#mobileOptionsBtn'))closeOptions(false);});
+  if(typeof ResizeObserver!=='undefined'&&composer){new ResizeObserver(()=>syncOptionsPanelOffset()).observe(composer);}
+  window.addEventListener('resize',syncOptionsPanelOffset,{passive:true});
   const syncThinkingLabel=()=>{const q=el('thinkingQuickLevel'),label=options;if(q&&label){const names={off:nt('thinking_short_off','Wył.'),auto:'Auto',low:nt('thinking_low','Niskie'),medium:nt('thinking_medium','Średnie'),high:nt('thinking_high','Wysokie'),max:nt('thinking_short_max','Maks.')};label.textContent=nt('options_btn_prefix','Opcje • ')+(names[q.value]||q.value);}};
   el('thinkingQuickLevel')?.addEventListener('change',syncThinkingLabel);el('thinkingLevel')?.addEventListener('change',syncThinkingLabel);syncThinkingLabel();
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(dd&&!dd.hidden){e.preventDefault();closeSessions();}else if(composer?.classList.contains('nemo-options-open')){e.preventDefault();closeOptions();}}});
+
+  /* Quick Controls portalled popover — 1-click access to frequent settings, synced bidirectionally with /api/settings */
+  const qcBtn=el('nemoQuickControlsBtn');
+  let qcPop=el('nemoQuickControlsPopover');
+  if(!qcPop){
+   qcPop=document.createElement('section');
+   qcPop.id='nemoQuickControlsPopover';qcPop.className='nemo-quick-popover';qcPop.hidden=true;
+   qcPop.setAttribute('role','dialog');qcPop.setAttribute('aria-modal','false');
+   qcPop.setAttribute('aria-label',nt('quick_controls_btn','Szybkie ustawienia'));qcPop.setAttribute('data-i18n-aria-label','quick_controls_btn');
+   qcPop.innerHTML=[
+    '<div class="nemo-qc-head"><strong data-i18n="quick_controls_btn">Szybkie ustawienia</strong><button id="nemoQuickControlsClose" type="button" aria-label="Zamknij szybkie ustawienia" data-i18n-aria-label="quick_controls_close">×</button></div>',
+    '<div class="nemo-qc-row"><span data-i18n="quick_controls_lang">Język interfejsu</span><button id="nemoQuickLangBtn" type="button" class="small nemo-qc-lang-btn">PL → EN</button></div>',
+    '<label class="nemo-qc-toggle" for="nemoQuickSubagents"><span data-i18n="quick_controls_subagents">Subagenci (delegacja)</span><input id="nemoQuickSubagents" type="checkbox" /></label>',
+    '<label class="nemo-qc-toggle" for="nemoQuickAskRisky"><span data-i18n="quick_controls_ask_risky">Pytaj przed ryzykownymi akcjami</span><input id="nemoQuickAskRisky" type="checkbox" /></label>',
+    '<label class="nemo-qc-toggle" for="nemoQuickClipboard"><span><span data-i18n="quick_controls_clipboard">Narzędzie schowka (clipboard)</span><small data-i18n="quick_controls_clipboard_note">Opt-in — zmienia prefiks narzędzi (cache KV)</small></span><input id="nemoQuickClipboard" type="checkbox" /></label>',
+    '<label class="nemo-qc-toggle" for="nemoQuickStorageRead"><span data-i18n="quick_controls_storage">Odczyt cookies/storage (eval_js)</span><input id="nemoQuickStorageRead" type="checkbox" /></label>',
+    '<div class="nemo-qc-row nemo-qc-filter-row"><div><span data-i18n="quick_controls_site_filter">Filtr domen</span><small id="nemoQuickSiteFilterStatus"></small></div><button id="nemoQuickSiteFilterEdit" type="button" class="small" data-i18n="quick_controls_filter_edit">Konfiguruj…</button></div>',
+    '<div class="nemo-qc-foot"><button id="nemoQuickOpenSettings" type="button" class="small primary" data-i18n="quick_controls_open_settings">Wszystkie ustawienia…</button></div>'
+   ].join('');
+   document.body.appendChild(qcPop);
+  }
+  const syncQuickControls=()=>{
+   const curLang=(window.nemoGetLang?window.nemoGetLang():'pl');
+   const langBtn=el('nemoQuickLangBtn');
+   if(langBtn)langBtn.textContent=curLang==='en'?'EN → PL':'PL → EN';
+   const syncBox=(qid,sid)=>{const q=el(qid),s=el(sid);if(q&&s)q.checked=!!s.checked;};
+   syncBox('nemoQuickSubagents','subagentsEnabled');
+   syncBox('nemoQuickAskRisky','askBeforeRisky');
+   syncBox('nemoQuickClipboard','enableClipboardTool');
+   syncBox('nemoQuickStorageRead','allowBrowserSessionStorageRead');
+   const sfMode=el('siteFilterMode')?.value||'off';
+   const sfDomains=(el('siteFilterDomains')?.value||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+   const sfCount=sfDomains.length;
+   const sfLabel=sfMode==='blacklist'?nt('quick_controls_filter_blacklist',{n:sfCount},'Czarna lista ('+sfCount+')'):(sfMode==='whitelist'?nt('quick_controls_filter_whitelist',{n:sfCount},'Biała lista ('+sfCount+')'):nt('quick_controls_filter_off','Wyłączony'));
+   const sfEl=el('nemoQuickSiteFilterStatus');if(sfEl)sfEl.textContent=sfLabel;
+   const sfBadge=el('nemoSiteFilterBadge');
+   if(sfBadge){
+    const active=sfMode==='blacklist'||sfMode==='whitelist';
+    sfBadge.hidden=!active;
+    if(active){
+     const modeTxt=sfMode==='blacklist'?nt('site_filter_badge_blacklist',{n:sfCount},'Czarna lista ('+sfCount+')'):nt('site_filter_badge_whitelist',{n:sfCount},'Biała lista ('+sfCount+')');
+     sfBadge.textContent=nt('site_filter_active_badge',{mode:modeTxt},'Filtr: '+modeTxt);
+     sfBadge.classList.toggle('is-whitelist',sfMode==='whitelist');
+    }
+   }
+   const dot=el('nemoQuickControlsDot');
+   if(dot){
+    const clipOn=!!el('enableClipboardTool')?.checked;
+    const storOn=!!el('allowBrowserSessionStorageRead')?.checked;
+    const filterOn=sfMode==='blacklist'||sfMode==='whitelist';
+    dot.hidden=!(clipOn||storOn||filterOn);
+   }
+  };
+  const placeQuickPopover=()=>{
+   if(!qcPop||qcPop.hidden||!qcBtn)return;
+   const r=qcBtn.getBoundingClientRect(),vw=window.innerWidth||document.documentElement.clientWidth,vh=window.innerHeight||document.documentElement.clientHeight;
+   const width=Math.min(340,Math.max(240,vw-16));
+   qcPop.style.width=width+'px';
+   const left=Math.max(8,Math.min(vw-width-8,r.right-width));
+   const top=Math.max(8,Math.min(vh-qcPop.offsetHeight-8,r.bottom+8));
+   qcPop.style.left=left+'px';qcPop.style.top=top+'px';
+  };
+  const closeQuickControls=(restore=false)=>{if(!qcPop||qcPop.hidden)return;qcPop.hidden=true;qcBtn?.setAttribute('aria-expanded','false');if(restore)qcBtn?.focus();};
+  const openQuickControls=()=>{if(!qcPop)return;syncQuickControls();qcPop.hidden=false;qcBtn?.setAttribute('aria-expanded','true');placeQuickPopover();el('nemoQuickControlsClose')?.focus();};
+  qcBtn?.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();qcPop.hidden?openQuickControls():closeQuickControls(false);});
+  el('nemoQuickControlsClose')?.addEventListener('click',()=>closeQuickControls(true));
+  document.addEventListener('pointerdown',e=>{if(qcPop&&!qcPop.hidden&&!qcPop.contains(e.target)&&!qcBtn?.contains(e.target))closeQuickControls(false);});
+  window.addEventListener('resize',placeQuickPopover,{passive:true});
+  el('nemoQuickLangBtn')?.addEventListener('click',async()=>{
+   const cur=window.nemoGetLang?window.nemoGetLang():'pl';
+   const next=cur==='en'?'pl':'en';
+   if(window.nemoSetQuickLanguage)await window.nemoSetQuickLanguage(next);
+   else{const s=el('uiLang');if(s){s.value=next;s.dispatchEvent(new Event('change',{bubbles:true}));}}
+   syncQuickControls();
+  });
+  [['nemoQuickSubagents','subagents_enabled','subagentsEnabled','quick_controls_subagents'],
+   ['nemoQuickAskRisky','ask_before_risky','askBeforeRisky','quick_controls_ask_risky'],
+   ['nemoQuickClipboard','enable_clipboard_tool','enableClipboardTool','quick_controls_clipboard'],
+   ['nemoQuickStorageRead','allow_browser_session_storage_read','allowBrowserSessionStorageRead','quick_controls_storage']].forEach(([qid,key,sid,lk])=>{
+   el(qid)?.addEventListener('change',async e=>{
+    const val=!!e.target.checked;
+    if(window.nemoApplyQuickPatch){
+     const ok=await window.nemoApplyQuickPatch({[key]:val},nt(lk,key));
+     if(!ok)e.target.checked=!val;
+    }else{const s=el(sid);if(s){s.checked=val;s.dispatchEvent(new Event('change',{bubbles:true}));}}
+    syncQuickControls();
+   });
+  });
+  el('nemoQuickSiteFilterEdit')?.addEventListener('click',()=>{closeQuickControls(false);window.openSettings?.('site-filter');});
+  el('nemoQuickOpenSettings')?.addEventListener('click',()=>{closeQuickControls(false);window.openSettings?.('model');});
+  window.nemoSyncQuickControls=syncQuickControls;
+  ['subagentsEnabled','askBeforeRisky','enableClipboardTool','allowBrowserSessionStorageRead','siteFilterMode','siteFilterDomains'].forEach(id=>{
+   el(id)?.addEventListener('change',syncQuickControls);
+  });
+  syncQuickControls();
+
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(qcPop&&!qcPop.hidden){e.preventDefault();e.stopImmediatePropagation();closeQuickControls(true);}else if(dd&&!dd.hidden){e.preventDefault();closeSessions();}else if(composer?.classList.contains('nemo-options-open')){e.preventDefault();closeOptions();}}});
   // One shared responsive query for the mobile shell, including low landscape iPhones.
   const mobileShellQuery='(max-width: 760px), (max-width: 980px) and (max-height: 520px) and (orientation: landscape)';
   const mobileShellMedia=window.matchMedia(mobileShellQuery);
@@ -123,7 +253,7 @@
   mobileShellMedia.addEventListener?.('change',syncVisualViewport);
   if(window.visualViewport){let viewportFrame=0;window.visualViewport.addEventListener('resize',()=>{
    if(viewportFrame)cancelAnimationFrame(viewportFrame);
-   viewportFrame=requestAnimationFrame(()=>{viewportFrame=0;syncVisualViewport();});
+   viewportFrame=requestAnimationFrame(()=>{viewportFrame=0;syncVisualViewport();syncOptionsPanelOffset();});
   },{passive:true});}
   syncVisualViewport();
   el('nemoBrowserOpenBtn')?.addEventListener('click',()=>el('browserPreviewBtn')?.click());
@@ -137,6 +267,7 @@
    syncThinkingLabel();
    refreshSubagentOverview();
    syncDraftMission();
+   syncQuickControls();
    mirror();
    if(el('chatViewBtn'))el('chatViewBtn').textContent=nt('view_ops','Operacje');
    if(el('analyticsViewBtn'))el('analyticsViewBtn').textContent=nt('view_analytics','Analityka');
