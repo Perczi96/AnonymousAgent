@@ -217,8 +217,10 @@ jobs:
 
       - name: Server smoke test (isolated temp data dir)
         shell: python
+        env:
+          PYTHONUTF8: "1"
         run: |
-          import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.request
+          import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
           repo_root = pathlib.Path.cwd()
 
           def pick_free_port():
@@ -244,6 +246,7 @@ jobs:
                       "NEMO_SKIP_SETTINGS_SHUTDOWN_SAVE": "1",
                       "NEMO_SKIP_SESSION_SHUTDOWN_SAVE": "1",
                       "NEMO_DISABLE_AUTOMATION_SCHEDULER": "1",
+                      "PYTHONUTF8": "1",
                   })
                   proc = subprocess.Popen(
                       [sys.executable, "-m", "uvicorn", "app.server:create_app", "--factory",
@@ -255,6 +258,7 @@ jobs:
                   )
                   try:
                       ready = False
+                      health_data = None
                       for _ in range(60):
                           if proc.poll() is not None:
                               last_err = f"uvicorn exited early with code {proc.returncode}"
@@ -262,19 +266,17 @@ jobs:
                           try:
                               with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as resp:
                                   if resp.status == 200:
-                                      data = json.loads(resp.read().decode("utf-8"))
-                                      assert data.get("ok") is True, f"unexpected ok: {data}"
-                                      sb = data.get("workspace_sandbox") or {}
-                                      assert sb.get("supported_os") is False, f"expected unsupported OS fallback on Windows: {sb}"
-                                      print(f"Windows smoke PASS on 127.0.0.1:{port}: {data}")
+                                      health_data = json.loads(resp.read().decode("utf-8"))
                                       ready = True
                                       break
-                          except AssertionError:
-                              raise
-                          except Exception as exc:
+                          except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
                               last_err = str(exc)
                               time.sleep(0.25)
                       if ready:
+                          assert health_data.get("ok") is True, f"unexpected ok: {health_data}"
+                          sb = health_data.get("workspace_sandbox") or {}
+                          assert sb.get("supported_os") is False, f"expected unsupported OS fallback on Windows: {sb}"
+                          print(f"Windows smoke PASS on 127.0.0.1:{port}: {json.dumps(health_data, ensure_ascii=True)}")
                           break
                   finally:
                       if proc.poll() is None:
