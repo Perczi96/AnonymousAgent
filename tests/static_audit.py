@@ -11,6 +11,10 @@ def audit_html():
         html = f.read()
     with open('app/static/nemo_addons.js', 'r', encoding='utf-8') as f:
         addon_js = f.read()
+    with open('app/static/nemo_spatial_layout.js', 'r', encoding='utf-8') as f:
+        spatial_js = f.read()
+    with open('app/static/nemo_command_palette.js', 'r', encoding='utf-8') as f:
+        palette_js = f.read()
     
     print("=== HTML Static Audit ===")
     
@@ -54,6 +58,8 @@ def audit_html():
                 'nemoUpdateApplyBtnInline': 'btn.id=buttonId' in html and "'nemoUpdateApplyBtnInline'" in html,
                 'nemo-ctx-details': 'id="nemo-ctx-details"' in addon_js and 'buildContextBar' in addon_js,
                 'nemo-ctx-summary': 'id="nemo-ctx-summary"' in addon_js and 'buildContextBar' in addon_js,
+                'nemoQuickControlsPopover': "qcPop.id='nemoQuickControlsPopover'" in spatial_js,
+                'nemoCommandPalette': "overlay.id = 'nemoCommandPalette'" in palette_js,
             }
             if dynamic_ids.get(el_id):
                 print(f'  DYNAMIC OK: getElementById("{el_id}") — ID tworzony przez JS')

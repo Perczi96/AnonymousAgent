@@ -459,9 +459,9 @@
   }
 
   // ---------------- isolated subagents ----------------
-  async function loadSubagentToggle(){try{var d=await fetchJSON('/api/settings');state.subagentEnabled=d.subagents_enabled!==false;state.maxSubagentConcurrency=Number(d.subagent_max_concurrency||2);renderSubagentToggle();}catch(_e){}}
+  async function loadSubagentToggle(){try{var d=await fetchJSON('/api/settings');state.subagentEnabled=d.subagents_enabled!==false;state.maxSubagentConcurrency=Number(d.subagent_max_concurrency||2);renderSubagentToggle();if(win.nemoSyncQuickControls)win.nemoSyncQuickControls();}catch(_e){}}
   function renderSubagentToggle(){var el=$('#nemo-subagents-toggle');if(!el)return;el.classList.toggle('active',state.subagentEnabled);el.setAttribute('aria-checked',state.subagentEnabled?'true':'false');el.title=state.subagentEnabled?nt('subagents_toggle_on','Delegacja subagentów włączona'):nt('subagents_toggle_off','Delegacja subagentów wyłączona');}
-  async function toggleSubagents(){var el=$('#nemo-subagents-toggle');if(el)el.setAttribute('aria-busy','true');try{var next=!state.subagentEnabled;await fetchJSON('/api/settings',{method:'POST',body:JSON.stringify({subagents_enabled:next})});state.subagentEnabled=next;renderSubagentToggle();}catch(e){toast(nt('subagents_toggle_err',{err:e.message},'Nie udało się zmienić ustawienia subagentów: '+e.message),'err');}finally{if(el)el.removeAttribute('aria-busy');}}
+  async function toggleSubagents(){var el=$('#nemo-subagents-toggle');if(el)el.setAttribute('aria-busy','true');try{var next=!state.subagentEnabled;await fetchJSON('/api/settings',{method:'POST',body:JSON.stringify({subagents_enabled:next})});state.subagentEnabled=next;renderSubagentToggle();if(win.nemoSyncQuickControls)win.nemoSyncQuickControls();}catch(e){toast(nt('subagents_toggle_err',{err:e.message},'Nie udało się zmienić ustawienia subagentów: '+e.message),'err');}finally{if(el)el.removeAttribute('aria-busy');}}
   function subagentModeLabel(mode){
     if(mode==='readonly')return nt('subagent_mode_readonly','Tylko odczyt');
     if(mode==='research')return nt('subagent_mode_research','Research (Sieć)');
@@ -1204,7 +1204,8 @@
   const getMessageState=()=>!!chat.querySelector('.msg,.fold,.nemo-approval,.assistant-run,.nemo-subagents-cards');
   const updateLayout=()=>{
    const hasMessages=getMessageState();
-   mission.hidden=hasMessages;
+   mission.hidden=true;
+   main.classList.toggle('empty-welcome',!hasMessages);
    const count=Number($('liveActivityCount')?.textContent||0);
    trace.hidden=count===0&&!window.__nemoBusy;
   };
