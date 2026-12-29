@@ -158,6 +158,26 @@ def sanitize_mcp_structure(value: Any) -> Any:
     return value
 
 
+def wrap_mcp_structured(
+    payload: Any,
+    *,
+    server_name: str,
+    tool_name: str,
+    is_error: bool = False,
+    sanitize: bool = True,
+) -> dict[str, Any]:
+    """Wrap structured MCP payload in an outer _provenance envelope without mutating payload keys."""
+    origin = f"{sanitize_provenance_meta(server_name, 60)}/{sanitize_provenance_meta(tool_name, 60)}"
+    body = sanitize_mcp_structure(payload) if sanitize else payload
+    envelope: dict[str, Any] = {
+        "_provenance": {"source": "mcp", "origin": origin, "trust": "untrusted"},
+        "content": body,
+    }
+    if is_error:
+        envelope["isError"] = True
+    return envelope
+
+
 def format_mcp_text_payload(text: str, *, server_name: str, tool_name: str, is_error: bool = False) -> str:
     """Format an MCP text payload with provenance while preserving valid JSON objects/arrays intact."""
     raw = str(text or "")
@@ -168,8 +188,14 @@ def format_mcp_text_payload(text: str, *, server_name: str, tool_name: str, is_e
         except (ValueError, TypeError):
             parsed = None
         if isinstance(parsed, (dict, list)):
-            sanitized = sanitize_mcp_structure(parsed)
-            return json.dumps(sanitized, ensure_ascii=False, separators=(",", ":"))
+            envelope = wrap_mcp_structured(
+                parsed,
+                server_name=server_name,
+                tool_name=tool_name,
+                is_error=is_error,
+                sanitize=True,
+            )
+            return json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
     extra = {"is_error": "true"} if is_error else None
     return wrap_untrusted_content(
         raw,

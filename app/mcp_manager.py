@@ -249,6 +249,7 @@ def _result_to_toolresult(result: Any, *, server_name: str = "MCP", tool_name: s
         format_mcp_text_payload,
         sanitize_provenance_meta,
         sanitize_provenance_payload,
+        wrap_mcp_structured,
         wrap_untrusted_content,
     )
     from app.redaction import redact_text
@@ -287,6 +288,7 @@ def _result_to_toolresult(result: Any, *, server_name: str = "MCP", tool_name: s
         content = getattr(result, "content", None)
         origin = f"{sanitize_provenance_meta(server_name, 60)}/{sanitize_provenance_meta(tool_name, 60)}"
         rendered = ""
+        error_meta = {"is_error": "true"} if is_error else None
 
         if isinstance(content, list):
             has_non_text = any(
@@ -297,12 +299,13 @@ def _result_to_toolresult(result: Any, *, server_name: str = "MCP", tool_name: s
             if has_non_text:
                 # Preserve structured block order and binary/image metadata intact.
                 blocks = [_redact_and_sanitize_block(_to_block_dict(c)) for c in content]
-                envelope: dict[str, Any] = {
-                    "_provenance": {"source": "mcp", "origin": origin, "trust": "untrusted"},
-                    "content": blocks,
-                }
-                if is_error:
-                    envelope["isError"] = True
+                envelope = wrap_mcp_structured(
+                    blocks,
+                    server_name=server_name,
+                    tool_name=tool_name,
+                    is_error=is_error,
+                    sanitize=False,
+                )
                 rendered = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
             else:
                 parts: list[str] = []
@@ -315,8 +318,15 @@ def _result_to_toolresult(result: Any, *, server_name: str = "MCP", tool_name: s
                 raw_text = "\n".join([p for p in parts if p]).strip()
                 if raw_text:
                     rendered = format_mcp_text_payload(raw_text, server_name=server_name, tool_name=tool_name, is_error=is_error)
-        elif isinstance(content, (dict, list)):
-            rendered = json.dumps(_redact_and_sanitize_block(content), ensure_ascii=False, separators=(",", ":"))
+        elif isinstance(content, dict):
+            envelope = wrap_mcp_structured(
+                _redact_and_sanitize_block(content),
+                server_name=server_name,
+                tool_name=tool_name,
+                is_error=is_error,
+                sanitize=False,
+            )
+            rendered = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
         elif content is not None:
             raw_text = _clean_text(content).strip()
             if raw_text:
@@ -326,11 +336,18 @@ def _result_to_toolresult(result: Any, *, server_name: str = "MCP", tool_name: s
             try:
                 dumped = result.model_dump() if hasattr(result, "model_dump") else result
                 if isinstance(dumped, (dict, list)):
-                    rendered = json.dumps(_redact_and_sanitize_block(dumped), ensure_ascii=False, separators=(",", ":"))
+                    envelope = wrap_mcp_structured(
+                        _redact_and_sanitize_block(dumped),
+                        server_name=server_name,
+                        tool_name=tool_name,
+                        is_error=is_error,
+                        sanitize=False,
+                    )
+                    rendered = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
                 else:
-                    rendered = wrap_untrusted_content(_clean_text(dumped), source="mcp", origin=origin)
+                    rendered = wrap_untrusted_content(_clean_text(dumped), source="mcp", origin=origin, extra_meta=error_meta)
             except Exception:
-                rendered = wrap_untrusted_content(_clean_text(result), source="mcp", origin=origin)
+                rendered = wrap_untrusted_content(_clean_text(result), source="mcp", origin=origin, extra_meta=error_meta)
 
         clipped = rendered[:12000]
         if is_error:
