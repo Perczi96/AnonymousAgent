@@ -362,8 +362,8 @@ def test_onboarding_ui_accessibility_i18n_and_key_safety():
     pal = (root / "app/static/nemo_command_palette.js").read_text(encoding="utf-8")
 
     # Active SW cache bumped to r52.
-    assert "const CACHE='nemo-shell-v1.5.1-r52';" in sw
-    assert "20261229-v1.5.1-r52" in html and "20261229-v1.5.1-r52" in sw
+    assert "const CACHE='nemo-shell-v1.5.2-r53';" in sw
+    assert "20261230-v1.5.2-r53" in html and "20261230-v1.5.2-r53" in sw
 
     # Accessible modal structure + restart button + command palette entry.
     assert 'id="nemoOnboardingModal"' in html
@@ -396,3 +396,27 @@ def test_onboarding_ui_accessibility_i18n_and_key_safety():
     en_keys = set(re.findall(r"\b(onb_[a-z0-9_]+|cmd_open_onboarding):", en_part))
     assert pl_keys and pl_keys == en_keys, f"PL/EN mismatch: only_pl={pl_keys - en_keys}, only_en={en_keys - pl_keys}"
 
+
+
+def test_r53_onboarding_hidden_controls_and_backup_dirty_state_exclusion():
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "app/static/nemo_addons.css").read_text(encoding="utf-8")
+    html = (root / "app/ui.html").read_text(encoding="utf-8")
+    assert "#nemoOnboardingModal [hidden]{display:none!important}" in css
+    assert ".nemo-onb-check[hidden]{display:none!important}" in css
+    assert "e.target.closest('#nemoBackupSettings')" in html
+
+
+def test_r53_github_rate_limit_is_human_localized_and_i18n_keys_match():
+    import re
+    root = Path(__file__).resolve().parents[1]
+    i18n = (root / "app/static/nemo_i18n.js").read_text(encoding="utf-8")
+    html = (root / "app/ui.html").read_text(encoding="utf-8")
+    def keys(block):
+        return set(re.findall(r"^\s*([A-Za-z0-9_]+):\s*", block, re.M))
+    pl = i18n.split("var PL = {", 1)[1].split("\n  };", 1)[0]
+    en = i18n.split("var EN = {", 1)[1].split("\n  };", 1)[0]
+    assert keys(pl) == keys(en), f"PL-only={sorted(keys(pl)-keys(en))}; EN-only={sorted(keys(en)-keys(pl))}"
+    assert "update_rate_limit" in keys(pl) and "update_rate_limit" in keys(en)
+    assert "rate.?limit" in html and "update_rate_limit" in html
+    assert "const label=(next==='en'?'Interface language':'Język interfejsu')" in html

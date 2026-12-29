@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.5.1**
+**Wersja: 1.5.2**
 
 Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
@@ -14,11 +14,11 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 
 ## Co wyróżnia Nemo?
 
-Wersja 1.5.1 przynosi mobilny interfejs iPhone (r43–r47), mocniejsze bezpieczeństwo przeglądarki i wykonywania oraz mniejsze obciążenie HDD, sprzętu z 6 GB RAM i połączeń LAN. Najważniejsze zmiany: filtr domen `Dostęp do stron` (`site_filter`), opt-in cookies/storage bez zapisu na dysk i wycieku przez SSE, sandbox `bubblewrap` z `--info-fd`, centralna redakcja w `redaction.py`, utwardzony updater/Nuclei/Virtual Desktop/obsługa ZIP bomb i limity `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-owy `/context`, inkrementalne Myśli i skrypty UI z defer; rzeczywisty `Cache Hit Rate (%)`, mądrzejsi Subagenci oraz pełne PL/EN (930/930 kluczy). Rejestr zachowuje **36 bazowych narzędzi + 3 narzędzia opt-in** (w tym clipboard). Czysty start Windows z ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, fallbackiem bez bwrap i Chrome CDP zweryfikowano na fizycznym sprzęcie.
+Wersja 1.5.2 rozwija mobilny interfejs o bezpieczniejszy zapis i odzyskiwanie lokalnych plików JSON, weryfikowany backup/podgląd/przywracanie profilu, spójne oznaczanie niezaufanych treści, kreator pierwszego uruchomienia PL/EN, utwardzony test połączenia i tool-callingu providerów oraz CI Linux + Windows z 12 offline’owymi Golden Tasks. Drobne poprawki UI/i18n wydano jako r53. Backup profilu może nadal zawierać prywatne treści sesji mimo redakcji sekretów. Najważniejsze zmiany: filtr domen `Dostęp do stron` (`site_filter`), opt-in cookies/storage bez zapisu na dysk i wycieku przez SSE, sandbox `bubblewrap` z `--info-fd`, centralna redakcja w `redaction.py`, utwardzony updater/Nuclei/Virtual Desktop/obsługa ZIP bomb i limity `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-owy `/context`, inkrementalne Myśli i skrypty UI z defer; rzeczywisty `Cache Hit Rate (%)`, mądrzejsi Subagenci oraz pełne PL/EN (1039/1039 kluczy). Rejestr zachowuje **36 bazowych narzędzi + 3 narzędzia opt-in** (w tym clipboard). Czysty start Windows z ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, fallbackiem bez bwrap i Chrome CDP zweryfikowano na fizycznym sprzęcie.
 
 | Funkcja | Co robi |
 |---|---|
-| **Brak wbudowanej cenzury po stronie agenta (własny model)** | Nemo nie dokłada własnej warstwy moderacji treści ani ogólnej blocklisty narzędzi. Nadal obowiązują jawne wpisy `deny_tools`/reguły polityki i skonfigurowane uprawnienia. Wybrany model/provider może stosować własne zasady treści i użycia narzędzi. |
+| **Zero built-in agent censorship (BYO model)** | Nemo nie dokłada własnej warstwy moderacji treści ani ogólnej blocklisty narzędzi. Nadal obowiązują jawne wpisy `deny_tools`/reguły polityki i skonfigurowane uprawnienia. Wybrany model/provider może stosować własne zasady treści i użycia narzędzi. |
 | **Twój prompt i rola** | Własny system prompt, możliwość jego wyłączenia oraz ponowne wstrzykiwanie co określoną liczbę tur użytkownika, aby ograniczać odpływanie od roli w długich zadaniach. |
 | **CDP + natywny WebDriver BiDi** | CDP pozostaje domyślnym silnikiem Chromium. Firefox i Tor Browser obsługują natywny W3C WebDriver BiDi bez Playwrighta, Selenium i `geckodriver`; Quickstart klonuje profil Tor `profile.default` do `data/tor-agent-profile/`. BiDi nie wymusza zmiany viewportu i obsługuje `.onion`. |
 | **Network Tap (`browser_read_page`, `mode="network"`)** | Odczyt ograniczonych odpowiedzi JSON XHR/Fetch przez CDP lub BiDi, z buforem do 25 wpisów na kartę, redakcją sekretów i oznaczeniem niezaufanej treści. Bez dodawania nowego narzędzia. |
@@ -107,7 +107,7 @@ Dostęp LAN jest domyślnie wyłączony. Włączaj go tylko wtedy, gdy jest potr
 ## Prywatność
 
 - Aplikacja nie wysyła zdalnej telemetrii. Opcjonalna lokalna Analityka zapisuje w `data/analytics.jsonl` wyłącznie ograniczone metadane działania — bez promptów i wyników narzędzi. Ustawienia runtime, klucze API, historie sesji, zatwierdzone zasady, pamięć, skille, profile przeglądarek, certyfikaty TLS i workspace pozostają lokalne i nie wchodzą w skład publicznego eksportu źródeł.
-- Nie publikuj `data/`, `workspace/`, `narzedzia/`, `.env`, logów, backupów ani profili przeglądarki.
+- Nie publikuj `data/`, `workspace/`, `narzedzia/`, `.env`, logów, backupów ani profili przeglądarki. Archiwum backupu profilu wyklucza sekrety i profile przeglądarek, ale mimo automatycznej redakcji może nadal zawierać prywatne treści sesji.
 - Wybrany zewnętrzny provider otrzymuje prompty i pliki, które do niego wysyłasz; obowiązują jego warunki i polityka prywatności.
 - Updater może sprawdzać aktualizacje i pokazywać changelog, ale instalacja wymaga kliknięcia. Whitelist aktualizacji nie obejmuje katalogów prywatnych danych.
 

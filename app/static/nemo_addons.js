@@ -1467,7 +1467,7 @@
    }
   });
 
-  window.addEventListener('nemo-language-change',syncLanNotice);
+  window.addEventListener('nemo-language-change',()=>{syncLanNotice();setStatus('');});
   document.getElementById('settingsBtn')?.addEventListener('click',()=>setTimeout(syncLanNotice,180));
   syncLanNotice();
  }

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.5.2] - 2026-12-30
+
+- **Local JSON storage safety:** `app/storage_safety.py` adds atomic writes with `fsync`, POSIX `0600` permissions, protected `.bak` handling, quarantine of the original before recovery, and aggregated `storage_health` reporting in `/api/health`.
+- **Profile backup, preview, and restore:** `app/profile_backup.py` creates ZIP archives from an explicit settings allowlist with a manifest and SHA-256 integrity data; secrets and browser profiles are excluded. Restore uses a one-time `preview_id`, a `restore_in_progress` gate, and an internal pre-restore snapshot with disk-and-RAM rollback. **A backup may still contain private session content despite secret redaction.**
+- **Untrusted-content provenance:** `app/provenance.py` sanitizes metadata, neutralizes forged markers, wraps structured MCP results in a `_provenance` envelope, and preserves normal code-file editing in `workspace`.
+- **First-run onboarding (PL/EN):** `app/onboarding.py` and the UI wizard preserve existing users during upgrades, distinguish `completed` from `skipped`, and apply settings through an explicit allowlist.
+- **Safer provider test and tool-call probe:** one lightweight request returns the three-state result `confirmed` / `not_confirmed` / `error`; API-key handling is origin-scoped, and SSRF defenses resolve both DNS `A`/`AAAA` records and pin the selected IP while preserving SNI to mitigate DNS rebinding. Provider errors use human-readable PL/EN messages with centralized secret redaction.
+- **CI and offline regression coverage:** GitHub Actions now tests Linux (`ubuntu-latest`) and Windows (`windows-latest`); 12 offline Golden Tasks cover core safety and workflow behavior.
+- **UI/i18n polish (r53):** hide the LAN option for cloud providers, improve light-onboarding text contrast, keep backup actions out of Settings dirty-state tracking, localize GitHub update labels and HTTP 403 rate-limit errors, and clear stale backup status after a language switch.
+
 ## v1.5.1 (2026-12-29)
 
 - **UX and ergonomics (PR #7 / r48):** add the *Quick Settings* popover for PL/EN, Subagents, `ask_before_risky`, opt-in clipboard and `eval_js`, domain-filter status/jump, and respect for `pin_editable === false`; add the domain-filter badge; move the close control from the topbar to *Settings → App* and add `Ctrl+K`; implement true CSS Grid Split-Screen with `×` and refresh; remove the duplicate banner; make the composer multiline (140px max-height); rebuild Settings (tab order, single-line API key, dark checkboxes, dirty state + `Ctrl+S`, ordered Escape handling); prevent light-theme leaks on fresh profiles; keep `⚙` visible beside long status text; compact Quick Settings at `844×390`; keep the mobile placeholder on one line at 16px; complete PL/EN localization (**974/974**).

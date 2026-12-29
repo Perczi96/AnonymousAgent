@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Version: 1.5.1**
+**Version: 1.5.2**
 
 Nemo is a local-first, tool-using AI agent with a lightweight web UI and browser automation through Chromium CDP or native W3C WebDriver BiDi for Firefox/Tor Browser. You choose the model, provider, tools, and level of autonomy. The application runs on your machine; the selected model may be remote or local, depending on your configuration.
 
@@ -14,7 +14,7 @@ Nemo is an independent project, not a cloud service and not a bundled LLM. Its l
 
 ## What makes Nemo different?
 
-Version 1.5.1 brings the iPhone-focused responsive UI (r43–r47), stronger browser and execution security, and lower overhead on HDD systems with 6 GB RAM and LAN use. Highlights include the `Dostęp do stron` domain policy, opt-in browser cookies/storage without disk or SSE leakage, `bubblewrap` sandboxing with `--info-fd`, centralized `redaction.py`, hardened updater/Nuclei/Virtual Desktop/ZIP-bomb handling and `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-backed `/context`, incremental Thoughts and deferred UI scripts; real `Cache Hit Rate (%)` reporting; smarter Subagents; and complete PL/EN localization (930/930 keys). The registry remains **36 base tools + 3 opt-in tools** (including clipboard). Windows ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, the no-bwrap fallback and Chrome CDP were verified in a clean start on physical Windows hardware.
+Version 1.5.2 builds on the iPhone-focused responsive UI with safer local JSON recovery, verified profile backup/restore, consistent provenance for untrusted content, a first-run PL/EN wizard, hardened provider connectivity/tool-call tests, and Linux + Windows CI with 12 offline Golden Tasks. Release UI polish ships as r53. A profile backup can still contain private session content despite secret redaction. Earlier browser, execution, and low-resource performance improvements remain part of the release. Highlights include the `Dostęp do stron` domain policy, opt-in browser cookies/storage without disk or SSE leakage, `bubblewrap` sandboxing with `--info-fd`, centralized `redaction.py`, hardened updater/Nuclei/Virtual Desktop/ZIP-bomb handling and `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-backed `/context`, incremental Thoughts and deferred UI scripts; real `Cache Hit Rate (%)` reporting; smarter Subagents; and complete PL/EN localization (1039/1039 keys). The registry remains **36 base tools + 3 opt-in tools** (including clipboard). Windows ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, the no-bwrap fallback and Chrome CDP were verified in a clean start on physical Windows hardware.
 
 | Feature | What it does |
 |---|---|
@@ -107,7 +107,7 @@ LAN access is off by default. Enable it only when needed, prefer HTTPS, and cons
 ## Privacy
 
 - There is no remote telemetry. Optional local Analytics records bounded operational metadata only in `data/analytics.jsonl`; it does not store prompts or tool outputs. Runtime settings, API keys, session histories, learned rules, memory, skills, browser profiles, TLS certificates, and workspaces remain local and are excluded from the source release.
-- Keep `data/`, `workspace/`, `narzedzia/`, `.env`, logs, backups, and browser profiles out of Git.
+- Keep `data/`, `workspace/`, `narzedzia/`, `.env`, logs, backups, and browser profiles out of Git. Profile backup archives exclude secrets and browser profiles, but may still contain private session content despite automatic redaction.
 - The selected hosted provider receives the prompts/files you send to it, subject to that provider's terms and privacy policy.
 - The updater is opt-in for installation: it can check and show release notes, but applies files only after a user click. Its update whitelist does not include private user-data directories.
 

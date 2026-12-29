@@ -3087,6 +3087,8 @@ select option{background:#0D1B33!important;color:#E2E8F0!important}
 .nemo-onb-field{display:flex;flex-direction:column;gap:4px;font-size:.86rem;color:#C8D8EE}
 .nemo-onb-field input,.nemo-onb-field select{width:100%;box-sizing:border-box;min-height:40px;padding:8px 10px;border-radius:8px;border:1px solid #2B456B;background:#091121;color:#E6EEF8;font:inherit}
 .nemo-onb-check{display:flex;align-items:flex-start;gap:8px;font-size:.84rem;color:#C8D8EE;cursor:pointer}
+#nemoOnboardingModal [hidden]{display:none!important}
+.nemo-onb-check[hidden]{display:none!important}
 .nemo-onb-note{font-size:.8rem;line-height:1.45;padding:8px 10px;border-radius:8px;border:1px solid #2B476B;background:#0F1E33;color:#F6C46D;margin:0}
 .nemo-onb-result{padding:10px 12px;border-radius:9px;border:1px solid #2A4369;background:#0E1A2E;font-size:.85rem;line-height:1.45}
 .nemo-onb-result.ok{border-color:#29C48F;background:#0B2620;color:#B8F7DE}
@@ -3105,6 +3107,7 @@ select option{background:#0D1B33!important;color:#E2E8F0!important}
 [data-theme="light"] .nemo-onb-modal{background:#F8FAFD;color:#132238;border-color:#C2D1E3}
 [data-theme="light"] .nemo-onb-head,[data-theme="light"] .nemo-onb-foot,[data-theme="light"] .nemo-onb-steps{background:#EEF3F9;border-color:#CBD8E7}
 [data-theme="light"] .nemo-onb-head h2{color:#0A6B78}
+[data-theme="light"] #nemoOnboardingModal .nemo-onb-body .hint{color:#334155!important}
 [data-theme="light"] .nemo-onb-head button,[data-theme="light"] .nemo-onb-foot button,[data-theme="light"] .nemo-onb-lang-btn{background:#FFFFFF;color:#132238;border-color:#B9CBE0}
 [data-theme="light"] .nemo-onb-step-pill{background:#E5EDF6;border-color:#BDCEE2;color:#354C6B}
 [data-theme="light"] .nemo-onb-step-pill.active{background:#0E8FA3;border-color:#0E8FA3;color:#FFFFFF}

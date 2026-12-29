@@ -2,6 +2,7 @@
 <html lang="pl">
 <head>
   <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; historical active asset query: 20261226-v1.4.2-r46; historical active asset query: 20261227-v1.4.2-r47; previous active asset query: 20261229-v1.5.0-r48; previous active asset query: 20261229-v1.5.0-r50; current active asset query: 20261229-v1.5.1-r51. -->
+  <!-- Historical previous-active r52 marker retained for regression: 20261229-v1.5.1-r52; nemo_addons.css?v=20261229-v1.5.1-r52. -->
   <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -154,7 +155,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.1-r52">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261230-v1.5.2-r53">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -357,8 +358,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261229-v1.5.1-r52" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.1-r52" defer></script>
+<script src="/static/nemo_i18n.js?v=20261230-v1.5.2-r53" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261230-v1.5.2-r53" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -1018,7 +1019,8 @@ window.nemoToggleQuickSetting=async function(key){
 };
 window.nemoSetQuickLanguage=async function(lang){
   const next=String(lang)==='en'?'en':'pl';
-  return nemoApplyQuickPatch({ui_language:next},nt('quick_controls_lang','Język')+' ('+next.toUpperCase()+')');
+  const label=(next==='en'?'Interface language':'Język interfejsu')+' ('+next.toUpperCase()+')';
+  return nemoApplyQuickPatch({ui_language:next},label);
 };
 
 async function loadSessions(){
@@ -2514,8 +2516,8 @@ document.getElementById('sidebarToggleTop').addEventListener('click', toggleSide
 
 document.getElementById('settingsModalClose').addEventListener('click', ()=>closeSettings());
 document.getElementById('settingsModal').addEventListener('click', (e)=>{ if(e.target===e.currentTarget) closeSettings(); });
-document.getElementById('settingsModal').addEventListener('input', checkSettingsDirty);
-document.getElementById('settingsModal').addEventListener('change', checkSettingsDirty);
+document.getElementById('settingsModal').addEventListener('input', e=>{if(e.target.closest('#nemoBackupSettings'))return;checkSettingsDirty();});
+document.getElementById('settingsModal').addEventListener('change', e=>{if(e.target.closest('#nemoBackupSettings'))return;checkSettingsDirty();});
 document.querySelectorAll('.modal-tab').forEach(b=>{ b.addEventListener('click', ()=>{switchTab(b.dataset.tab);if(b.dataset.tab==='memory')loadMemory();syncSubagentSettingsUI();}); });
 // Memory category filter state
 let currentMemoryFilter = 'all';
@@ -2628,7 +2630,7 @@ function updateStatusText(d){const e=document.getElementById('nemoUpdateSettings
 function getUpdateUrl(d){return String(d?.download_url||d?.zip_url||'').trim();}
 function getReleaseUrl(d){return String(d?.release_url||'https://github.com/Perczi96/AnonymousAgent/releases').trim();}
 function setUpdateDot(on){document.getElementById('settingsBtn')?.classList.toggle('nemo-update-dot',!!on);}
-function renderUpdateActions(d,actions,progressId,buttonId){if(!actions)return;actions.replaceChildren();const url=getUpdateUrl(d);if(d?.update_available){const btn=document.createElement('button');btn.id=buttonId;btn.className='primary';btn.type='button';btn.textContent=nt('update_install_btn',{v:d.latest_version||''},'Zainstaluj aktualizację v'+(d.latest_version||''));btn.disabled=!url;btn.title=url?'':nt('update_no_pkg','Brak adresu paczki');if(url)btn.addEventListener('click',applyNemoUpdate);actions.appendChild(btn);if(!url){const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent=nt('update_blocked_err','Aktualizacja wykryta, ale brak download_url/zip_url. Instalacja jest zablokowana.');actions.appendChild(err);}}else if(d?.status==='error'||d?.status==='offline'||d?.status==='not_configured'){const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent=d.error||(d.status==='offline'?nt('update_offline_err','Nie udało się połączyć z GitHubem.'):nt('update_check_err','Nie udało się sprawdzić aktualizacji.'));actions.appendChild(err);}if(d?.release_url||d?.update_available||d?.status==='error'||d?.status==='offline'){const link=document.createElement('a');link.className='nemo-update-inline-link';link.href=getReleaseUrl(d);link.target='_blank';link.rel='noopener noreferrer';link.textContent=nt('update_open_release','Otwórz Release na GitHubie');actions.appendChild(link);}if(progressId){const progress=document.getElementById(progressId);if(progress)progress.textContent='';}}
+function renderUpdateActions(d,actions,progressId,buttonId){if(!actions)return;actions.replaceChildren();const url=getUpdateUrl(d);if(d?.update_available){const btn=document.createElement('button');btn.id=buttonId;btn.className='primary';btn.type='button';btn.textContent=nt('update_install_btn',{v:d.latest_version||''},'Zainstaluj aktualizację v'+(d.latest_version||''));btn.disabled=!url;btn.title=url?'':nt('update_no_pkg','Brak adresu paczki');if(url)btn.addEventListener('click',applyNemoUpdate);actions.appendChild(btn);if(!url){const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent=nt('update_blocked_err','Aktualizacja wykryta, ale brak download_url/zip_url. Instalacja jest zablokowana.');actions.appendChild(err);}}else if(d?.status==='error'||d?.status==='offline'||d?.status==='not_configured'){const err=document.createElement('div');err.className='nemo-update-inline-error';const raw=String(d.error||'');const rateLimited=/\b403\b/.test(raw)&&/rate.?limit/i.test(raw);err.textContent=rateLimited?nt('update_rate_limit','Limit zapytań GitHub API — sprawdź ręcznie na stronie Releases lub spróbuj później'):(d.error||(d.status==='offline'?nt('update_offline_err','Nie udało się połączyć z GitHubem.'):nt('update_check_err','Nie udało się sprawdzić aktualizacji.')));actions.appendChild(err);}if(d?.release_url||d?.update_available||d?.status==='error'||d?.status==='offline'){const link=document.createElement('a');link.className='nemo-update-inline-link';link.href=getReleaseUrl(d);link.target='_blank';link.rel='noopener noreferrer';link.textContent=nt('update_open_release','Otwórz Release na GitHubie');actions.appendChild(link);}if(progressId){const progress=document.getElementById(progressId);if(progress)progress.textContent='';}}
 function openUpdateModal(d){d=d||nemoUpdateResult;if(!d)return;const m=document.getElementById('nemoUpdateModal');if(!m)return;m.classList.add('open');m.setAttribute('aria-hidden','false');document.getElementById('nemoUpdateVersions').textContent=nt('update_versions_fmt',{cur:d.current_version||'—',next:d.latest_version||'—'},'Wersja obecna: v'+(d.current_version||'—')+' · Nowa: v'+(d.latest_version||'—'));document.getElementById('nemoUpdateChangelog').textContent=d.changelog||nt('update_no_changelog','Brak opisu zmian.');const a=document.getElementById('nemoUpdateReleaseLink');a.hidden=!(d.release_url||d.update_available||d.status==='error'||d.status==='offline');a.href=getReleaseUrl(d);renderUpdateActions(d,document.getElementById('nemoUpdateInstallActions'),'nemoUpdateProgress','nemoUpdateApplyBtnModal');}
 async function checkNemoUpdate(force=false){const status=document.getElementById('nemoUpdateSettingsStatus');if(status)status.textContent=nt('update_checking','Sprawdzanie…');try{const r=await fetch('/api/update/check?force='+(force?'1':'0')+'&_ts='+Date.now(),{cache:'no-store',headers:{'Cache-Control':'no-cache','Pragma':'no-cache'}});const d=await r.json();nemoUpdateResult=d;window.__lastUpdateResult=d;const v=document.getElementById('nemoUpdateVersion');if(v)v.textContent=nt('update_version_prefix','Wersja: ')+'v'+(d.current_version||'—');updateStatusText(d);setUpdateDot(!!d?.update_available);renderUpdateActions(d,document.getElementById('nemoUpdateInlineActions'),'nemoUpdateInlineProgress','nemoUpdateApplyBtnInline');if(force)openUpdateModal(d);return d;}catch(e){if(status)status.textContent=nt('update_unavailable','Ostatnie sprawdzenie: niedostępne');const a=document.getElementById('nemoUpdateInlineActions');if(a){a.replaceChildren();const err=document.createElement('div');err.className='nemo-update-inline-error';err.textContent=nt('update_err_short','Błąd sprawdzania')+': '+e.message;a.appendChild(err);}return null;}}
 async function applyNemoUpdate(){const progressEls=[document.getElementById('nemoUpdateProgress'),document.getElementById('nemoUpdateInlineProgress')].filter(Boolean);const buttons=[document.getElementById('nemoUpdateApplyBtnModal'),document.getElementById('nemoUpdateApplyBtnInline')].filter(Boolean);buttons.forEach(b=>b.disabled=true);progressEls.forEach(p=>p.textContent=nt('update_downloading','Pobieranie aktualizacji…'));let poll=setInterval(()=>fetch('/api/update/progress',{cache:'no-store'}).then(r=>r.json()).then(x=>{if(x.message)progressEls.forEach(p=>p.textContent=x.message);}).catch(()=>{}),650);try{const r=await fetch('/api/update/apply',{method:'POST'});const d=await r.json();clearInterval(poll);if(!r.ok||!d.ok)throw new Error(d.error||nt('update_apply_err',{err:''},'Nie udało się zaktualizować'));progressEls.forEach(p=>p.textContent=nt('update_done_restart',{v:d.version,deps:d.dependencies_changed?nt('update_deps_updated',' (zależności zaktualizowane)'):''},'Gotowe! v'+d.version+(d.dependencies_changed?' (zależności zaktualizowane)':'')+' — wymagany restart.'));const restartButton=()=>{const restart=document.createElement('button');restart.type='button';restart.className='primary';restart.textContent=nt('update_restart_now','Uruchom ponownie teraz');restart.addEventListener('click',async()=>{restart.disabled=true;progressEls.forEach(p=>p.textContent=nt('update_restarting','Restartowanie Nemo po aktualizacji…'));try{await fetch('/api/update/restart',{method:'POST'});}catch(_){}});return restart;};const mActions=document.getElementById('nemoUpdateInstallActions'),iActions=document.getElementById('nemoUpdateInlineActions');if(mActions){mActions.replaceChildren(restartButton());}if(iActions){iActions.replaceChildren(restartButton());}}catch(e){clearInterval(poll);progressEls.forEach(p=>p.textContent=nt('update_apply_err',{err:e.message},'Błąd aktualizacji: '+e.message));buttons.forEach(b=>b.disabled=false);}}
@@ -2669,14 +2671,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261229-v1.5.1-r52" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.1-r52" defer></script>
+<script src="/static/nemo_addons.js?v=20261230-v1.5.2-r53" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261230-v1.5.2-r53" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261229-v1.5.1-r52" defer></script>
-<script src="/static/nemo_automations.js?v=20261229-v1.5.1-r52" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261229-v1.5.1-r52" defer></script>
+<script src="/static/nemo_learning.js?v=20261230-v1.5.2-r53" defer></script>
+<script src="/static/nemo_automations.js?v=20261230-v1.5.2-r53" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261230-v1.5.2-r53" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
