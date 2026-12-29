@@ -1503,7 +1503,8 @@ def create_app() -> FastAPI:
                 active_pid=str(incoming_provider.get("template") or "openai_compatible")
                 old_active=settings_store.data.get("provider") or {}
                 old_profile=(settings_store.data.get("provider_profiles") or {}).get(active_pid) or {}
-                if incoming_provider.get("clear_api_key") is True:
+                clear_active_api_key = incoming_provider.get("clear_api_key") is True
+                if clear_active_api_key:
                     incoming_provider["api_key"]=""
                 elif _secret_missing(incoming_provider.get("api_key")):
                     incoming_provider["api_key"]=(old_profile.get("api_key") or (old_active.get("api_key","") if str(old_active.get("template") or "openai_compatible")==active_pid else ""))
@@ -1515,7 +1516,9 @@ def create_app() -> FastAPI:
                 profile_id = str(body["provider"].get("template") or "openai_compatible")
                 existing_profile=settings_store.data.setdefault("provider_profiles", {}).get(profile_id) or {}
                 provider_profile=dict(body["provider"])
-                if provider_profile.get("clear_api_key") is True:
+                if clear_active_api_key:
+                    provider_profile["api_key"]=""
+                elif provider_profile.get("clear_api_key") is True:
                     provider_profile["api_key"]=""
                 elif _secret_missing(provider_profile.get("api_key")):
                     provider_profile["api_key"]=existing_profile.get("api_key","")

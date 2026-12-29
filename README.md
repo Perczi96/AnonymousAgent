@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Version: 1.5.0**
+**Version: 1.5.1**
 
 Nemo is a local-first, tool-using AI agent with a lightweight web UI and browser automation through Chromium CDP or native W3C WebDriver BiDi for Firefox/Tor Browser. You choose the model, provider, tools, and level of autonomy. The application runs on your machine; the selected model may be remote or local, depending on your configuration.
 
@@ -14,7 +14,7 @@ Nemo is an independent project, not a cloud service and not a bundled LLM. Its l
 
 ## What makes Nemo different?
 
-Version 1.5.0 brings the iPhone-focused responsive UI (r43–r47), stronger browser and execution security, and lower overhead on HDD systems with 6 GB RAM and LAN use. Highlights include the `Dostęp do stron` domain policy, opt-in browser cookies/storage without disk or SSE leakage, `bubblewrap` sandboxing with `--info-fd`, centralized `redaction.py`, hardened updater/Nuclei/Virtual Desktop/ZIP-bomb handling and `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-backed `/context`, incremental Thoughts and deferred UI scripts; real `Cache Hit Rate (%)` reporting; smarter Subagents; and complete PL/EN localization (930/930 keys). The registry remains **36 base tools + 3 opt-in tools** (including clipboard). Windows ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, the no-bwrap fallback and Chrome CDP were verified in a clean start on physical Windows hardware.
+Version 1.5.1 brings the iPhone-focused responsive UI (r43–r47), stronger browser and execution security, and lower overhead on HDD systems with 6 GB RAM and LAN use. Highlights include the `Dostęp do stron` domain policy, opt-in browser cookies/storage without disk or SSE leakage, `bubblewrap` sandboxing with `--info-fd`, centralized `redaction.py`, hardened updater/Nuclei/Virtual Desktop/ZIP-bomb handling and `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-backed `/context`, incremental Thoughts and deferred UI scripts; real `Cache Hit Rate (%)` reporting; smarter Subagents; and complete PL/EN localization (930/930 keys). The registry remains **36 base tools + 3 opt-in tools** (including clipboard). Windows ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, the no-bwrap fallback and Chrome CDP were verified in a clean start on physical Windows hardware.
 
 | Feature | What it does |
 |---|---|

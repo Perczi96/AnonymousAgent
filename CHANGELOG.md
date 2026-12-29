@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.5.1 (2026-12-29)
+
+- **UX and ergonomics (PR #7 / r48):** add the *Quick Settings* popover for PL/EN, Subagents, `ask_before_risky`, opt-in clipboard and `eval_js`, domain-filter status/jump, and respect for `pin_editable === false`; add the domain-filter badge; move the close control from the topbar to *Settings → App* and add `Ctrl+K`; implement true CSS Grid Split-Screen with `×` and refresh; remove the duplicate banner; make the composer multiline (140px max-height); rebuild Settings (tab order, single-line API key, dark checkboxes, dirty state + `Ctrl+S`, ordered Escape handling); prevent light-theme leaks on fresh profiles; keep `⚙` visible beside long status text; compact Quick Settings at `844×390`; keep the mobile placeholder on one line at 16px; complete PL/EN localization (**974/974**).
+- **Overlay and clickability fixes (r49):** portal the *Sessions* panel and *Environment* popover to `document.body`; restore both *Environment* status LEDs (server and browser); fix the empty *Thinking* label in PL/EN; implement the proper `+` menu popover (*Files and documents* / *Images*); make overlays close one another.
+- **Fresh-profile and API-key deletion fix (r50):** fix the `providerSwitch()` `TypeError` caused by setting `clear_api_key` on an empty profile, so the topbar shows *Ready* instead of *Initialization error…*; fix `provider_profiles` synchronization in `app/server.py` so *Delete saved key* permanently clears only the active provider.
+
 ## v1.5.0 (2026-12-28)
 
 - **Mobile UI for iPhone (r43–r47):** consolidated responsive shell, touch-sized navigation and controls, mobile session drawer/options panel, refined Settings modal, and a compact composer/topbar layout.

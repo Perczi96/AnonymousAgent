@@ -126,7 +126,7 @@ def test_r46_parallel_startup_defer_and_hidden_tab_polling_pause():
         "nemo_automations.js",
         "nemo_command_palette.js",
     ):
-        assert re.search(rf'<script[^>]+src="/static/{re.escape(script_name)}\?v=20261229-v1\.5\.0-r48"[^>]*\bdefer\b', html)
+        assert re.search(rf'<script[^>]+src="/static/{re.escape(script_name)}\?v=20261229-v1\.5\.0-r50"[^>]*\bdefer\b', html)
 
     assert "stopContextTimer()" in addons_js
     assert "visibilitychange" in addons_js
@@ -142,9 +142,9 @@ def test_r46_cache_version_historical_markers_and_hygiene():
     auto_js = (ROOT / "app/static/nemo_automations.js").read_text(encoding="utf-8")
     sw = (ROOT / "app/static/nemo-sw.js").read_text(encoding="utf-8")
 
-    assert "const CACHE='nemo-shell-v1.5.0-r48'" in sw
-    assert "20261229-v1.5.0-r48" in html and "20261229-v1.5.0-r48" in sw
-    assert "nemo_addons.css?v=20261229-v1.5.0-r48" in html
+    assert "const CACHE='nemo-shell-v1.5.0-r50'" in sw
+    assert "20261229-v1.5.0-r50" in html and "20261229-v1.5.0-r50" in sw
+    assert "nemo_addons.css?v=20261229-v1.5.0-r50" in html
     assert not re.search(r'(?:href|src)="[^"]*\?v=20261226-v1\.4\.2-r45"', html)
 
     for marker in (
@@ -179,7 +179,7 @@ def test_r46_cache_version_historical_markers_and_hygiene():
     orphans = sorted(set(audit.labels) - set(audit.ids))
     assert not orphans, f"orphan labels: {orphans}"
     assert not [url for url in audit.resources if url.startswith(("http://", "https://"))]
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.5.0"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.5.1"
 
 
 def test_r46_all_touched_js_and_inline_scripts_parse(tmp_path: Path):

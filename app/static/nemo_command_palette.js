@@ -214,6 +214,9 @@
   function open() {
     ensureUi(); if (!overlay) return;
     if (!overlay.hidden) { closePalette(); return; }
+    window.nemoCloseEnvironment?.();window.nemoCloseQuickControls?.(false);window.nemoCloseAttachmentMenu?.();
+    const sessions=$('nemoSessionDropdown');if(sessions&&!sessions.hidden){sessions.hidden=true;$('nemoSessionBackdrop')&&($('nemoSessionBackdrop').hidden=true);$('nemoSpatialShell')?.classList.remove('nemo-sessions-open');$('nemoSessionTrigger')?.setAttribute('aria-expanded','false');}
+    const context=$('nemo-ctx-details');if(context)context.hidden=true;$('nemo-ctx-summary')?.setAttribute('aria-expanded','false');
     previousFocus = document.activeElement;
     commands = buildCommands(); activeIndex = 0; input.value = '';
     overlay.hidden = false; overlay.setAttribute('aria-hidden', 'false'); document.body.classList.add('nemo-command-open');

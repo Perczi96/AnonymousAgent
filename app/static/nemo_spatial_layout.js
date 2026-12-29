@@ -37,7 +37,7 @@
   if(el('chatViewBtn')){el('chatViewBtn').setAttribute('data-i18n','view_ops');el('chatViewBtn').textContent=nt('view_ops','Operacje');}
   if(el('analyticsViewBtn')){el('analyticsViewBtn').setAttribute('data-i18n','view_analytics');el('analyticsViewBtn').textContent=nt('view_analytics','Analityka');}
   move(r.model,shell.querySelector('#nemoModelMount'));move(r.status,shell.querySelector('#nemoStatusMount'));move(r.environment,shell.querySelector('#nemoEnvironmentMount'));move(r.timer,shell.querySelector('#nemoTimerMount'));move(r.takeover,shell.querySelector('#nemoTakeoverMount'));move(r.preview,shell.querySelector('#nemoPreviewMount'));move(r.settings,shell.querySelector('#nemoSettingsMount'));
-  if(r.search||r.sessions){const dd=el('nemoSessionDropdown');move(r.newSession,dd);move(r.search,dd);move(r.sessions,dd);shell.querySelector('.nemo-brand-pill').appendChild(el('nemoSessionBackdrop'));shell.querySelector('.nemo-brand-pill').appendChild(dd);}
+  if(r.search||r.sessions){const dd=el('nemoSessionDropdown');move(r.newSession,dd);move(r.search,dd);move(r.sessions,dd);document.body.appendChild(el('nemoSessionBackdrop'));document.body.appendChild(dd);}
   const settingsMount=shell.querySelector('#nemoSettingsMount');
   if(settingsMount&&!el('nemoQuickControlsBtn')){
    const qBtn=document.createElement('button');qBtn.id='nemoQuickControlsBtn';qBtn.type='button';qBtn.className='nemo-icon-action nemo-quick-controls-btn';
@@ -118,13 +118,16 @@
   const nav=el('nemoModeMount')?.parentElement,subBtn=el('nemoSubagentsNavBtn'),autoBtn=el('nemoAutomationsNavBtn'),analyticsBtn=el('analyticsViewBtn');if(nav&&subBtn&&analyticsBtn)nav.insertBefore(analyticsBtn,autoBtn);if(subBtn)subBtn.innerHTML='<span data-i18n="view_subagents">'+nt('view_subagents','Subagenci')+'</span><span id="nemoSubagentCount">0</span>';if(autoBtn){autoBtn.setAttribute('data-i18n','view_automations');autoBtn.textContent=nt('view_automations','Automatyzacje');}
   const trigger=el('nemoSessionTrigger'),dd=el('nemoSessionDropdown'),sessionBackdrop=el('nemoSessionBackdrop');
   const closeSessions=(restore=true)=>{if(!dd)return;dd.hidden=true;sessionBackdrop.hidden=true;shell.classList.remove('nemo-sessions-open');trigger?.setAttribute('aria-expanded','false');if(restore)trigger?.focus();};
-  const openSessions=()=>{if(!dd)return;dd.hidden=false;sessionBackdrop.hidden=false;shell.classList.add('nemo-sessions-open');trigger?.setAttribute('aria-expanded','true');el('nemoSessionClose')?.focus();};
-  trigger?.addEventListener('click',()=>dd?.hidden?openSessions():closeSessions(false));
+  window.nemoCloseSessions=closeSessions;
+  const positionSessions=()=>{if(!dd||dd.hidden||!trigger)return;const mobile=mobileShellMedia.matches;const r=trigger.getBoundingClientRect();if(mobile){dd.style.top='env(safe-area-inset-top)';dd.style.left='0px';dd.style.right='auto';dd.style.bottom='env(safe-area-inset-bottom)';dd.style.width='min(88vw,360px)';}else{dd.style.top=Math.max(8,Math.min(window.innerHeight-180,r.bottom+8))+'px';dd.style.left=Math.max(8,Math.min(window.innerWidth-368,r.left))+'px';dd.style.right='auto';dd.style.bottom='auto';dd.style.width='min(360px,calc(100vw - 24px))';}};
+  const openSessions=()=>{if(!dd)return;window.nemoCloseEnvironment?.();closeQuickControls?.(false);closeOptions?.(false);document.getElementById('nemo-ctx-details')&&(document.getElementById('nemo-ctx-details').hidden=true);document.getElementById('nemo-ctx-summary')?.setAttribute('aria-expanded','false');window.NemoCommandPalette?.close();dd.hidden=false;sessionBackdrop.hidden=false;shell.classList.add('nemo-sessions-open');trigger?.setAttribute('aria-expanded','true');positionSessions();el('nemoSessionClose')?.focus();};
+  trigger?.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();dd?.hidden?openSessions():closeSessions(false);});
   el('nemoSessionClose')?.addEventListener('click',()=>closeSessions());
   sessionBackdrop?.addEventListener('click',()=>closeSessions());
   el('sessionsList')?.addEventListener('click',()=>closeSessions());
   el('newSessionBtn')?.addEventListener('click',()=>closeSessions());
-  document.addEventListener('click',e=>{if(!e.target.closest('.nemo-brand-pill')&&!dd?.hidden)closeSessions(false);});
+  document.addEventListener('pointerdown',e=>{if(!dd?.hidden&&!dd.contains(e.target)&&!trigger?.contains(e.target))closeSessions(false);},true);
+  window.addEventListener('resize',positionSessions,{passive:true});window.addEventListener('scroll',positionSessions,{passive:true,capture:true});
   const options=el('mobileOptionsBtn'),optionsPanel=el('nemoOptionsPanel');
   const syncOptionsPanelOffset=()=>{
    if(!optionsPanel||!composer||!composer.classList.contains('nemo-options-open'))return;
@@ -142,8 +145,8 @@
   document.addEventListener('pointerdown',e=>{if(composer?.classList.contains('nemo-options-open')&&!e.target.closest('#nemoOptionsPanel')&&!e.target.closest('#mobileOptionsBtn'))closeOptions(false);});
   if(typeof ResizeObserver!=='undefined'&&composer){new ResizeObserver(()=>syncOptionsPanelOffset()).observe(composer);}
   window.addEventListener('resize',syncOptionsPanelOffset,{passive:true});
-  const syncThinkingLabel=()=>{const q=el('thinkingQuickLevel'),label=options;if(q&&label){const names={off:nt('thinking_short_off','Wył.'),auto:'Auto',low:nt('thinking_low','Niskie'),medium:nt('thinking_medium','Średnie'),high:nt('thinking_high','Wysokie'),max:nt('thinking_short_max','Maks.')};label.textContent=nt('options_btn_prefix','Opcje • ')+(names[q.value]||q.value);}};
-  el('thinkingQuickLevel')?.addEventListener('change',syncThinkingLabel);el('thinkingLevel')?.addEventListener('change',syncThinkingLabel);syncThinkingLabel();
+  const syncThinkingLabel=()=>{const q=el('thinkingQuickLevel');if(!q)return;const names={off:nt('thinking_short_off','Wył.'),auto:'Auto',low:nt('thinking_low','Niski'),medium:nt('thinking_medium','Średni'),high:nt('thinking_high','Wysoki'),max:nt('thinking_short_max','Maks.')};Array.from(q.options).forEach(opt=>{if(names[opt.value])opt.textContent=names[opt.value];});if(!q.value||!q.querySelector('option:checked'))q.value='auto';if(options)options.textContent=nt('options_btn_prefix','Opcje • ')+(names[q.value]||q.value||'Auto');q.setAttribute('aria-label',nt('thinking_quick_label','Myślenie')+' — '+(names[q.value]||q.value||'Auto'));};
+  el('thinkingQuickLevel')?.addEventListener('change',syncThinkingLabel);el('thinkingLevel')?.addEventListener('change',syncThinkingLabel);document.addEventListener('nemo-thinking-level-sync',syncThinkingLabel);syncThinkingLabel();
 
   /* Quick Controls portalled popover — 1-click access to frequent settings, synced bidirectionally with /api/settings */
   const qcBtn=el('nemoQuickControlsBtn');
@@ -210,7 +213,7 @@
    qcPop.style.left=left+'px';qcPop.style.top=top+'px';
   };
   const closeQuickControls=(restore=false)=>{if(!qcPop||qcPop.hidden)return;qcPop.hidden=true;qcBtn?.setAttribute('aria-expanded','false');if(restore)qcBtn?.focus();};
-  const openQuickControls=()=>{if(!qcPop)return;syncQuickControls();qcPop.hidden=false;qcBtn?.setAttribute('aria-expanded','true');placeQuickPopover();el('nemoQuickControlsClose')?.focus();};
+  const openQuickControls=()=>{if(!qcPop)return;closeSessions(false);window.nemoCloseEnvironment?.();window.nemoCloseAttachmentMenu?.();closeOptions?.(false);const ctx=el('nemo-ctx-details');if(ctx)ctx.hidden=true;el('nemo-ctx-summary')?.setAttribute('aria-expanded','false');window.NemoCommandPalette?.close();syncQuickControls();qcPop.hidden=false;qcBtn?.setAttribute('aria-expanded','true');placeQuickPopover();el('nemoQuickControlsClose')?.focus();};
   qcBtn?.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();qcPop.hidden?openQuickControls():closeQuickControls(false);});
   el('nemoQuickControlsClose')?.addEventListener('click',()=>closeQuickControls(true));
   document.addEventListener('pointerdown',e=>{if(qcPop&&!qcPop.hidden&&!qcPop.contains(e.target)&&!qcBtn?.contains(e.target))closeQuickControls(false);});
@@ -237,13 +240,13 @@
   });
   el('nemoQuickSiteFilterEdit')?.addEventListener('click',()=>{closeQuickControls(false);window.openSettings?.('site-filter');});
   el('nemoQuickOpenSettings')?.addEventListener('click',()=>{closeQuickControls(false);window.openSettings?.('model');});
-  window.nemoSyncQuickControls=syncQuickControls;
+  window.nemoSyncQuickControls=syncQuickControls;window.nemoCloseQuickControls=closeQuickControls;
   ['subagentsEnabled','askBeforeRisky','enableClipboardTool','allowBrowserSessionStorageRead','siteFilterMode','siteFilterDomains'].forEach(id=>{
    el(id)?.addEventListener('change',syncQuickControls);
   });
   syncQuickControls();
 
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(qcPop&&!qcPop.hidden){e.preventDefault();e.stopImmediatePropagation();closeQuickControls(true);}else if(dd&&!dd.hidden){e.preventDefault();closeSessions();}else if(composer?.classList.contains('nemo-options-open')){e.preventDefault();closeOptions();}}});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(qcPop&&!qcPop.hidden){e.preventDefault();e.stopImmediatePropagation();closeQuickControls(true);}else if(dd&&!dd.hidden){e.preventDefault();e.stopImmediatePropagation();closeSessions();}else if(composer?.classList.contains('nemo-options-open')){e.preventDefault();closeOptions();}}});
   // One shared responsive query for the mobile shell, including low landscape iPhones.
   const mobileShellQuery='(max-width: 760px), (max-width: 980px) and (max-height: 520px) and (orientation: landscape)';
   const mobileShellMedia=window.matchMedia(mobileShellQuery);

@@ -4,7 +4,7 @@
 
 # Anonymous Agent — Nemo
 
-**Wersja: 1.5.0**
+**Wersja: 1.5.1**
 
 Nemo to lokalny agent AI z lekkim interfejsem webowym i automatyzacją przeglądarki przez Chromium CDP lub natywny W3C WebDriver BiDi dla Firefoksa/Tor Browsera. Sam wybierasz model, dostawcę, narzędzia i poziom autonomii. Aplikacja działa na Twoim komputerze; sam model może być lokalny albo zdalny — zależnie od konfiguracji.
 
@@ -14,7 +14,7 @@ Nemo jest niezależnym projektem, a nie usługą chmurową ani paczką z dołąc
 
 ## Co wyróżnia Nemo?
 
-Wersja 1.5.0 przynosi mobilny interfejs iPhone (r43–r47), mocniejsze bezpieczeństwo przeglądarki i wykonywania oraz mniejsze obciążenie HDD, sprzętu z 6 GB RAM i połączeń LAN. Najważniejsze zmiany: filtr domen `Dostęp do stron` (`site_filter`), opt-in cookies/storage bez zapisu na dysk i wycieku przez SSE, sandbox `bubblewrap` z `--info-fd`, centralna redakcja w `redaction.py`, utwardzony updater/Nuclei/Virtual Desktop/obsługa ZIP bomb i limity `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-owy `/context`, inkrementalne Myśli i skrypty UI z defer; rzeczywisty `Cache Hit Rate (%)`, mądrzejsi Subagenci oraz pełne PL/EN (930/930 kluczy). Rejestr zachowuje **36 bazowych narzędzi + 3 narzędzia opt-in** (w tym clipboard). Czysty start Windows z ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, fallbackiem bez bwrap i Chrome CDP zweryfikowano na fizycznym sprzęcie.
+Wersja 1.5.1 przynosi mobilny interfejs iPhone (r43–r47), mocniejsze bezpieczeństwo przeglądarki i wykonywania oraz mniejsze obciążenie HDD, sprzętu z 6 GB RAM i połączeń LAN. Najważniejsze zmiany: filtr domen `Dostęp do stron` (`site_filter`), opt-in cookies/storage bez zapisu na dysk i wycieku przez SSE, sandbox `bubblewrap` z `--info-fd`, centralna redakcja w `redaction.py`, utwardzony updater/Nuclei/Virtual Desktop/obsługa ZIP bomb i limity `MAX_LOG_BYTES`; `GZipSSEBypassMiddleware`, `sessions_index.json`, RAM-owy `/context`, inkrementalne Myśli i skrypty UI z defer; rzeczywisty `Cache Hit Rate (%)`, mądrzejsi Subagenci oraz pełne PL/EN (930/930 kluczy). Rejestr zachowuje **36 bazowych narzędzi + 3 narzędzia opt-in** (w tym clipboard). Czysty start Windows z ZIP + Python 3.12 + `Start_Nemo_Windows.bat`, fallbackiem bez bwrap i Chrome CDP zweryfikowano na fizycznym sprzęcie.
 
 | Funkcja | Co robi |
 |---|---|

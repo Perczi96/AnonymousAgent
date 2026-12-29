@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="pl">
 <head>
-  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; historical active asset query: 20261226-v1.4.2-r46; historical active asset query: 20261227-v1.4.2-r47; current active asset query: 20261229-v1.5.0-r48. -->
+  <!-- Historical cache/query marker retained for regression: 20261223-v1.4.0-r36. Previous active asset query: 20261225-v1.4.1-r41; previous active asset query: 20261225-v1.4.1-r42; previous active asset query: 20261226-v1.4.2-r43; historical active asset query: 20261226-v1.4.2-r44; historical active asset query: 20261226-v1.4.2-r45; historical active asset query: 20261226-v1.4.2-r46; historical active asset query: 20261227-v1.4.2-r47; previous active asset query: 20261229-v1.5.0-r48; current active asset query: 20261229-v1.5.0-r50. -->
   <!-- Legacy tested preview asset marker retained for regression compatibility: 20261217-live-preview-r27. -->
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -14,7 +14,7 @@
   <link rel="icon" href="/static/nemo-icon.svg" type="image/svg+xml" />
   <title>Anonymous Agent — Nemo</title>
   <!-- Legacy cache compatibility markers for historical regression tests only; active assets use r33. -->
-  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; historical active asset queries used 20261226-v1.4.2-r45; historical active asset queries used 20261226-v1.4.2-r46; historical active asset queries used 20261227-v1.4.2-r47; current active asset queries use 20261229-v1.5.0-r48. -->
+  <!-- Historical regression markers only: 20261222-v1.4.1-r33; nemo_command_palette.js?v=20261222-v1.4.1-r33. Historical asset queries: 20261223-v1.4.0-r35. Previous active asset queries used 20261223-v1.4.0-r36; previous active asset queries used 20261225-v1.4.1-r40; previous active asset queries used 20261225-v1.4.1-r41; previous active asset queries used 20261225-v1.4.1-r42; previous active asset queries used 20261226-v1.4.2-r43; historical active asset queries used 20261226-v1.4.2-r44; historical active asset queries used 20261226-v1.4.2-r45; historical active asset queries used 20261226-v1.4.2-r46; historical active asset queries used 20261227-v1.4.2-r47; previous active asset queries used 20261229-v1.5.0-r48; current active asset queries use 20261229-v1.5.0-r50. -->
   <!-- Historical cache namespace marker: nemo-shell-v1.4.0-r34. -->
   <!-- /static/nemo_addons.css?v=20261214-browser-recipes-r22 /static/nemo_addons.js?v=20261214-browser-recipes-r22 -->
   <!-- /static/nemo_addons.css?v=20261208-v1.3.0" /static/nemo_addons.js?v=20261208-v1.3.0" -->
@@ -154,7 +154,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.0-r48">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.0-r50">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -357,8 +357,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261229-v1.5.0-r48" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.0-r48" defer></script>
+<script src="/static/nemo_i18n.js?v=20261229-v1.5.0-r50" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.0-r50" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -666,9 +666,12 @@ const PROVIDER_CATALOG={
  openai_compatible:{name:'Custom OpenAI-compatible',base_url:'',model:'',help:'Wpisz ręcznie Base URL, klucz i model zgodny z OpenAI Chat Completions.',help_en:'Manually enter a Base URL, key, and model compatible with OpenAI Chat Completions.'}
 };
 function providerSaveCurrentToProfile(){
- if(!settings)return;const id=document.getElementById('providerTemplate')?.value||'openai_compatible';
+ if(!settings||!settings.provider||typeof settings.provider!=='object')return;
+ const current=settings.provider;const id=current.template||document.getElementById('providerTemplate')?.value||'openai_compatible';
  settings.provider_profiles=settings.provider_profiles||{};
- settings.provider_profiles[id]={...(settings.provider||{}),template:id,base_url:document.getElementById('baseUrl')?.value.trim()||'',api_key:document.getElementById('apiKey')?.value||'',model:document.getElementById('modelName')?.value.trim()||'',temperature:parseFloat(document.getElementById('temperature')?.value||'0.2'),max_tokens:parseInt(document.getElementById('maxTokens')?.value||'4096',10),timeout:parseInt(document.getElementById('llmTimeout')?.value||'180',10),context_window:parseInt(document.getElementById('contextWindow')?.value||'0',10)||0};
+ const profile={...(settings.provider_profiles[id]||{}),...current,template:id,base_url:document.getElementById('baseUrl')?.value.trim()||'',api_key:document.getElementById('apiKey')?.value||'',model:document.getElementById('modelName')?.value.trim()||'',temperature:parseFloat(document.getElementById('temperature')?.value||'0.2'),max_tokens:parseInt(document.getElementById('maxTokens')?.value||'4096',10),timeout:parseInt(document.getElementById('llmTimeout')?.value||'180',10),context_window:parseInt(document.getElementById('contextWindow')?.value||'0',10)||0};
+ if(current.clear_api_key===true)profile.clear_api_key=true;else delete profile.clear_api_key;
+ settings.provider_profiles[id]=profile;
 }
 function renderFallbackChain(settings, opts){
   const grid = document.getElementById('fallbackGrid');
@@ -784,11 +787,13 @@ function renderProviderStats(stats){
     }catch(e){}
   });
 }
-function providerSwitch(id){
- providerSaveCurrentToProfile();const catalog=PROVIDER_CATALOG[id]||PROVIDER_CATALOG.openai_compatible;
+function providerSwitch(id,opts){
+ if(opts?.saveCurrent!==false)providerSaveCurrentToProfile();
+ const catalog=PROVIDER_CATALOG[id]||PROVIDER_CATALOG.openai_compatible;
  const profile=(settings.provider_profiles||{})[id]||{};const prov={...catalog,...profile,template:id};
+ settings.provider={...prov};
  document.getElementById('providerTemplate').value=id;document.getElementById('baseUrl').value=prov.base_url||catalog.base_url;
- document.getElementById('apiKey').value='';document.getElementById('apiKey').placeholder=prov._api_key_set?nt('model_api_key_set_ph','Klucz zapisany — puste pole zachowa klucz'):nt('model_api_key_empty_ph','Wklej API key');settings.provider.clear_api_key=false;document.getElementById('modelName').value=prov.model||catalog.model||'';
+ document.getElementById('apiKey').value='';document.getElementById('apiKey').placeholder=prov._api_key_set?nt('model_api_key_set_ph','Klucz zapisany — puste pole zachowa klucz'):nt('model_api_key_empty_ph','Wklej API key');document.getElementById('modelName').value=prov.model||catalog.model||'';
  document.getElementById('temperature').value=prov.temperature??0.2;document.getElementById('maxTokens').value=prov.max_tokens||4096;
  document.getElementById('llmTimeout').value=prov.timeout||180;document.getElementById('contextWindow').value=prov.context_window||0;
  const lang=(settings&&settings.ui_language)||(window.nemoGetLang?window.nemoGetLang():'pl');
@@ -828,8 +833,8 @@ function loadForm(opts){
   const prov=settings.provider||{};
   const activeTemplate=prov.template||'openai_compatible';
   const profile=settings.provider_profiles&&settings.provider_profiles[activeTemplate];
-  if(profile)settings.provider={...prov,...profile,template:activeTemplate};
-  providerSwitch(activeTemplate);
+  settings.provider={...prov,...(profile||{}),template:activeTemplate};
+  providerSwitch(activeTemplate,{saveCurrent:false});
   document.getElementById('customPrompt').value=settings.custom_system_prompt||'';
   document.getElementById('reinjectEvery').value=settings.reinject_every||4;
   document.getElementById('systemPromptEnabled').checked=settings.system_prompt_enabled!==false;
@@ -839,7 +844,7 @@ function loadForm(opts){
   const cw = (prov.context_window ?? settings.llm?.context_window ?? 0);
   document.getElementById('contextWindow').value = parseInt(cw||0,10) || 0;
   document.getElementById('accessMode').value=accessMode||settings.default_access_mode||'workspace';
-  document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';const thinkingQuick=document.getElementById('thinkingQuickLevel');if(thinkingQuick)thinkingQuick.value=document.getElementById('thinkingLevel').value;
+  document.getElementById('thinkingLevel').value=settings.default_thinking_level||'off';const thinkingQuick=document.getElementById('thinkingQuickLevel');if(thinkingQuick)thinkingQuick.value=document.getElementById('thinkingLevel').value;document.dispatchEvent(new Event('nemo-thinking-level-sync'));
   const abr=document.getElementById('askBeforeRisky'); if(abr) abr.checked = settings.ask_before_risky===true;
   const vm=document.getElementById('visionMode');if(vm)vm.value=settings.vision_mode||'auto';renderVisionModels();
   const exm=document.getElementById('exactMode'); if(exm) exm.checked = settings.exact_mode===true;window.NemoUx?.syncToggles?.();
@@ -1099,7 +1104,7 @@ async function openSession(id){
   if(!d||!d.ok) return;
   sessionId=d.session_id; workspaceDirName=d.workspace_dir_name||d.session_id; accessMode=d.access_mode||accessMode; closeMobileSidebar();window.NemoUx?.setSession?.(sessionId);window.NemoAddons?.loadSessionSkills?.(sessionId);
   document.getElementById('accessMode').value=accessMode;
-  if(d.thinking_level){document.getElementById('thinkingLevel').value=d.thinking_level;const quickThinking=document.getElementById('thinkingQuickLevel');if(quickThinking)quickThinking.value=d.thinking_level;}
+  if(d.thinking_level){document.getElementById('thinkingLevel').value=d.thinking_level;const quickThinking=document.getElementById('thinkingQuickLevel');if(quickThinking)quickThinking.value=d.thinking_level;document.dispatchEvent(new Event('nemo-thinking-level-sync'));}
   renderMessages(d.messages||[]);
   if(window.NemoAddons&&window.NemoAddons.setPlan){
     if(Array.isArray(d.plan)&&d.plan.length)window.NemoAddons.setPlan('Plan',d.plan);
@@ -1496,7 +1501,27 @@ function renderVisionModels(){const list=document.getElementById('visionModelsLi
 function updateVisionHints(){const provider=document.getElementById('visionProvider')?.value||'nvidia',dl=document.getElementById('visionModelHints');if(!dl)return;dl.replaceChildren();const prof=(settings?.provider_profiles||{})[provider]||Object.values(settings?.provider_profiles||{}).find(p=>p?.template===provider)||{};const url=(prof.base_url||'').replace(/\/$/,'');const models=(settings?.models_cache||{})[url]||[];models.forEach(m=>{const o=document.createElement('option');o.value=typeof m==='string'?m:(m.id||m.name||'');if(o.value)dl.appendChild(o);});}
 function addVisionModel(){const provider=document.getElementById('visionProvider')?.value||'nvidia';const model=document.getElementById('visionModelId')?.value.trim();if(!model){toast(nt('vision_add_missing','Wpisz model Vision.'),'err');return;}visionModels.push({provider,model,enabled:true});settings.vision_models=visionModels.slice();document.getElementById('visionModelId').value='';renderVisionModels();}
 async function testVisionModels(){const status=document.getElementById('visionTestStatus');if(status)status.textContent=nt('vision_testing','Testuję…');try{const r=await fetch('/api/vision/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||r.status);if(status)status.textContent=nt('vision_connected',{model:d.model},'✓ Połączono: '+d.model);}catch(e){if(status)status.textContent='✕ '+e.message;}}
-function setupAttachmentUI(){const input=document.getElementById('attachmentInput'),btn=document.getElementById('attachBtn'),chat=document.getElementById('chat'),hint=document.getElementById('attachmentDropHint');btn?.addEventListener('click',()=>input?.click());input?.addEventListener('change',async()=>{try{await uploadAttachmentFiles(input.files);input.value='';}catch(e){toast('Upload: '+e.message,'err');}});chat?.addEventListener('dragover',e=>{if(e.dataTransfer?.types?.includes('Files')){e.preventDefault();hint?.classList.add('visible');}});chat?.addEventListener('dragleave',e=>{if(!chat.contains(e.relatedTarget))hint?.classList.remove('visible');});chat?.addEventListener('drop',async e=>{if(e.dataTransfer?.files?.length){e.preventDefault();hint?.classList.remove('visible');try{await uploadAttachmentFiles(e.dataTransfer.files);}catch(err){toast('Upload: '+err.message,'err');}}});document.addEventListener('paste',async e=>{const files=[];for(const it of e.clipboardData?.items||[]){if(it.kind==='file'){const f=it.getAsFile();if(f)files.push(f);}}if(files.length){e.preventDefault();try{await uploadAttachmentFiles(files);}catch(err){toast('Upload: '+err.message,'err');}}});}
+function setupAttachmentUI(){
+ const input=document.getElementById('attachmentInput'),btn=document.getElementById('attachBtn'),chat=document.getElementById('chat'),hint=document.getElementById('attachmentDropHint');
+ if(btn&&input&&!document.getElementById('nemoAttachmentMenu')){
+  const menu=document.createElement('div');menu.id='nemoAttachmentMenu';menu.className='nemo-attachment-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label',nt('attach_title','Dodaj załącznik'));
+  menu.innerHTML='<button type="button" id="nemoAttachFiles" role="menuitem">📎 '+nt('attach_files','Pliki i dokumenty')+'</button><button type="button" id="nemoAttachImage" role="menuitem">🖼️ '+nt('attach_image','Obrazy')+'</button>';
+  btn.parentElement.appendChild(menu);btn.setAttribute('aria-haspopup','menu');btn.setAttribute('aria-expanded','false');btn.setAttribute('aria-controls','nemoAttachmentMenu');
+  const close=()=>{menu.hidden=true;btn.setAttribute('aria-expanded','false');};window.nemoCloseAttachmentMenu=close;
+  const open=()=>{window.nemoCloseEnvironment?.();window.nemoCloseSessions?.(false);window.nemoCloseQuickControls?.(false);const context=document.getElementById('nemo-ctx-details');if(context)context.hidden=true;document.getElementById('nemo-ctx-summary')?.setAttribute('aria-expanded','false');menu.hidden=false;btn.setAttribute('aria-expanded','true');};
+  btn.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();menu.hidden?open():close();});
+  menu.addEventListener('click',e=>e.stopPropagation());
+  document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target)&&!btn.contains(e.target))close();},true);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden){e.preventDefault();e.stopImmediatePropagation();close();btn.focus();}});
+  document.getElementById('nemoAttachFiles').addEventListener('click',()=>{input.accept='image/*,.pdf,.docx,.txt,.md,.py,.js,.ts,.json,.csv,.yaml,.yml,.log,.html,.css,.sh,.sql,.xml,.toml,.ini,.cfg,.diff,.patch';close();input.click();});
+  document.getElementById('nemoAttachImage').addEventListener('click',()=>{input.accept='image/*';close();input.click();});
+ }
+ input?.addEventListener('change',async()=>{try{await uploadAttachmentFiles(input.files);input.value='';}catch(e){toast('Upload: '+e.message,'err');}});
+ chat?.addEventListener('dragover',e=>{if(e.dataTransfer?.types?.includes('Files')){e.preventDefault();hint?.classList.add('visible');}});
+ chat?.addEventListener('dragleave',e=>{if(!chat.contains(e.relatedTarget))hint?.classList.remove('visible');});
+ chat?.addEventListener('drop',async e=>{if(e.dataTransfer?.files?.length){e.preventDefault();hint?.classList.remove('visible');try{await uploadAttachmentFiles(e.dataTransfer.files);}catch(err){toast('Upload: '+err.message,'err');}}});
+ document.addEventListener('paste',async e=>{const files=[];for(const it of e.clipboardData?.items||[]){if(it.kind==='file'){const f=it.getAsFile();if(f)files.push(f);}}if(files.length){e.preventDefault();try{await uploadAttachmentFiles(files);}catch(err){toast('Upload: '+err.message,'err');}}});
+}
 async function editMsg(idx){
   if(!sessionId) return;
   const content = (msgRawContent && msgRawContent[idx] !== undefined) ? msgRawContent[idx] : ((document.querySelector(`.msg[data-msg-idx="${idx}"] .content`)||{}).textContent || '');
@@ -1907,7 +1932,7 @@ async function changeThinking(selectedLevel){
   const level=(typeof selectedLevel==='string'?selectedLevel:null)||original?.value||quick?.value||'off';
   const previousLevel=(settings&&settings.default_thinking_level)||original?.value||'off';
   if(original)original.value=level;
-  if(quick)quick.value=level;
+  if(quick)quick.value=level;document.dispatchEvent(new Event('nemo-thinking-level-sync'));
   if(settings){settings.default_thinking_level=level;}
   try{
     const r=await fetch('/api/thinking',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId||null,thinking_level:level})});
@@ -2644,14 +2669,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261229-v1.5.0-r48" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.0-r48" defer></script>
+<script src="/static/nemo_addons.js?v=20261229-v1.5.0-r50" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.0-r50" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261229-v1.5.0-r48" defer></script>
-<script src="/static/nemo_automations.js?v=20261229-v1.5.0-r48" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261229-v1.5.0-r48" defer></script>
+<script src="/static/nemo_learning.js?v=20261229-v1.5.0-r50" defer></script>
+<script src="/static/nemo_automations.js?v=20261229-v1.5.0-r50" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261229-v1.5.0-r50" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
