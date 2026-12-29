@@ -1474,3 +1474,238 @@
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initProfileBackupUi,{once:true});
  else initProfileBackupUi();
 })();
+
+(function(){
+ 'use strict';
+ const PRESET_URLS={
+  nvidia:'https://integrate.api.nvidia.com/v1',
+  openrouter:'https://openrouter.ai/api/v1',
+  openai:'https://api.openai.com/v1',
+  ollama:'http://127.0.0.1:11434/v1',
+  lmstudio:'http://127.0.0.1:1234/v1',
+  openai_compatible:''
+ };
+ const LOCAL_SET=new Set(['ollama','lmstudio']);
+ const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);
+
+ function initOnboardingWizard(){
+  const overlay=document.getElementById('nemoOnboardingModal');
+  if(!overlay||overlay.dataset.nemoBound==='1')return;
+  overlay.dataset.nemoBound='1';
+  const dialog=overlay.querySelector('[role="dialog"]');
+  const closeBtn=document.getElementById('onbCloseBtn');
+  const skipBtn=document.getElementById('onbSkipBtn');
+  const backBtn=document.getElementById('onbBackBtn');
+  const nextBtn=document.getElementById('onbNextBtn');
+  const finishBtn=document.getElementById('onbFinishBtn');
+  const langPl=document.getElementById('onbLangPl');
+  const langEn=document.getElementById('onbLangEn');
+  const providerSel=document.getElementById('onbProvider');
+  const baseUrlInput=document.getElementById('onbBaseUrl');
+  const allowLanWrap=document.getElementById('onbAllowLanWrap');
+  const allowLanBox=document.getElementById('onbAllowLan');
+  const apiKeyInput=document.getElementById('onbApiKey');
+  const modelInput=document.getElementById('onbModel');
+  const testBtn=document.getElementById('onbTestBtn');
+  const probeBox=document.getElementById('onbProbeResult');
+  const saveErr=document.getElementById('onbSaveError');
+  const envBrowser=document.getElementById('onbEnvBrowser');
+  const envSandbox=document.getElementById('onbEnvSandbox');
+  const envLan=document.getElementById('onbEnvLan');
+  const pinLocalNote=document.getElementById('onbPinLocalNote');
+  const openBackupBtn=document.getElementById('onbOpenBackupBtn');
+  const restartBtn=document.getElementById('nemoOnboardingRestartBtn');
+
+  let step=1, prevFocus=null, statusCache=null, busy=false;
+
+  const clearSecret=()=>{if(apiKeyInput)apiKeyInput.value='';};
+  const showSaveErr=(msg)=>{if(!saveErr)return;if(!msg){saveErr.hidden=true;saveErr.textContent='';}else{saveErr.hidden=false;saveErr.textContent=msg;}};
+  const renderStep=(n)=>{
+   step=Math.max(1,Math.min(4,n));
+   overlay.querySelectorAll('[data-onb-step]').forEach(el=>{el.hidden=Number(el.dataset.onbStep)!==step;});
+   overlay.querySelectorAll('[data-onb-pill]').forEach(el=>{el.classList.toggle('active',Number(el.dataset.onbPill)===step);});
+   if(backBtn)backBtn.hidden=step===1;
+   if(nextBtn)nextBtn.hidden=step===4;
+   if(finishBtn)finishBtn.hidden=step!==4;
+   showSaveErr('');
+  };
+  const syncProviderFields=()=>{
+   const p=providerSel?.value||'nvidia';
+   const isLocal=LOCAL_SET.has(p);
+   if(allowLanWrap)allowLanWrap.hidden=!isLocal;
+   if(!isLocal&&allowLanBox)allowLanBox.checked=false;
+   if(baseUrlInput&&!baseUrlInput.dataset.userEdited){baseUrlInput.value=PRESET_URLS[p]||'';}
+   if(baseUrlInput)baseUrlInput.readOnly=(!isLocal&&p!=='openai_compatible');
+  };
+  const syncLangButtons=()=>{
+   const cur=(window.nemoGetLang?window.nemoGetLang():'pl')==='en'?'en':'pl';
+   langPl?.classList.toggle('active',cur==='pl');
+   langEn?.classList.toggle('active',cur==='en');
+  };
+  const renderEnv=(st)=>{
+   statusCache=st||statusCache||{};
+   if(envBrowser)envBrowser.textContent=statusCache.browser_available?(nt('onb_env_ok','Dostępna')+' ('+(statusCache.browser_engine||'cdp')+')'):nt('onb_env_unavailable','Niedostępna (sprawdź po uruchomieniu)');
+   if(envSandbox){
+    const sb=statusCache.sandbox_status;
+    envSandbox.textContent=sb==='active'?nt('onb_sb_active','Aktywna'):(sb==='unsupported_os'?nt('onb_sb_unsupported','Nieobsługiwana na tym systemie (fallback)'):nt('onb_sb_fallback','Tryb fallback (brak bwrap)'));
+   }
+   if(envLan){
+    envLan.textContent=(statusCache.lan_enabled?'LAN ON':'LAN OFF')+' · '+(statusCache.pin_set?'PIN OK':'PIN —');
+   }
+   if(pinLocalNote)pinLocalNote.hidden=statusCache.pin_editable!==false;
+  };
+  const getFocusable=()=>{
+   if(!dialog)return[];
+   return Array.from(dialog.querySelectorAll('button,input,select,textarea,a[href],[tabindex]:not([tabindex="-1"])'))
+    .filter(el=>!el.disabled&&!el.hidden&&el.offsetParent!==null);
+  };
+  const closeModal=(restoreFocus)=>{
+   clearSecret();
+   overlay.classList.remove('open');
+   overlay.setAttribute('aria-hidden','true');
+   if(restoreFocus&&prevFocus&&typeof prevFocus.focus==='function'){try{prevFocus.focus();}catch{}}
+   prevFocus=null;
+  };
+  async function loadStatus(){
+   try{
+    const r=await fetch('/api/onboarding/status',{credentials:'same-origin'});
+    if(!r.ok)return null;
+    const d=await r.json();
+    renderEnv(d);
+    if(d.active_provider&&providerSel&&PRESET_URLS[d.active_provider]!==undefined){providerSel.value=d.active_provider;syncProviderFields();}
+    if(d.active_model&&modelInput&&!modelInput.value)modelInput.value=d.active_model;
+    return d;
+   }catch{return null;}
+  }
+  async function submitComplete(action){
+   if(busy)return;
+   busy=true;showSaveErr('');
+   const curLang=(window.nemoGetLang?window.nemoGetLang():'pl')==='en'?'en':'pl';
+   const payload={action,ui_language:curLang};
+   if(action==='completed'){
+    const p=providerSel?.value||'nvidia';
+    payload.provider=p;
+    payload.model=(modelInput?.value||'').trim();
+    const rawBase=(baseUrlInput?.value||'').trim();
+    if(LOCAL_SET.has(p)||p==='openai_compatible')payload.base_url=rawBase;
+    else payload.base_url=PRESET_URLS[p]||rawBase;
+    if(LOCAL_SET.has(p)&&allowLanBox?.checked)payload.allow_local_lan=true;
+    const keyVal=(apiKeyInput?.value||'').trim();
+    if(keyVal)payload.api_key=keyVal;
+   }
+   try{
+    const r=await fetch('/api/onboarding/complete',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(payload)});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){
+     const he=d.human_error;
+     showSaveErr(nt('onb_save_err',{err:(he&&he.message)||d.message||d.error||('HTTP '+r.status)},'Błąd zapisu'));
+     return;
+    }
+    closeModal(true);
+   }catch(e){
+    showSaveErr(nt('onb_save_err',{err:String(e.message||e)},'Błąd zapisu'));
+   }finally{
+    busy=false;
+   }
+  }
+  async function runProbe(){
+   if(!probeBox||!testBtn)return;
+   testBtn.disabled=true;showSaveErr('');
+   probeBox.hidden=false;probeBox.className='nemo-onb-result';
+   probeBox.textContent=nt('onb_testing','Testowanie połączenia…');
+   const p=providerSel?.value||'nvidia';
+   const body={
+    provider:p,
+    base_url:(LOCAL_SET.has(p)||p==='openai_compatible')?(baseUrlInput?.value||'').trim():(PRESET_URLS[p]||''),
+    model:(modelInput?.value||'').trim(),
+    api_key:(apiKeyInput?.value||'').trim(),
+    allow_local_lan:Boolean(LOCAL_SET.has(p)&&allowLanBox?.checked),
+    lang:(window.nemoGetLang?window.nemoGetLang():'pl')==='en'?'en':'pl'
+   };
+   try{
+    const r=await fetch('/api/onboarding/test-provider',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)});
+    const d=await r.json().catch(()=>({}));
+    probeBox.replaceChildren();
+    const he=d.human_error;
+    const ms=Number(d.latency_ms||0);
+    if(r.ok&&d.connection_ok){
+     const confirmed=d.tool_calling_status==='confirmed';
+     probeBox.className='nemo-onb-result '+(confirmed?'ok':'warn');
+     const strong=document.createElement('strong');
+     strong.textContent=confirmed?nt('onb_probe_confirmed',{ms},'OK · Confirmed'):nt('onb_probe_not_confirmed',{ms},'OK · Not confirmed');
+     probeBox.appendChild(strong);
+    }else{
+     probeBox.className='nemo-onb-result err';
+     const strong=document.createElement('strong');
+     strong.textContent=(he&&he.title)||nt('onb_probe_error','Błąd połączenia');
+     probeBox.appendChild(strong);
+     if(he&&he.message){
+      const pEl=document.createElement('div');pEl.textContent=he.message;probeBox.appendChild(pEl);
+     }
+     if(he&&he.technical_detail){
+      const det=document.createElement('details');
+      const sum=document.createElement('summary');sum.textContent=nt('onb_tech_details','Szczegóły techniczne (zredagowane)');
+      const pre=document.createElement('pre');pre.textContent=he.technical_detail;
+      det.appendChild(sum);det.appendChild(pre);probeBox.appendChild(det);
+     }
+    }
+   }catch(e){
+    probeBox.className='nemo-onb-result err';
+    probeBox.textContent=nt('onb_probe_error','Błąd połączenia');
+   }finally{
+    testBtn.disabled=false;
+   }
+  }
+  async function openWizard(trigger){
+   prevFocus=trigger||document.activeElement;
+   clearSecret();
+   if(probeBox){probeBox.hidden=true;probeBox.replaceChildren();}
+   if(baseUrlInput)delete baseUrlInput.dataset.userEdited;
+   syncLangButtons();syncProviderFields();renderStep(1);
+   overlay.classList.add('open');
+   overlay.setAttribute('aria-hidden','false');
+   setTimeout(()=>{const f=getFocusable();if(f[0])f[0].focus();},10);
+   await loadStatus();
+  }
+  window.openOnboardingWizard=openWizard;
+
+  const setLang=async(l)=>{
+   if(window.nemoSetQuickLanguage)await window.nemoSetQuickLanguage(l);
+   syncLangButtons();
+  };
+  langPl?.addEventListener('click',()=>setLang('pl'));
+  langEn?.addEventListener('click',()=>setLang('en'));
+  providerSel?.addEventListener('change',()=>{if(baseUrlInput)delete baseUrlInput.dataset.userEdited;syncProviderFields();if(probeBox){probeBox.hidden=true;}});
+  baseUrlInput?.addEventListener('input',()=>{baseUrlInput.dataset.userEdited='1';});
+  testBtn?.addEventListener('click',runProbe);
+  backBtn?.addEventListener('click',()=>renderStep(step-1));
+  nextBtn?.addEventListener('click',()=>renderStep(step+1));
+  finishBtn?.addEventListener('click',()=>submitComplete('completed'));
+  skipBtn?.addEventListener('click',()=>submitComplete('skipped'));
+  closeBtn?.addEventListener('click',()=>submitComplete('skipped'));
+  openBackupBtn?.addEventListener('click',()=>{
+   closeModal(false);
+   window.openSettings?.('app');
+   setTimeout(()=>document.getElementById('nemoBackupSettings')?.scrollIntoView({behavior:'smooth',block:'start'}),160);
+  });
+  restartBtn?.addEventListener('click',()=>{
+   document.getElementById('settingsModalClose')?.click();
+   openWizard(restartBtn);
+  });
+  overlay.addEventListener('keydown',(e)=>{
+   if(!overlay.classList.contains('open'))return;
+   if(e.key==='Escape'){e.preventDefault();submitComplete('skipped');return;}
+   if(e.key==='Tab'){
+    const f=getFocusable();if(!f.length)return;
+    const first=f[0],last=f[f.length-1];
+    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
+    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+   }
+  });
+  window.addEventListener('nemo-language-change',syncLangButtons);
+
+  loadStatus().then((st)=>{if(st&&st.needs_onboarding===true)openWizard(document.activeElement);});
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initOnboardingWizard,{once:true});
+ else initOnboardingWizard();
+})();

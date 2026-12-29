@@ -154,7 +154,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.1-r51">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261229-v1.5.1-r52">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -357,8 +357,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261229-v1.5.1-r51" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.1-r51" defer></script>
+<script src="/static/nemo_i18n.js?v=20261229-v1.5.1-r52" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261229-v1.5.1-r52" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -1815,7 +1815,7 @@ async function _sendNow(text, attachments=[], options={}){
             }
           }
         } else if(ev==='error'){
-          taskHadError=true;taskErrorText=sanitizeTaskError(payload.text||payload.message||nt('msg_unknown_error','Nieznana przyczyna błędu'));
+          taskHadError=true;const he=payload.human_error;const heMsg=(he&&typeof he==='object'&&(he.title||he.message))?((he.title?he.title+' — ':'')+(he.message||'')):'';taskErrorText=sanitizeTaskError(heMsg||payload.text||payload.message||nt('msg_unknown_error','Nieznana przyczyna błędu'));
           flushStreamFrame();appendTool('⚠ '+taskErrorText);const errBubble=ensureAssistantContent();errBubble.textContent=(errBubble.textContent?errBubble.textContent+'\n\n':'')+'⚠️ '+taskErrorText;
           sealAssistantRun(nt('msg_task_error','Błąd zadania'));toast(taskErrorText,'err');finishTaskNotice('error',taskErrorText);
           setActivity(nt('status_error','Błąd'));
@@ -2669,14 +2669,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261229-v1.5.1-r51" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.1-r51" defer></script>
+<script src="/static/nemo_addons.js?v=20261229-v1.5.1-r52" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261229-v1.5.1-r52" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261229-v1.5.1-r51" defer></script>
-<script src="/static/nemo_automations.js?v=20261229-v1.5.1-r51" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261229-v1.5.1-r51" defer></script>
+<script src="/static/nemo_learning.js?v=20261229-v1.5.1-r52" defer></script>
+<script src="/static/nemo_automations.js?v=20261229-v1.5.1-r52" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261229-v1.5.1-r52" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -2918,6 +2918,7 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
         <p class="hint backup-privacy-warn" data-i18n="backup_privacy_note">Klucze API, tokeny z ustawień, hash/sól LAN PIN i profile przeglądarek są wykluczone, a treści sesji, pamięci, zasad i automatyzacji są redagowane. Zapisane rozmowy mogą jednak nadal zawierać prywatne dane użytkownika.</p>
         <div class="backup-actions">
           <button id="backupExportBtn" type="button" class="small" data-i18n="backup_export_btn">Eksportuj profil (.zip)</button>
+          <button id="nemoOnboardingRestartBtn" type="button" class="small" data-i18n="onb_restart_btn">Uruchom kreator pierwszego startu</button>
         </div>
         <div class="backup-file-row">
           <label for="backupFileInput"><span data-i18n="backup_file_label">Wybierz plik kopii (.zip):</span></label>
@@ -2953,6 +2954,81 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
     </div>
     <div class="modal-footer"><span class="hint" id="saveHint" aria-live="polite"></span><button id="saveBtn" class="primary" title="Ctrl+S" data-i18n="settings_save">Zapisz ustawienia</button></div>
   </div>
+</div>
+<div class="nemo-onb-overlay" id="nemoOnboardingModal" aria-hidden="true">
+  <section class="nemo-onb-modal" role="dialog" aria-modal="true" aria-labelledby="onbDialogTitle">
+    <header class="nemo-onb-head">
+      <h2 id="onbDialogTitle" data-i18n="onb_title">Kreator pierwszego startu</h2>
+      <button type="button" id="onbCloseBtn" aria-label="Zamknij kreator" data-i18n-aria-label="onb_close_aria">×</button>
+    </header>
+    <div class="nemo-onb-steps" aria-label="Kroki konfiguracji">
+      <span class="nemo-onb-step-pill active" data-onb-pill="1" data-i18n="onb_step1">1. Język</span>
+      <span class="nemo-onb-step-pill" data-onb-pill="2" data-i18n="onb_step2">2. Model AI</span>
+      <span class="nemo-onb-step-pill" data-onb-pill="3" data-i18n="onb_step3">3. Środowisko</span>
+      <span class="nemo-onb-step-pill" data-onb-pill="4" data-i18n="onb_step4">4. Gotowe</span>
+    </div>
+    <div class="nemo-onb-body">
+      <div class="nemo-onb-panel" data-onb-step="1">
+        <p class="hint" data-i18n="onb_lang_intro">Wybierz język interfejsu Nemo. Zmiana zadziała natychmiast.</p>
+        <div class="nemo-onb-lang-row">
+          <button type="button" class="nemo-onb-lang-btn active" id="onbLangPl" data-onb-lang="pl">Polski (PL)</button>
+          <button type="button" class="nemo-onb-lang-btn" id="onbLangEn" data-onb-lang="en">English (EN)</button>
+        </div>
+      </div>
+      <div class="nemo-onb-panel" data-onb-step="2" hidden>
+        <label class="nemo-onb-field" for="onbProvider"><span data-i18n="onb_provider_label">Dostawca modelu AI</span>
+          <select id="onbProvider">
+            <option value="nvidia">NVIDIA NIM</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="openai">OpenAI</option>
+            <option value="ollama">Ollama (local)</option>
+            <option value="lmstudio">LM Studio (local)</option>
+            <option value="openai_compatible" data-i18n="onb_provider_custom">Własny (Custom OpenAI-compatible)</option>
+          </select>
+        </label>
+        <label class="nemo-onb-field" for="onbBaseUrl" id="onbBaseUrlWrap"><span data-i18n="onb_base_url_label">Base URL (dla własnego lub lokalnego endpointu)</span>
+          <input id="onbBaseUrl" type="url" autocomplete="off" placeholder="http://127.0.0.1:11434/v1" />
+        </label>
+        <label class="nemo-onb-check" for="onbAllowLan" id="onbAllowLanWrap" hidden>
+          <input id="onbAllowLan" type="checkbox" />
+          <span data-i18n="onb_allow_lan_label">Zezwól na lokalny adres LAN (RFC1918) dla Ollama / LM Studio (bez klucza chmurowego)</span>
+        </label>
+        <label class="nemo-onb-field" for="onbApiKey"><span data-i18n="onb_api_key_label">Klucz API (opcjonalny dla Ollama / LM Studio)</span>
+          <input id="onbApiKey" type="password" autocomplete="off" placeholder="Wpisz klucz API (nie zapisuje się w przeglądarce)" data-i18n-placeholder="onb_api_key_ph" />
+        </label>
+        <label class="nemo-onb-field" for="onbModel"><span data-i18n="onb_model_label">Nazwa modelu</span>
+          <input id="onbModel" type="text" autocomplete="off" placeholder="np. meta/llama-3.1-8b-instruct lub llama3.2" data-i18n-placeholder="onb_model_ph" />
+        </label>
+        <p class="nemo-onb-note" data-i18n="onb_cost_note">Test wysyła 1 lekkie zapytanie chat/completions z sondą narzędzia. U płatnych dostawców może wiązać się z drobnym kosztem.</p>
+        <div>
+          <button type="button" id="onbTestBtn" class="small" data-i18n="onb_test_btn">Testuj połączenie i narzędzia</button>
+        </div>
+        <div id="onbProbeResult" class="nemo-onb-result" hidden role="status" aria-live="polite"></div>
+      </div>
+      <div class="nemo-onb-panel" data-onb-step="3" hidden>
+        <div class="nemo-onb-env-grid">
+          <div class="nemo-onb-env-card"><span data-i18n="onb_env_browser">Przeglądarka agenta</span><strong id="onbEnvBrowser">—</strong></div>
+          <div class="nemo-onb-env-card"><span data-i18n="onb_env_sandbox">Piaskownica workspace</span><strong id="onbEnvSandbox">—</strong></div>
+          <div class="nemo-onb-env-card"><span data-i18n="onb_env_lan">Dostęp LAN / PIN</span><strong id="onbEnvLan">—</strong></div>
+        </div>
+        <p id="onbPinLocalNote" class="nemo-onb-note" hidden data-i18n="onb_lan_pin_local">Zmiana PIN wyłącznie lokalnie na komputerze</p>
+      </div>
+      <div class="nemo-onb-panel" data-onb-step="4" hidden>
+        <h3 data-i18n="onb_ready_title">Nemo jest gotowy do pracy</h3>
+        <p class="hint" data-i18n="onb_ready_desc">Możesz później zmienić model, wrócić do tego kreatora albo wykonać kopię zapasową profilu w Ustawieniach → Aplikacja.</p>
+        <div><button type="button" id="onbOpenBackupBtn" class="small" data-i18n="onb_open_backup">Przejdź do kopii zapasowej</button></div>
+      </div>
+      <div id="onbSaveError" class="nemo-onb-result err" hidden role="alert"></div>
+    </div>
+    <footer class="nemo-onb-foot">
+      <button type="button" id="onbSkipBtn" class="ghost" data-i18n="onb_skip">Pomiń</button>
+      <div class="nemo-onb-foot-right">
+        <button type="button" id="onbBackBtn" hidden data-i18n="onb_back">Wstecz</button>
+        <button type="button" id="onbNextBtn" class="primary" data-i18n="onb_next">Dalej</button>
+        <button type="button" id="onbFinishBtn" class="primary" hidden data-i18n="onb_finish">Zacznij pracę z Nemo</button>
+      </div>
+    </footer>
+  </section>
 </div>
 <div class="nemo-update-overlay" id="nemoUpdateModal" aria-hidden="true">
   <section class="nemo-update-modal" role="dialog" aria-modal="true" aria-labelledby="nemoUpdateTitle">

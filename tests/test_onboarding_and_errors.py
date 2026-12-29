@@ -348,3 +348,51 @@ def test_onboarding_existing_user_protection_minimal_status_complete_and_lan_pin
     assert lan_client.get("/api/onboarding/status").status_code == 401
     assert lan_client.post("/api/onboarding/complete", json={"action": "skipped"}).status_code == 401
     assert lan_client.post("/api/onboarding/test-provider", json={"provider": "openai", "model": "x"}).status_code == 401
+
+
+def test_onboarding_ui_accessibility_i18n_and_key_safety():
+    import re
+
+    root = Path(__file__).resolve().parent.parent
+    html = (root / "app/ui.html").read_text(encoding="utf-8")
+    css = (root / "app/static/nemo_addons.css").read_text(encoding="utf-8")
+    js = (root / "app/static/nemo_addons.js").read_text(encoding="utf-8")
+    i18n = (root / "app/static/nemo_i18n.js").read_text(encoding="utf-8")
+    sw = (root / "app/static/nemo-sw.js").read_text(encoding="utf-8")
+    pal = (root / "app/static/nemo_command_palette.js").read_text(encoding="utf-8")
+
+    # Active SW cache bumped to r52.
+    assert "const CACHE='nemo-shell-v1.5.1-r52';" in sw
+    assert "20261229-v1.5.1-r52" in html and "20261229-v1.5.1-r52" in sw
+
+    # Accessible modal structure + restart button + command palette entry.
+    assert 'id="nemoOnboardingModal"' in html
+    assert 'role="dialog" aria-modal="true" aria-labelledby="onbDialogTitle"' in html
+    assert 'id="nemoOnboardingRestartBtn"' in html
+    assert "cmd_open_onboarding" in pal
+
+    # Zero duplicate HTML IDs across app/ui.html.
+    ids = re.findall(r'\bid="([^"]+)"', html)
+    assert len(ids) == len(set(ids)), f"Duplicate IDs: {[x for x in set(ids) if ids.count(x) > 1]}"
+
+    # Zero backdrop-filter in onboarding CSS; 16px mobile inputs + light theme rules present.
+    onb_css = css.split("/* Onboarding wizard modal", 1)[1]
+    assert "backdrop-filter" not in onb_css.lower()
+    assert "font-size:16px!important" in onb_css
+    assert '[data-theme="light"] .nemo-onb-modal' in onb_css
+
+    # Strict API key hygiene in onboarding JS block: never touches localStorage/sessionStorage/console; clears input on close.
+    onb_js = js.split("function initOnboardingWizard()", 1)[1]
+    assert "localStorage" not in onb_js
+    assert "sessionStorage" not in onb_js
+    assert "console." not in onb_js
+    assert "apiKeyInput.value=''" in onb_js
+    assert "e.key==='Escape'" in onb_js and "e.key==='Tab'" in onb_js
+    assert "prevFocus.focus" in onb_js
+
+    # 100% PL/EN parity for all onboarding & command palette keys we added.
+    pl_part, en_part = i18n.split("var EN = {", 1)
+    pl_keys = set(re.findall(r"\b(onb_[a-z0-9_]+|cmd_open_onboarding):", pl_part))
+    en_keys = set(re.findall(r"\b(onb_[a-z0-9_]+|cmd_open_onboarding):", en_part))
+    assert pl_keys and pl_keys == en_keys, f"PL/EN mismatch: only_pl={pl_keys - en_keys}, only_en={en_keys - pl_keys}"
+
