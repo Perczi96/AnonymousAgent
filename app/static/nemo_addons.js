@@ -1321,4 +1321,156 @@
  }
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initNemoUxPolish,{once:true});
  else initNemoUxPolish();
+
+ function initProfileBackupUi(){
+  const section=document.getElementById('nemoBackupSettings');
+  if(!section||section.dataset.backupBound==='1')return;
+  section.dataset.backupBound='1';
+  const nt=(k,v,f)=>typeof window.nemoT==='function'?window.nemoT(k,v,f):(f||k);
+  const incEl=document.getElementById('backupIncludeSessions');
+  const exportBtn=document.getElementById('backupExportBtn');
+  const fileEl=document.getElementById('backupFileInput');
+  const previewBtn=document.getElementById('backupPreviewBtn');
+  const restoreBtn=document.getElementById('backupRestoreBtn');
+  const previewBox=document.getElementById('backupPreviewBox');
+  const statusEl=document.getElementById('backupStatus');
+  const lanNoteEl=document.getElementById('backupLanNotice');
+  if(!exportBtn||!fileEl||!previewBtn||!restoreBtn||!previewBox||!statusEl)return;
+
+  let activePreview=null;
+  const setStatus=(msg)=>{statusEl.textContent=msg||'';};
+  const syncLanNotice=()=>{
+   if(!lanNoteEl)return;
+   const nw=(window.settings&&window.settings.app_network)||null;
+   lanNoteEl.hidden=!(nw&&nw.pin_editable===false);
+  };
+  const clearPreview=(reason)=>{
+   activePreview=null;
+   restoreBtn.disabled=true;
+   previewBox.hidden=true;
+   previewBox.replaceChildren();
+   if(reason)setStatus(reason);
+  };
+  const renderPreview=(data)=>{
+   activePreview={preview_id:data.preview_id,zip_sha256:data.zip_sha256};
+   restoreBtn.disabled=false;
+   previewBox.hidden=false;
+   previewBox.replaceChildren();
+   const addLine=(text,cls)=>{
+    const div=document.createElement('div');
+    div.className=cls||'backup-preview-line';
+    div.textContent=text;
+    previewBox.appendChild(div);
+   };
+   addLine(nt('backup_preview_title',null,'Zweryfikowany podgląd przywracania'),'backup-preview-title');
+   addLine('✓ '+nt('backup_preview_verified',null,'Integralność SHA-256 i schemat manifestu zweryfikowane.'));
+   const bc=(data.counts&&data.counts.backup)||{};
+   const lc=(data.counts&&data.counts.local)||{};
+   addLine(nt('backup_preview_counts',{s:bc.sessions||0,r:bc.rules||0,m:bc.memories||0,a:bc.automations||0},'Elementy w backupie: '+(bc.sessions||0)+' sesji, '+(bc.rules||0)+' zasad, '+(bc.memories||0)+' wpisów pamięci, '+(bc.automations||0)+' automatyzacji.'));
+   addLine(nt('backup_preview_local',{s:lc.sessions||0,r:lc.rules||0,m:lc.memories||0,a:lc.automations||0},'Lokalnie obecnie: '+(lc.sessions||0)+' sesji, '+(lc.rules||0)+' zasad, '+(lc.memories||0)+' wpisów pamięci, '+(lc.automations||0)+' automatyzacji.'));
+   const cf=data.conflicts||{};
+   addLine(nt('backup_preview_conflicts',{add:(cf.add||[]).length,overwrite:(cf.overwrite||[]).length},'Pliki do dodania: '+(cf.add||[]).length+' · do nadpisania: '+(cf.overwrite||[]).length+'.'));
+   addLine('🔒 '+nt('backup_preview_secrets_note',null,'Lokalne klucze API, tokeny MCP i kod LAN PIN zostaną zachowane.'));
+   if(data.manifest&&data.manifest.may_contain_sensitive_user_content){
+    addLine('⚠ '+nt('backup_may_contain_sensitive',null,'Uwaga: archiwum może zawierać prywatne treści użytkownika mimo automatycznej redakcji.'),'backup-preview-line backup-privacy-warn');
+   }
+  };
+
+  fileEl.addEventListener('change',()=>{
+   if(activePreview)clearPreview(nt('backup_preview_invalidated',null,'Zmieniono plik — wykonaj podgląd ponownie przed przywracaniem.'));
+   else clearPreview('');
+  });
+
+  exportBtn.addEventListener('click',async()=>{
+   exportBtn.disabled=true;
+   setStatus(nt('backup_exporting',null,'Tworzenie archiwum backupu…'));
+   try{
+    const res=await fetch('/api/backup/export',{
+     method:'POST',
+     headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({include_sessions:!(incEl&&incEl.checked===false)}),
+    });
+    if(!res.ok){
+     let errMsg='HTTP '+res.status;
+     try{const j=await res.json();if(j&&j.error)errMsg=j.error;}catch(_){}
+     throw new Error(errMsg);
+    }
+    const blob=await res.blob();
+    const disp=res.headers.get('Content-Disposition')||'';
+    const match=/filename="?([^";]+)"?/i.exec(disp);
+    const filename=match?match[1]:'nemo-profile-backup.zip';
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+    setStatus(nt('backup_export_done',null,'Wyeksportowano kopię zapasową profilu.'));
+   }catch(e){
+    setStatus(nt('backup_export_err',{err:e.message||String(e)},'Błąd eksportu: '+(e.message||e)));
+   }finally{
+    exportBtn.disabled=false;
+   }
+  });
+
+  previewBtn.addEventListener('click',async()=>{
+   const file=fileEl.files&&fileEl.files[0];
+   if(!file){setStatus(nt('backup_choose_file',null,'Najpierw wybierz plik .zip.'));return;}
+   previewBtn.disabled=true;
+   restoreBtn.disabled=true;
+   setStatus(nt('backup_previewing',null,'Weryfikowanie archiwum ZIP…'));
+   try{
+    const fd=new FormData();
+    fd.append('file',file);
+    const res=await fetch('/api/backup/preview',{method:'POST',body:fd});
+    const data=await res.json();
+    if(!res.ok||!data.ok)throw new Error((data&&data.error)||('HTTP '+res.status));
+    renderPreview(data);
+    setStatus('');
+   }catch(e){
+    clearPreview('');
+    setStatus(nt('backup_preview_err',{err:e.message||String(e)},'Nieprawidłowy plik backupu: '+(e.message||e)));
+   }finally{
+    previewBtn.disabled=false;
+   }
+  });
+
+  restoreBtn.addEventListener('click',async()=>{
+   if(!activePreview||!activePreview.preview_id){
+    setStatus(nt('backup_preview_required',null,'Najpierw wykonaj poprawny podgląd przywracania.'));
+    return;
+   }
+   const payload={
+    preview_id:activePreview.preview_id,
+    zip_sha256:activePreview.zip_sha256,
+    confirm:true,
+   };
+   restoreBtn.disabled=true;
+   previewBtn.disabled=true;
+   setStatus(nt('backup_restoring',null,'Przywracanie profilu…'));
+   try{
+    const res=await fetch('/api/backup/restore',{
+     method:'POST',
+     headers:{'Content-Type':'application/json'},
+     body:JSON.stringify(payload),
+    });
+    const data=await res.json();
+    if(!res.ok||!data.ok)throw new Error((data&&data.error)||('HTTP '+res.status));
+    clearPreview('');
+    fileEl.value='';
+    setStatus(nt('backup_restore_done',{n:data.restored_files||0,snap:data.pre_restore_backup||'—'},'Przywrócono profil ('+(data.restored_files||0)+' plików). Utworzono lokalną kopię przed zmianą: '+(data.pre_restore_backup||'—')+'.'));
+    if(typeof window.loadSettings==='function'){try{await window.loadSettings();}catch(_){}}
+    if(typeof window.loadSessions==='function'){try{await window.loadSessions();}catch(_){}}
+   }catch(e){
+    clearPreview('');
+    setStatus(nt('backup_restore_err',{err:e.message||String(e)},'Błąd przywracania: '+(e.message||e)));
+   }finally{
+    previewBtn.disabled=false;
+   }
+  });
+
+  window.addEventListener('nemo-language-change',syncLanNotice);
+  document.getElementById('settingsBtn')?.addEventListener('click',()=>setTimeout(syncLanNotice,180));
+  syncLanNotice();
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initProfileBackupUi,{once:true});
+ else initProfileBackupUi();
 })();

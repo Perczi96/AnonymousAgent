@@ -422,6 +422,22 @@ class AutomationScheduler:
         self.task: asyncio.Task | None = None
         self.jobs: set[asyncio.Task] = set()
         self.stopping = False
+        self.paused = False
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+
+    async def pause_and_drain(self, timeout: float = 3.0) -> None:
+        self.paused = True
+        pending = [job for job in list(self.jobs) if not job.done()]
+        if pending:
+            try:
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout)
+            except asyncio.TimeoutError:
+                pass
 
     async def start(self):
         if self.task and not self.task.done(): return
@@ -438,14 +454,15 @@ class AutomationScheduler:
 
     async def _loop(self):
         while not self.stopping:
-            now = _now()
-            for rec in self.store.list():
-                if not rec.get("enabled") or rec.get("schedule",{}).get("mode") == "manual": continue
-                due = _parse_dt(rec.get("next_run_at"))
-                if due and due <= now and rec["id"] not in self.runner.active:
-                    job = asyncio.create_task(self._scheduled_run(rec["id"]), name="nemo-automation-scheduled-" + rec["id"])
-                    self.jobs.add(job)
-                    job.add_done_callback(self.jobs.discard)
+            if not self.paused:
+                now = _now()
+                for rec in self.store.list():
+                    if not rec.get("enabled") or rec.get("schedule",{}).get("mode") == "manual": continue
+                    due = _parse_dt(rec.get("next_run_at"))
+                    if due and due <= now and rec["id"] not in self.runner.active:
+                        job = asyncio.create_task(self._scheduled_run(rec["id"]), name="nemo-automation-scheduled-" + rec["id"])
+                        self.jobs.add(job)
+                        job.add_done_callback(self.jobs.discard)
             try: await asyncio.sleep(self.interval)
             except asyncio.CancelledError: break
 

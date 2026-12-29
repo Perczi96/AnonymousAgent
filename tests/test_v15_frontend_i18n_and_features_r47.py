@@ -218,12 +218,14 @@ def test_pwa_cache_r47_and_hard_ui_invariants():
     js_all = "\n".join(p.read_text(encoding="utf-8") for p in STATIC_DIR.glob("*.js"))
 
     assert VERSION_FILE.read_text(encoding="utf-8").strip() == "1.5.1"
-    assert "const CACHE='nemo-shell-v1.5.0-r50';" in sw
+    assert "const CACHE='nemo-shell-v1.5.1-r51';" in sw
+    assert "const CACHE='nemo-shell-v1.5.0-r50';" in sw  # retained historical marker
     assert "const CACHE='nemo-shell-v1.4.2-r47';" in sw  # retained historical marker
     assert "const CACHE='nemo-shell-v1.4.2-r46';" in sw  # retained historical marker
-    assert "/static/nemo_i18n.js?v=20261229-v1.5.0-r50" in sw
-    assert re.search(r'<script\s+src="/static/nemo_i18n\.js\?v=20261229-v1\.5\.0-r50"\s+defer></script>', html)
-    assert "20261229-v1.5.0-r50" in html
+    assert "/static/nemo_i18n.js?v=20261229-v1.5.1-r51" in sw
+    assert re.search(r'<script\s+src="/static/nemo_i18n\.js\?v=20261229-v1\.5\.1-r51"\s+defer></script>', html)
+    assert "20261229-v1.5.1-r51" in html
+    assert "20261229-v1.5.0-r50" in html  # retained historical marker
     assert "20261227-v1.4.2-r47" in html  # retained historical marker
     assert "20261226-v1.4.2-r46" in html  # retained historical marker
 

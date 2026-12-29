@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any, Dict
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, FileResponse
 
 from app.settings_store import AppSettings, new_session_id
@@ -3614,6 +3614,121 @@ def create_app() -> FastAPI:
         return {"ok": True, "deleted": automation_store.delete(automation_id)}
 
     # Automation scheduler startup/shutdown is handled by FastAPI lifespan above.
+
+    @app.post("/api/backup/export")
+    async def backup_export(req: Request):
+        from fastapi.responses import Response
+        from app.profile_backup import BackupExportSecurityError, export_profile_zip
+        from app.redaction import redact_text
+
+        try:
+            raw_body = await req.body()
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        include_sessions = bool(body.get("include_sessions", True))
+        try:
+            zip_bytes, filename, _manifest = await asyncio.to_thread(
+                export_profile_zip, ROOT, include_sessions=include_sessions
+            )
+        except BackupExportSecurityError as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/api/backup/preview")
+    async def backup_preview(file: UploadFile = File(...)):
+        from app.profile_backup import (
+            MAX_ZIP_UPLOAD_BYTES,
+            BackupValidationError,
+            preview_profile_restore,
+        )
+        from app.redaction import redact_text
+
+        try:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_ZIP_UPLOAD_BYTES:
+                    return JSONResponse(
+                        {"ok": False, "error": "Plik backupu przekracza maksymalny rozmiar 100 MB."},
+                        status_code=400,
+                    )
+                chunks.append(chunk)
+            payload = b"".join(chunks)
+            result = await asyncio.to_thread(preview_profile_restore, payload, ROOT)
+            return JSONResponse(result, status_code=200)
+        except BackupValidationError as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=400)
+
+    @app.post("/api/backup/restore")
+    async def backup_restore(req: Request):
+        from app.profile_backup import BackupValidationError, apply_profile_restore
+        from app.redaction import redact_text
+
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+        preview_id = str(body.get("preview_id") or "").strip()
+        confirm = body.get("confirm") is True
+        zip_sha256 = body.get("zip_sha256")
+        if zip_sha256 is not None:
+            zip_sha256 = str(zip_sha256).strip()
+
+        def _reload_ram():
+            with SESSION_LOCK:
+                SESSIONS.clear()
+            try:
+                settings_store.load()
+            except Exception:
+                pass
+
+        def _rollback_ram(snapshot):
+            with SESSION_LOCK:
+                SESSIONS.clear()
+            if snapshot is not None:
+                settings_store.data = snapshot
+
+        await automation_scheduler.pause_and_drain(timeout=3.0)
+        try:
+            result = await asyncio.to_thread(
+                apply_profile_restore,
+                preview_id,
+                ROOT,
+                confirm=confirm,
+                expected_zip_sha256=zip_sha256,
+                settings_store=settings_store,
+                learning_store=learning_store,
+                automation_store=automation_store,
+                reload_callback=_reload_ram,
+                rollback_callback=_rollback_ram,
+            )
+            return JSONResponse(result, status_code=200)
+        except BackupValidationError as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
+        finally:
+            automation_scheduler.resume()
 
     app.add_middleware(GZipSSEBypassMiddleware)
     app.add_middleware(NemoApiSecurityMiddleware)
