@@ -63,6 +63,8 @@ SETTINGS_TOP_SCALAR_ALLOWLIST = frozenset(
         "ui_language",
         "ui_theme",
         "ui_window_mode",
+        "onboarding_completed",
+        "onboarding_status",
         "custom_system_prompt",
         "system_prompt_enabled",
         "reinject_every",

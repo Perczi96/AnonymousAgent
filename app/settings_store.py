@@ -75,6 +75,8 @@ def default_settings() -> dict[str, Any]:
     return {
         "ui_language": "pl",  # pl | en
         "ui_window_mode": "app",  # app = dedicated --app window | tab = normal browser tab
+        "onboarding_completed": False,
+        "onboarding_status": "pending",  # pending | completed | skipped
         "custom_system_prompt": "",
         "system_prompt_enabled": True,
         "reinject_every": DEFAULT_REINJECT_EVERY,
