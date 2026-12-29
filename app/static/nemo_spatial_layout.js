@@ -201,9 +201,12 @@
    if(!qcPop||qcPop.hidden||!qcBtn)return;
    const r=qcBtn.getBoundingClientRect(),vw=window.innerWidth||document.documentElement.clientWidth,vh=window.innerHeight||document.documentElement.clientHeight;
    const width=Math.min(340,Math.max(240,vw-16));
+   const maxH=Math.max(160,vh-16);
    qcPop.style.width=width+'px';
+   qcPop.style.maxHeight=maxH+'px';
+   const h=Math.min(qcPop.offsetHeight||qcPop.scrollHeight||0,maxH);
    const left=Math.max(8,Math.min(vw-width-8,r.right-width));
-   const top=Math.max(8,Math.min(vh-qcPop.offsetHeight-8,r.bottom+8));
+   const top=Math.max(8,Math.min(vh-h-8,r.bottom+8));
    qcPop.style.left=left+'px';qcPop.style.top=top+'px';
   };
   const closeQuickControls=(restore=false)=>{if(!qcPop||qcPop.hidden)return;qcPop.hidden=true;qcBtn?.setAttribute('aria-expanded','false');if(restore)qcBtn?.focus();};
@@ -244,6 +247,14 @@
   // One shared responsive query for the mobile shell, including low landscape iPhones.
   const mobileShellQuery='(max-width: 760px), (max-width: 980px) and (max-height: 520px) and (orientation: landscape)';
   const mobileShellMedia=window.matchMedia(mobileShellQuery);
+  const narrowInputMedia=window.matchMedia('(max-width: 480px)');
+  const syncMobilePlaceholder=()=>{
+   const inp=el('input');if(!inp)return;
+   const revisePh=nt('input_placeholder_revise_plan','Napisz, co zmienić w planie…');
+   if(inp.placeholder===revisePh)return;
+   inp.placeholder=narrowInputMedia.matches?nt('input_placeholder_mobile','Napisz do Nemo…'):nt('input_placeholder','Napisz wiadomość do Nemo...');
+  };
+  narrowInputMedia.addEventListener?.('change',syncMobilePlaceholder);
   // iOS WebKit: visualViewport resize only; rAF batches height updates. Never follow scroll or move body.
   const syncVisualViewport=()=>{
    const rootStyle=document.documentElement.style;
@@ -253,13 +264,13 @@
   mobileShellMedia.addEventListener?.('change',syncVisualViewport);
   if(window.visualViewport){let viewportFrame=0;window.visualViewport.addEventListener('resize',()=>{
    if(viewportFrame)cancelAnimationFrame(viewportFrame);
-   viewportFrame=requestAnimationFrame(()=>{viewportFrame=0;syncVisualViewport();syncOptionsPanelOffset();});
+   viewportFrame=requestAnimationFrame(()=>{viewportFrame=0;syncVisualViewport();syncOptionsPanelOffset();placeQuickPopover();});
   },{passive:true});}
-  syncVisualViewport();
+  syncVisualViewport();syncMobilePlaceholder();
   el('nemoBrowserOpenBtn')?.addEventListener('click',()=>el('browserPreviewBtn')?.click());
   const syncDraftMission=()=>{const v=(el('input')?.value||'').trim();if(el('nemoMissionTitle'))el('nemoMissionTitle').textContent=v?nt('mission_title_draft','Nowa dyrektywa przygotowana'):nt('mission_title_ready','Nemo gotowy do działania');if(el('nemoMissionText'))el('nemoMissionText').textContent=v?v.slice(0,220):nt('mission_text_ready','Wydaj polecenie. Nemo wykona zadanie w ramach wybranego poziomu dostępu.');};
   const mirror=()=>{const s=el('browserStatus'),e=el('environmentEngineName'),a=el('browserAddressText'),st=el('statusText'),ti=el('taskTimer'),ss=el('sessionInfo');
-   if(el('nemoBrowserState')&&s)el('nemoBrowserState').textContent=s.textContent||nt('preview_browser_strip_checking','Stan połączenia: sprawdzanie');if(el('nemoBrowserEngine')&&e)el('nemoBrowserEngine').textContent=e.textContent||nt('preview_browser_strip_title','Przeglądarka robocza');if(el('nemoBrowserAddress')&&a)el('nemoBrowserAddress').textContent=a.textContent||nt('preview_no_page','Brak aktywnej strony');if(el('nemoTelemetryText')&&st)el('nemoTelemetryText').textContent=(st.textContent||'').trim().toUpperCase();if(el('nemoTraceStatus'))el('nemoTraceStatus').textContent=window.__nemoBusy?nt('status_trace_running','W TOKU'):nt('status_trace_ready','GOTOWY');if(el('nemoMissionSession')){el('nemoMissionSession').textContent=(ss&&ss.textContent.trim())?ss.textContent.trim().toUpperCase():nt('mission_local_session','SESJA LOKALNA');}if(el('nemoMissionStatus'))el('nemoMissionStatus').innerHTML=window.__nemoBusy?'<i class="nemo-live-dot"></i> '+nt('status_executing','WYKONYWANIE'):'<i class="nemo-live-dot"></i> '+nt('status_online','ONLINE');if(el('nemoDockTokenText')){el('nemoDockTokenText').textContent=(ti&&ti.textContent.trim())?(nt('ctx_task_time_prefix','CZAS ZADANIA · ')+ti.textContent.trim()):nt('ctx_local_label','KONTEKST LOKALNY');}};
+   if(el('nemoBrowserState')&&s)el('nemoBrowserState').textContent=s.textContent||nt('preview_browser_strip_checking','Stan połączenia: sprawdzanie');if(el('nemoBrowserEngine')&&e)el('nemoBrowserEngine').textContent=e.textContent||nt('preview_browser_strip_title','Przeglądarka robocza');if(el('nemoBrowserAddress')&&a)el('nemoBrowserAddress').textContent=a.textContent||nt('preview_no_page','Brak aktywnej strony');if(st){const stTxt=(st.textContent||'').trim();if(st.title!==stTxt)st.title=stTxt;if(el('nemoTelemetryText'))el('nemoTelemetryText').textContent=stTxt.toUpperCase();}if(el('nemoTraceStatus'))el('nemoTraceStatus').textContent=window.__nemoBusy?nt('status_trace_running','W TOKU'):nt('status_trace_ready','GOTOWY');if(el('nemoMissionSession')){el('nemoMissionSession').textContent=(ss&&ss.textContent.trim())?ss.textContent.trim().toUpperCase():nt('mission_local_session','SESJA LOKALNA');}if(el('nemoMissionStatus'))el('nemoMissionStatus').innerHTML=window.__nemoBusy?'<i class="nemo-live-dot"></i> '+nt('status_executing','WYKONYWANIE'):'<i class="nemo-live-dot"></i> '+nt('status_online','ONLINE');if(el('nemoDockTokenText')){el('nemoDockTokenText').textContent=(ti&&ti.textContent.trim())?(nt('ctx_task_time_prefix','CZAS ZADANIA · ')+ti.textContent.trim()):nt('ctx_local_label','KONTEKST LOKALNY');}};
   const obs=new MutationObserver(mirror);[el('browserStatus'),el('environmentEngineName'),el('browserAddressText'),el('statusText'),el('taskTimer'),el('sessionInfo')].filter(Boolean).forEach(n=>obs.observe(n,{subtree:true,childList:true,characterData:true,attributes:true}));
   el('input')?.addEventListener('input',syncDraftMission);
   el('sendBtn')?.addEventListener('click',()=>{window.__nemoBusy=true;mirror();});el('stopBtn')?.addEventListener('click',()=>{window.__nemoBusy=false;mirror();});
@@ -268,6 +279,7 @@
    refreshSubagentOverview();
    syncDraftMission();
    syncQuickControls();
+   syncMobilePlaceholder();
    mirror();
    if(el('chatViewBtn'))el('chatViewBtn').textContent=nt('view_ops','Operacje');
    if(el('analyticsViewBtn'))el('analyticsViewBtn').textContent=nt('view_analytics','Analityka');

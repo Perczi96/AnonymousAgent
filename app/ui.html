@@ -518,9 +518,11 @@ function applyLang(){
   const am=document.getElementById('accessMode');
   if(am && am.options.length>=3){ am.options[0].text=nt('access_workspace','Tylko folder roboczy'); am.options[1].text=nt('access_local','Pełny dostęp do komputera'); am.options[2].text=nt('access_full','Pełny dostęp (bez ograniczeń)'); }
   const thOpts=[['auto','thinking_auto','Auto (domyślny dla modelu)'],['off','thinking_off','Wyłączone'],['low','thinking_low','Niskie'],['medium','thinking_medium','Średnie'],['high','thinking_high','Wysokie'],['max','thinking_max','Maksymalne']];
+  const thQuickOpts=[['auto','thinking_quick_auto','Auto'],['off','thinking_short_off','Wył.'],['low','thinking_low','Niskie'],['medium','thinking_medium','Średnie'],['high','thinking_high','Wysokie'],['max','thinking_short_max','Maks.']];
   ['thinkingLevel','thinkingQuickLevel'].forEach(id=>{
     const sel=document.getElementById(id); if(!sel) return;
-    Array.from(sel.options).forEach(opt=>{ const hit=thOpts.find(x=>x[0]===opt.value); if(hit) opt.text=nt(hit[1],hit[2]); });
+    const list=id==='thinkingQuickLevel'?thQuickOpts:thOpts;
+    Array.from(sel.options).forEach(opt=>{ const hit=list.find(x=>x[0]===opt.value); if(hit) opt.text=nt(hit[1],hit[2]); });
   });
   const thinkQuickLabel=document.querySelector('.thinking-quick-wrap');
   if(thinkQuickLabel){ for(const n of thinkQuickLabel.childNodes){ if(n.nodeType===3 && n.nodeValue.trim()){ n.nodeValue=' '+nt('thinking_quick_label','Myślenie')+' '; break; } } }
@@ -2562,7 +2564,10 @@ document.getElementById('quickModelSelect')?.addEventListener('change',e=>{const
  const exact=document.querySelector('.topbar .exact-mode-toggle');if(exact)row.appendChild(exact);
  const original=document.getElementById('thinkingLevel');if(original&&!document.getElementById('thinkingQuickLevel')){
    const wrap=document.createElement('label');wrap.className='thinking-quick-wrap';wrap.htmlFor='thinkingQuickLevel';wrap.innerHTML='<svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M8 14c-1.5-1.1-2.5-2.8-2.5-4.8a6.5 6.5 0 1 1 13 0c0 2-1 3.7-2.5 4.8-.7.5-1 1.2-1 2h-6c0-.8-.3-1.5-1-2Z"/></svg> '+esc(nt('thinking_quick_label','Myślenie'))+' ';
-   const quick=original.cloneNode(true);quick.id='thinkingQuickLevel';quick.removeAttribute('name');quick.value=original.value;quick.addEventListener('change',async()=>{await changeThinking(quick.value);});
+   const quick=original.cloneNode(true);quick.id='thinkingQuickLevel';quick.removeAttribute('name');quick.value=original.value;
+   const quickMap={auto:['thinking_quick_auto','Auto'],off:['thinking_short_off','Wył.'],max:['thinking_short_max','Maks.']};
+   Array.from(quick.options).forEach(opt=>{const hit=quickMap[opt.value];if(hit)opt.text=nt(hit[0],hit[1]);});
+   quick.addEventListener('change',async()=>{await changeThinking(quick.value);});
    original.addEventListener('change',()=>{quick.value=original.value;});wrap.appendChild(quick);row.appendChild(wrap);
  }
  const plan=document.getElementById('planFirstToggle')?.closest('label');if(plan)plan.classList.add('composer-plan-control');

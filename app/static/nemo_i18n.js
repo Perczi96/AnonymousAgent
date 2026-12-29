@@ -1017,7 +1017,9 @@
     cmd_toggle_clipboard: 'Przełącz: Narzędzie schowka (clipboard)',
     cmd_shutdown: 'Zamknij aplikację (serwer Nemo)',
     cmd_trigger_title_mac: 'Paleta poleceń (⌘K)',
-    input_placeholder_hint: 'Napisz wiadomość do Nemo... (Enter wysyła, Shift+Enter nowa linia)'
+    input_placeholder_hint: 'Napisz wiadomość do Nemo... (Enter wysyła, Shift+Enter nowa linia)',
+    input_placeholder_mobile: 'Napisz do Nemo…',
+    thinking_quick_auto: 'Auto'
   };
 
   var EN = {
@@ -2031,7 +2033,9 @@
     cmd_toggle_clipboard: 'Toggle: Clipboard tool (clipboard)',
     cmd_shutdown: 'Close app (Nemo server)',
     cmd_trigger_title_mac: 'Command palette (⌘K)',
-    input_placeholder_hint: 'Message Nemo... (Enter sends, Shift+Enter new line)'
+    input_placeholder_hint: 'Message Nemo... (Enter sends, Shift+Enter new line)',
+    input_placeholder_mobile: 'Message Nemo…',
+    thinking_quick_auto: 'Auto'
   };
 
   function normLang(value) {

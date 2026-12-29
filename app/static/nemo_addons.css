@@ -2855,3 +2855,172 @@ html,[data-theme="dark"]{color-scheme:dark}
  #viewSwitch button,.nemo-mode-pill>#analyticsViewBtn,.nemo-mode-pill>.nemo-nav-extra,.nemo-qc-dot{transition:none!important}
 }
 
+/* r48 polish: fresh-profile dark surfaces, status truncation, single env dot, high-contrast pills, landscape popover, mobile placeholder */
+:root,html,body,[data-theme="light"],[data-theme="dark"]{
+ color-scheme:dark!important;
+ --bg:#0A0D12;--panel:#0D1B33;--panel2:#132647;--text:#E2E8F0;--muted:#94A3B8;
+ --border:#23385C;--accent:#14F1D9;--accent-text:#06131A;
+ --ok:#14F1D9;--warn:#FBBF24;--danger:#F43F5E;
+ --control-bg:#080B10;--control-border:#23385C;--control-text:#E2E8F0;
+ --focus:rgba(20,241,217,.22);--shadow:0 12px 36px rgba(0,0,0,.38);
+}
+[data-theme="light"] select,[data-theme="light"] input,[data-theme="light"] textarea,
+select,input,textarea{color-scheme:dark!important}
+select option{background:#0D1B33!important;color:#E2E8F0!important}
+
+/* 1. Keep Settings & Quick Controls icons 100% inside viewport even with long #statusText; single dot on Environment */
+@media (min-width:761px){
+ .nemo-spatial-shell{grid-template-columns:minmax(0,.82fr) auto minmax(0,1.34fr)!important}
+ .nemo-system-pill{overflow:hidden!important}
+ .nemo-system-pill .topbar-model-group{flex:1 1 130px!important;min-width:78px!important;max-width:175px!important}
+ .nemo-system-pill #nemoStatusMount{
+  flex:0 1 auto!important;min-width:74px!important;max-width:120px!important;overflow:hidden!important;
+ }
+ .nemo-system-pill #nemoStatusMount #statusText{
+  display:block!important;width:auto!important;max-width:100%!important;min-width:0!important;
+  overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;
+  padding:5px 9px!important;box-sizing:border-box!important;
+ }
+ .nemo-system-pill #nemoStatusMount #statusText .status-dot{
+  display:inline-block!important;vertical-align:middle!important;margin-right:5px!important;
+ }
+ .nemo-system-pill #nemoEnvironmentMount,
+ .nemo-system-pill #nemoPreviewMount,
+ .nemo-system-pill #nemoSettingsMount,
+ .nemo-system-pill #nemoCommandPaletteTrigger,
+ .nemo-system-pill #browserPreviewBtn,
+ .nemo-system-pill #nemoQuickControlsBtn,
+ .nemo-system-pill #settingsBtn{flex-shrink:0!important}
+}
+@media (min-width:761px) and (max-width:1260px){
+ .nemo-spatial-shell{grid-template-columns:minmax(0,.66fr) auto minmax(0,1.5fr)!important}
+ .nemo-system-pill .topbar-model-group{flex:1 1 100px!important;min-width:72px!important;max-width:145px!important}
+ .nemo-system-pill #nemoStatusMount{min-width:68px!important;max-width:104px!important}
+}
+.nemo-spatial-shell .environment-btn .server-dot{display:none!important}
+
+/* 2. High-contrast readable Context and Thinking pills (desktop & mobile) */
+#nemo-ctx-summary{
+ background:#132647!important;border:1px solid #2A436C!important;color:#E2E8F0!important;
+}
+#nemo-ctx-summary #nemo-ctx-compact{color:#E2E8F0!important}
+#nemo-ctx-summary .nemo-ctx-chevron{color:#94A3B8!important}
+#nemo-ctx-summary .nemo-ctx-mini-track{background:#080B10!important;border:1px solid #1E3354!important}
+.composer-tools-row .thinking-quick-wrap{
+ background:#080B10!important;border:1px solid #23385C!important;color:#CBD5E1!important;
+}
+.composer-tools-row .thinking-quick-wrap svg{color:#94A3B8!important;stroke:currentColor!important}
+#thinkingQuickLevel{
+ color:#E2E8F0!important;background:transparent!important;color-scheme:dark!important;
+ width:auto!important;min-width:68px!important;max-width:none!important;
+ padding:2px 4px!important;font-size:11px!important;font-weight:500!important;
+}
+#thinkingQuickLevel option{background:#0D1B33!important;color:#E2E8F0!important}
+
+/* 3. Eliminate white light-theme leaks on fresh profile (options sheet, access select, buttons, checkboxes) */
+@media (max-width:760px), (max-width:980px) and (max-height:520px) and (orientation:landscape){
+ #nemoOptionsPanel{
+  background:#0D1B33!important;border:1px solid rgba(20,241,217,.42)!important;
+  color:#E2E8F0!important;box-shadow:0 14px 42px rgba(0,0,0,.58)!important;
+ }
+}
+#nemoOptionsPanel .nemo-options-head{border-bottom:1px solid #23385C!important}
+#nemoOptionsPanel .nemo-options-head strong{color:#14F1D9!important;font-weight:600!important}
+#nemoOptionsClose{
+ background:#080B10!important;border:1px solid #23385C!important;color:#E2E8F0!important;
+}
+#nemoOptionsClose:hover{border-color:rgba(20,241,217,.65)!important;color:#14F1D9!important}
+#mobileOptionsBtn{
+ background:#132647!important;border:1px solid #2A436C!important;color:#E2E8F0!important;
+}
+#mobileOptionsBtn[aria-expanded="true"]{
+ border-color:rgba(20,241,217,.7)!important;color:#14F1D9!important;
+}
+.composer-tools-row .nemo-dock-access{
+ background:#080B10!important;border:1px solid #23385C!important;color:#E2E8F0!important;
+}
+.composer-tools-row .nemo-dock-access select{
+ background:#080B10!important;color:#E2E8F0!important;color-scheme:dark!important;
+}
+.composer-tools-row .nemo-dock-access select option{background:#0D1B33!important;color:#E2E8F0!important}
+#nemoQuickControlsPopover button.small,
+#nemoQuickSiteFilterEdit{
+ background:#132647!important;border:1px solid #2A436C!important;color:#E2E8F0!important;
+}
+#nemoQuickControlsPopover button.small:hover,
+#nemoQuickSiteFilterEdit:hover{
+ background:#1A3560!important;border-color:rgba(20,241,217,.6)!important;color:#14F1D9!important;
+}
+#nemoQuickControlsPopover #nemoQuickOpenSettings{
+ background:#14F1D9!important;border:1px solid #14F1D9!important;color:#06131A!important;font-weight:600!important;
+}
+#settingsModal button:not(.primary):not(.danger):not(.modal-tab):not(.modal-close),
+#settingsModal #apiKeyToggle,
+#settingsModal #refreshModelsBtn{
+ background:#132647!important;border:1px solid #2A436C!important;color:#E2E8F0!important;
+}
+#settingsModal button:not(.primary):not(.danger):not(.modal-tab):not(.modal-close):hover,
+#settingsModal #apiKeyToggle:hover,
+#settingsModal #refreshModelsBtn:hover{
+ background:#1A3560!important;border-color:rgba(20,241,217,.6)!important;color:#14F1D9!important;
+}
+#settingsModal .modal-close{background:#080B10!important;border:1px solid #23385C!important;color:#E2E8F0!important}
+#settingsModal #saveBtn{background:#14F1D9!important;border-color:#14F1D9!important;color:#06131A!important;font-weight:600!important}
+#settingsModal input[type="checkbox"],
+#nemoQuickControlsPopover input[type="checkbox"]{
+ appearance:none!important;-webkit-appearance:none!important;
+ position:relative!important;display:inline-grid!important;place-items:center!important;
+ background:#080B10!important;border:1.5px solid #4B6587!important;border-radius:5px!important;
+ box-shadow:none!important;vertical-align:middle!important;
+}
+#settingsModal input[type="checkbox"]:hover,
+#nemoQuickControlsPopover input[type="checkbox"]:hover{border-color:#14F1D9!important}
+#settingsModal input[type="checkbox"]:checked,
+#nemoQuickControlsPopover input[type="checkbox"]:checked{
+ background:#14F1D9!important;border-color:#14F1D9!important;
+}
+#settingsModal input[type="checkbox"]:checked::after,
+#nemoQuickControlsPopover input[type="checkbox"]:checked::after{
+ content:"";display:block;width:5px;height:9px;margin-top:-2px;
+ border:solid #06131A;border-width:0 2.2px 2.2px 0;transform:rotate(45deg);
+}
+#nemo-ctx-details,#nemoSessionDropdown,#environmentPopover{
+ background:#0D1B33!important;border-color:#2A436C!important;color:#E2E8F0!important;
+}
+#nemo-ctx-details button:not(.primary):not(.danger){
+ background:#132647!important;border:1px solid #2A436C!important;color:#E2E8F0!important;
+}
+#environmentPopover .environment-actions button{
+ background:#132647!important;border:1px solid #2A436C!important;color:#E2E8F0!important;
+}
+
+/* 4. Compact #nemoQuickControlsPopover on short landscape viewports (844x390 / 932x430) */
+.nemo-quick-popover{
+ max-height:calc(100vh - 16px)!important;max-height:calc(100dvh - 16px)!important;
+ overflow-y:auto!important;overscroll-behavior:contain!important;
+}
+@media (max-height:500px){
+ .nemo-quick-popover{
+  padding:6px 10px!important;gap:4px!important;border-radius:12px!important;
+  max-height:calc(100vh - 12px)!important;max-height:calc(100dvh - 12px)!important;
+ }
+ .nemo-qc-head{padding-bottom:4px!important}
+ .nemo-qc-head strong{font-size:12px!important}
+ .nemo-qc-head button{width:30px!important;height:30px!important;min-width:30px!important;min-height:30px!important;font-size:16px!important}
+ .nemo-qc-row{font-size:11px!important;gap:8px!important}
+ .nemo-qc-toggle{padding:4px 8px!important;min-height:32px!important;font-size:11px!important;line-height:1.2!important;border-radius:8px!important}
+ .nemo-qc-toggle small{font-size:9px!important;line-height:1.15!important}
+ .nemo-qc-filter-row{padding:4px 8px!important;border-radius:8px!important}
+ .nemo-qc-lang-btn,#nemoQuickSiteFilterEdit{min-height:32px!important;padding:3px 9px!important;font-size:11px!important}
+ .nemo-qc-foot{padding-top:4px!important}
+ .nemo-qc-foot button{min-height:32px!important;padding:4px 10px!important;font-size:11px!important}
+}
+
+/* 5. Single-line unclipped mobile placeholder while preserving 16px font (no iOS auto-zoom) */
+@media (max-width:760px){
+ .composer-inner>#input{font-size:16px!important;line-height:1.35!important;padding:10px 11px!important}
+ .composer-inner>#input::placeholder{white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;color:#8FA3BA!important}
+ .nemo-options-panel .thinking-quick-wrap select{min-width:72px!important;max-width:none!important;font-size:16px!important}
+}
+
+
