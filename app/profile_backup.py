@@ -403,7 +403,7 @@ def sanitize_settings_for_export(raw_settings: dict[str, Any]) -> dict[str, Any]
                 if key == "url":
                     clean_srv[key] = _scrub_url_value(val)
                 elif key == "args" and isinstance(val, list):
-                    clean_srv[key] = [_scrub_str(a) for a in val if isinstance(a, str)]
+                    clean_srv[key] = _redact_mcp_args(val)
                 elif isinstance(val, str):
                     clean_srv[key] = _scrub_str(val)
                 elif isinstance(val, (int, float, bool)) or val is None:
@@ -414,6 +414,264 @@ def sanitize_settings_for_export(raw_settings: dict[str, Any]) -> dict[str, Any]
     return out
 
 
+_MCP_SECRET_VALUE_FLAGS = frozenset(
+    {
+        "--token",
+        "--auth",
+        "--authorization",
+        "--api-key",
+        "--apikey",
+        "--access-token",
+        "--refresh-token",
+        "--auth-token",
+        "--id-token",
+        "--password",
+        "--passwd",
+        "--pwd",
+        "--passphrase",
+        "--secret",
+        "--client-secret",
+        "--private-key",
+        "--credential",
+        "--credentials",
+        "--bearer",
+        "--cookie",
+        "--set-cookie",
+        "--csrf",
+        "--csrf-token",
+        "--xsrf",
+        "--xsrf-token",
+        "--x-api-key",
+        "--pin",
+    }
+)
+_MCP_HEADER_FLAGS = frozenset({"--header", "-H", "--proxy-header", "--auth-header"})
+_MCP_ENV_FLAGS = frozenset({"--env", "-e"})
+_MCP_SENSITIVE_KV_KEY_RE = re.compile(
+    r"(?i)(?:token|auth|key|secret|password|passwd|pwd|passphrase|credential|cookie|csrf|xsrf|jwt|pin)"
+)
+_MCP_HEADER_ARG_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]+:\s+)(.+)$")
+_MCP_ENV_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*=)([\s\S]+)$")
+_MCP_SCHEME_VALUE_RE = re.compile(r"(?i)^(?:bearer|basic|digest|token)\s+(\S+)$")
+_TRIVIAL_SECRET_WORDS = frozenset(
+    {"true", "false", "bearer", "basic", "digest", "none", "null", "pbkdf2_sha256", "legacy_sha256"}
+)
+
+
+def _normalize_mcp_flag(flag: str) -> str:
+    if flag.startswith("--"):
+        return flag.lower().replace("_", "-")
+    return flag
+
+
+def _redact_mcp_header_value(raw: str) -> str:
+    m = _MCP_HEADER_ARG_RE.match(raw)
+    if m:
+        return f"{m.group(1)}{DEFAULT_MASK}"
+    return DEFAULT_MASK
+
+
+def _redact_mcp_args(args: list[Any]) -> list[str]:
+    """Redact MCP server CLI args contextually as a sequence."""
+    cleaned: list[str] = []
+    i = 0
+    total = len(args)
+    while i < total:
+        raw_item = args[i]
+        if not isinstance(raw_item, str):
+            i += 1
+            continue
+        item = raw_item
+
+        # Inline --flag=value / -H=... / -e=KEY=value
+        if item.startswith("-") and "=" in item:
+            flag_part, _sep, rest = item.partition("=")
+            norm_flag = _normalize_mcp_flag(flag_part)
+            if norm_flag in _MCP_SECRET_VALUE_FLAGS:
+                cleaned.append(f"{flag_part}={DEFAULT_MASK}")
+                i += 1
+                continue
+            if norm_flag in _MCP_HEADER_FLAGS:
+                cleaned.append(f"{flag_part}={_redact_mcp_header_value(rest)}")
+                i += 1
+                continue
+            if norm_flag in _MCP_ENV_FLAGS:
+                em = _MCP_ENV_KV_RE.match(rest)
+                cleaned.append(f"{flag_part}={em.group(1)}{DEFAULT_MASK}" if em else f"{flag_part}={DEFAULT_MASK}")
+                i += 1
+                continue
+
+        # Flag followed by next element in sequence
+        norm_item = _normalize_mcp_flag(item)
+        if norm_item in _MCP_SECRET_VALUE_FLAGS:
+            cleaned.append(item)
+            if i + 1 < total and isinstance(args[i + 1], str):
+                cleaned.append(DEFAULT_MASK)
+                i += 2
+            else:
+                i += 1
+            continue
+        if norm_item in _MCP_HEADER_FLAGS:
+            cleaned.append(item)
+            if i + 1 < total and isinstance(args[i + 1], str):
+                cleaned.append(_redact_mcp_header_value(args[i + 1]))
+                i += 2
+            else:
+                i += 1
+            continue
+        if norm_item in _MCP_ENV_FLAGS:
+            cleaned.append(item)
+            if i + 1 < total and isinstance(args[i + 1], str):
+                nxt = args[i + 1]
+                em = _MCP_ENV_KV_RE.match(nxt)
+                cleaned.append(f"{em.group(1)}{DEFAULT_MASK}" if em else _scrub_str(nxt))
+                i += 2
+            else:
+                i += 1
+            continue
+
+        # Standalone KEY=value with sensitive key name
+        em = _MCP_ENV_KV_RE.match(item)
+        if em and "://" not in em.group(1) and _MCP_SENSITIVE_KV_KEY_RE.search(em.group(1)[:-1]):
+            cleaned.append(f"{em.group(1)}{DEFAULT_MASK}")
+            i += 1
+            continue
+
+        # Standalone HTTP header in "Name: value" format
+        hm = _MCP_HEADER_ARG_RE.match(item)
+        if hm:
+            cleaned.append(f"{hm.group(1)}{DEFAULT_MASK}")
+            i += 1
+            continue
+
+        cleaned.append(_scrub_url_value(item) if "://" in item else _scrub_str(item))
+        i += 1
+    return cleaned
+
+
+def _add_secret_atom(found: set[str], value: str, *, min_len: int = 4) -> None:
+    stripped = value.strip()
+    if len(stripped) < min_len or stripped in _PLACEHOLDER_VALUES:
+        return
+    if stripped.lower() in _TRIVIAL_SECRET_WORDS:
+        return
+    found.add(stripped)
+    sm = _MCP_SCHEME_VALUE_RE.match(stripped)
+    if sm:
+        tok = sm.group(1).strip()
+        if len(tok) >= min_len and tok not in _PLACEHOLDER_VALUES and tok.lower() not in _TRIVIAL_SECRET_WORDS:
+            found.add(tok)
+
+
+def _collect_mcp_arg_secrets(args: list[Any]) -> set[str]:
+    """Collect secret values from mcp_servers[].args using the same contextual parsing as _redact_mcp_args."""
+    found: set[str] = set()
+    i = 0
+    total = len(args)
+    while i < total:
+        raw_item = args[i]
+        if not isinstance(raw_item, str):
+            i += 1
+            continue
+        item = raw_item
+
+        if item.startswith("-") and "=" in item:
+            flag_part, _sep, rest = item.partition("=")
+            norm_flag = _normalize_mcp_flag(flag_part)
+            if norm_flag in _MCP_SECRET_VALUE_FLAGS:
+                _add_secret_atom(found, rest, min_len=4)
+                i += 1
+                continue
+            if norm_flag in _MCP_HEADER_FLAGS:
+                hm = _MCP_HEADER_ARG_RE.match(rest)
+                _add_secret_atom(found, rest, min_len=4)
+                if hm:
+                    _add_secret_atom(found, hm.group(2), min_len=4)
+                i += 1
+                continue
+            if norm_flag in _MCP_ENV_FLAGS:
+                em = _MCP_ENV_KV_RE.match(rest)
+                _add_secret_atom(found, rest, min_len=4)
+                if em:
+                    _add_secret_atom(found, em.group(2), min_len=4)
+                i += 1
+                continue
+
+        norm_item = _normalize_mcp_flag(item)
+        if norm_item in _MCP_SECRET_VALUE_FLAGS:
+            if i + 1 < total and isinstance(args[i + 1], str):
+                _add_secret_atom(found, args[i + 1], min_len=4)
+                i += 2
+            else:
+                i += 1
+            continue
+        if norm_item in _MCP_HEADER_FLAGS:
+            if i + 1 < total and isinstance(args[i + 1], str):
+                nxt = args[i + 1]
+                hm = _MCP_HEADER_ARG_RE.match(nxt)
+                _add_secret_atom(found, nxt, min_len=4)
+                if hm:
+                    _add_secret_atom(found, hm.group(2), min_len=4)
+                i += 2
+            else:
+                i += 1
+            continue
+        if norm_item in _MCP_ENV_FLAGS:
+            if i + 1 < total and isinstance(args[i + 1], str):
+                nxt = args[i + 1]
+                em = _MCP_ENV_KV_RE.match(nxt)
+                if em:
+                    _add_secret_atom(found, nxt, min_len=4)
+                    _add_secret_atom(found, em.group(2), min_len=4)
+                i += 2
+            else:
+                i += 1
+            continue
+
+        em = _MCP_ENV_KV_RE.match(item)
+        if em and "://" not in em.group(1) and _MCP_SENSITIVE_KV_KEY_RE.search(em.group(1)[:-1]):
+            _add_secret_atom(found, item, min_len=4)
+            _add_secret_atom(found, em.group(2), min_len=4)
+            i += 1
+            continue
+
+        hm = _MCP_HEADER_ARG_RE.match(item)
+        if hm:
+            _add_secret_atom(found, item, min_len=4)
+            _add_secret_atom(found, hm.group(2), min_len=4)
+            i += 1
+            continue
+
+        if "://" in item:
+            from urllib.parse import parse_qsl, urlsplit
+            try:
+                parsed = urlsplit(item)
+                if parsed.password:
+                    _add_secret_atom(found, parsed.password, min_len=4)
+                for qk, qv in parse_qsl(parsed.query, keep_blank_values=False):
+                    if _MCP_SENSITIVE_KV_KEY_RE.search(qk):
+                        _add_secret_atom(found, qv, min_len=4)
+            except Exception:
+                pass
+        i += 1
+    return found
+
+
+def _secret_present_in_text(secret: str, text: str) -> bool:
+    if len(secret) >= 6:
+        return secret in text
+    return bool(re.search(r"(?<!\w)" + re.escape(secret) + r"(?!\w)", text))
+
+
+def _secret_present_in_bytes(secret: str, raw: bytes) -> bool:
+    encoded = secret.encode("utf-8", errors="ignore")
+    if not encoded:
+        return False
+    if len(secret) >= 6:
+        return encoded in raw
+    return bool(re.search(rb"(?<!\w)" + re.escape(encoded) + rb"(?!\w)", raw))
+
+
 def _collect_secret_values(value: Any, *, force_secret: bool = False) -> set[str]:
     """Collect real non-empty secret strings from current settings for final leak detection."""
     found: set[str] = set()
@@ -421,6 +679,13 @@ def _collect_secret_values(value: Any, *, force_secret: bool = False) -> set[str
         for k, v in value.items():
             key = str(k)
             key_norm = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+            if key_norm == "mcp_servers" and isinstance(v, list):
+                for srv in v:
+                    if isinstance(srv, dict):
+                        if isinstance(srv.get("args"), list):
+                            found.update(_collect_mcp_arg_secrets(srv["args"]))
+                        found.update(_collect_secret_values(srv, force_secret=force_secret))
+                continue
             # Treat anything inside MCP headers/env or matching secret key patterns as sensitive.
             child_force = force_secret or (
                 key_norm in ("headers", "env")
@@ -432,15 +697,7 @@ def _collect_secret_values(value: Any, *, force_secret: bool = False) -> set[str
         for item in value:
             found.update(_collect_secret_values(item, force_secret=force_secret))
     elif isinstance(value, str) and force_secret:
-        stripped = value.strip()
-        if len(stripped) >= 6 and stripped not in _PLACEHOLDER_VALUES:
-            # Avoid false positives on simple config tokens like "Bearer" or short booleans/names.
-            if stripped.lower() not in {"true", "false", "bearer", "basic", "digest", "none", "null", "pbkdf2_sha256", "legacy_sha256"}:
-                found.add(stripped)
-                # Also strip scheme prefix like "Bearer <tok>" so the raw token itself is checked too.
-                m = re.match(r"(?i)^(?:bearer|basic|digest|token)\s+(\S+)$", stripped)
-                if m and len(m.group(1)) >= 6:
-                    found.add(m.group(1))
+        _add_secret_atom(found, value, min_len=6)
     return found
 
 
@@ -450,7 +707,7 @@ def _assert_no_secrets_leaked(payloads: dict[str, bytes], secret_values: set[str
     for arc_name, raw in payloads.items():
         text = raw.decode("utf-8", errors="ignore")
         for secret in secret_values:
-            if secret in text:
+            if _secret_present_in_text(secret, text):
                 raise BackupExportSecurityError(
                     f"Export aborted: detected a secret value in {arc_name} after sanitization."
                 )
@@ -582,7 +839,7 @@ def export_profile_zip(root: Path | str, *, include_sessions: bool = True) -> tu
 
     # Defense-in-depth check on the raw ZIP bytes too.
     for secret in secret_values:
-        if secret.encode("utf-8", errors="ignore") in zip_bytes:
+        if _secret_present_in_bytes(secret, zip_bytes):
             raise BackupExportSecurityError("Export aborted: detected a secret value in raw ZIP bytes.")
 
     download_name = f"nemo-profile-backup-{_utc_stamp()}.zip"
@@ -1133,6 +1390,7 @@ def apply_profile_restore(
     reload_callback: Callable[[], None] | None = None,
     rollback_callback: Callable[[dict[str, Any] | None], None] | None = None,
     write_file_hook: Callable[[str, Path, Any], None] | None = None,
+    precheck_callback: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Apply a previously previewed profile backup atomically with pre-restore backup and full rollback."""
     if confirm is not True:
@@ -1143,6 +1401,8 @@ def apply_profile_restore(
 
     root_path = Path(root)
     now = time.time()
+    if precheck_callback is not None:
+        precheck_callback()
     with _PREVIEW_LOCK:
         entry = _PREVIEW_REGISTRY.pop(pid, None)
     if not entry:

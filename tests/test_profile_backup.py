@@ -476,18 +476,18 @@ def test_backup_api_endpoints_lan_pin_and_scheduler_pause(tmp_path, monkeypatch)
 
     scheduler = app.state.automation_scheduler
     events: list[str] = []
-    orig_pause = scheduler.pause_and_drain
+    orig_pause = scheduler.pause
     orig_resume = scheduler.resume
 
-    async def spy_pause(timeout=3.0):
+    def spy_pause():
         events.append("pause")
-        return await orig_pause(timeout=timeout)
+        return orig_pause()
 
     def spy_resume():
         events.append("resume")
         return orig_resume()
 
-    monkeypatch.setattr(scheduler, "pause_and_drain", spy_pause)
+    monkeypatch.setattr(scheduler, "pause", spy_pause)
     monkeypatch.setattr(scheduler, "resume", spy_resume)
 
     res = local_client.post(
@@ -498,6 +498,202 @@ def test_backup_api_endpoints_lan_pin_and_scheduler_pause(tmp_path, monkeypatch)
     assert res.json()["ok"] is True
     assert events == ["pause", "resume"]
     assert scheduler.paused is False
+
+
+def test_export_mcp_args_contextual_redaction_and_secret_check(tmp_path, monkeypatch):
+    from app.profile_backup import BackupExportSecurityError, _collect_secret_values
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    cfg = default_settings()
+    cfg["mcp_servers"] = [
+        {
+            "name": "cli-mcp",
+            "transport": "stdio",
+            "command": "npx",
+            "args": [
+                "-y",
+                "@modelcontextprotocol/server-demo",
+                "--port",
+                "8080",
+                "--auth",
+                "plain",
+                "--token",
+                "plain_tok_val",
+                "--header",
+                "X-Custom: plain_hdr_val",
+                "-H",
+                "X-Api-Key: plain_h_val",
+                "-e",
+                "FOO=plain_env_val",
+                "--token=ghp_1234567890abcdef",
+                "Authorization: Bearer bearer_plain_val",
+                "--api-key",
+                "plain_apikey_val",
+                "--apikey",
+                "plain_apikey2_val",
+                "--password",
+                "plain_pw_val",
+                "--secret",
+                "plain_sec_val",
+                "--client-secret",
+                "plain_csec_val",
+                "CUSTOM_TOKEN=plain_kv_val",
+            ],
+            "enabled": True,
+        }
+    ]
+    atomic_write_json(data / "app_settings.json", cfg, mode=0o600, keep_backup=False)
+
+    # _collect_secret_values must capture all secret values from mcp_servers[].args
+    collected = _collect_secret_values(cfg)
+    expected_secrets = (
+        "plain",
+        "plain_tok_val",
+        "plain_hdr_val",
+        "plain_h_val",
+        "plain_env_val",
+        "ghp_1234567890abcdef",
+        "bearer_plain_val",
+        "plain_apikey_val",
+        "plain_apikey2_val",
+        "plain_pw_val",
+        "plain_sec_val",
+        "plain_csec_val",
+        "plain_kv_val",
+    )
+    for secret in expected_secrets:
+        assert secret in collected, f"Missing collected secret: {secret}"
+
+    # Export ZIP must redact all secret values while keeping safe args
+    zip_bytes, _name, _manifest = export_profile_zip(tmp_path, include_sessions=False)
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        raw_settings_json = zf.read("app_settings.json").decode("utf-8")
+        exported = json.loads(raw_settings_json)
+
+    args_out = exported["mcp_servers"][0]["args"]
+    assert "-y" in args_out
+    assert "@modelcontextprotocol/server-demo" in args_out
+    assert "--port" in args_out and "8080" in args_out
+    assert ["--auth", "[REDACTED]"] == args_out[args_out.index("--auth") : args_out.index("--auth") + 2]
+    assert ["--token", "[REDACTED]"] == args_out[args_out.index("--token") : args_out.index("--token") + 2]
+    assert ["--header", "X-Custom: [REDACTED]"] == args_out[args_out.index("--header") : args_out.index("--header") + 2]
+    assert ["-H", "X-Api-Key: [REDACTED]"] == args_out[args_out.index("-H") : args_out.index("-H") + 2]
+    assert ["-e", "FOO=[REDACTED]"] == args_out[args_out.index("-e") : args_out.index("-e") + 2]
+    assert "--token=[REDACTED]" in args_out
+    assert "Authorization: [REDACTED]" in args_out
+    assert ["--api-key", "[REDACTED]"] == args_out[args_out.index("--api-key") : args_out.index("--api-key") + 2]
+    assert ["--apikey", "[REDACTED]"] == args_out[args_out.index("--apikey") : args_out.index("--apikey") + 2]
+    assert ["--password", "[REDACTED]"] == args_out[args_out.index("--password") : args_out.index("--password") + 2]
+    assert ["--secret", "[REDACTED]"] == args_out[args_out.index("--secret") : args_out.index("--secret") + 2]
+    assert ["--client-secret", "[REDACTED]"] == args_out[args_out.index("--client-secret") : args_out.index("--client-secret") + 2]
+    assert "CUSTOM_TOKEN=[REDACTED]" in args_out
+
+    for secret in expected_secrets:
+        assert not re.search(r"(?<!\w)" + re.escape(secret) + r"(?!\w)", raw_settings_json), f"Leaked in JSON: {secret}"
+        assert not re.search(rb"(?<!\w)" + re.escape(secret.encode("utf-8")) + rb"(?!\w)", zip_bytes), f"Leaked in ZIP: {secret}"
+
+    # Final sanity-check must abort export if _redact_mcp_args fails to mask a secret
+    monkeypatch.setattr("app.profile_backup._redact_mcp_args", lambda raw_args: list(raw_args))
+    with pytest.raises(BackupExportSecurityError):
+        export_profile_zip(tmp_path, include_sessions=False)
+
+
+def test_restore_returns_409_for_active_chat_and_automation_without_consuming_preview_id(tmp_path, monkeypatch):
+    from app.session_persist import load_session_data
+
+    _seed_profile(tmp_path)
+    sfile = tmp_path / "data" / "sessions" / "sess1.json"
+    restored_sess = json.loads(sfile.read_text(encoding="utf-8"))
+    restored_sess["title"] = "Restored Session Title"
+    restored_sess["messages"] = [{"role": "user", "content": "restored-marker-content"}]
+    atomic_write_json(sfile, restored_sess, mode=0o600, keep_backup=False)
+
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    app = server.create_app()
+    client = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
+
+    # Export clean backup with restored-marker-content, then create preview.
+    exp = client.post("/api/backup/export", json={"include_sessions": True})
+    assert exp.status_code == 200
+    prev = client.post("/api/backup/preview", files={"file": ("backup.zip", exp.content, "application/zip")})
+    assert prev.status_code == 200
+    pdata = prev.json()
+    pid = pdata["preview_id"]
+    sha = pdata["zip_sha256"]
+    staged_file = tmp_path / "data" / "backups" / ".preview_staging" / f"{pid}.zip"
+    assert staged_file.is_file()
+
+    # Overwrite disk and seed stale RAM session object.
+    stale_sess = dict(restored_sess, title="Stale Title", messages=[{"role": "user", "content": "stale-ram-content"}])
+    atomic_write_json(sfile, stale_sess, mode=0o600, keep_backup=False)
+
+    class _StaleSession:
+        def __init__(self):
+            self.session_id = "sess1"
+            self.saved = False
+
+        def save(self, touch=True):
+            self.saved = True
+            atomic_write_json(sfile, stale_sess, mode=0o600, keep_backup=False)
+
+    class _RunningTask:
+        def done(self):
+            return False
+
+    stale_obj = _StaleSession()
+    scheduler = app.state.automation_scheduler
+    events: list[str] = []
+    orig_pause = scheduler.pause
+    orig_resume = scheduler.resume
+    monkeypatch.setattr(scheduler, "pause", lambda: (events.append("pause"), orig_pause())[1])
+    monkeypatch.setattr(scheduler, "resume", lambda: (events.append("resume"), orig_resume())[1])
+
+    with server.SESSION_LOCK:
+        server.SESSIONS["sess1"] = stale_obj
+        server.ACTIVE_CHATS["sess1"] = {"task": _RunningTask()}
+    try:
+        # 1. Active chat -> 409, preview_id NOT consumed, scheduler paused then resumed.
+        r1 = client.post("/api/backup/restore", json={"preview_id": pid, "zip_sha256": sha, "confirm": True})
+        assert r1.status_code == 409
+        assert events == ["pause", "resume"]
+        assert scheduler.paused is False
+        assert staged_file.is_file()
+        assert pid in _PREVIEW_REGISTRY
+
+        # 2. Clear active chat, add active automation -> 409, preview_id NOT consumed, scheduler paused then resumed.
+        with server.SESSION_LOCK:
+            server.ACTIVE_CHATS.pop("sess1", None)
+        app.state.automation_runner.active["auto1"] = (_RunningTask(), object())
+        events.clear()
+        r2 = client.post("/api/backup/restore", json={"preview_id": pid, "zip_sha256": sha, "confirm": True})
+        assert r2.status_code == 409
+        assert events == ["pause", "resume"]
+        assert scheduler.paused is False
+        assert staged_file.is_file()
+        assert pid in _PREVIEW_REGISTRY
+
+        # 3. Clear active automation -> SAME preview_id now succeeds (200), clears stale RAM session, restores disk!
+        app.state.automation_runner.active.pop("auto1", None)
+        events.clear()
+        r3 = client.post("/api/backup/restore", json={"preview_id": pid, "zip_sha256": sha, "confirm": True})
+        assert r3.status_code == 200
+        assert r3.json()["ok"] is True
+        assert events == ["pause", "resume"]
+        assert scheduler.paused is False
+        assert not staged_file.exists()
+        assert "sess1" not in server.SESSIONS
+        assert stale_obj.saved is False
+
+        loaded = load_session_data(tmp_path, "sess1")
+        assert loaded is not None
+        assert loaded["title"] == "Restored Session Title"
+        assert loaded["messages"][0]["content"] == "restored-marker-content"
+    finally:
+        with server.SESSION_LOCK:
+            server.ACTIVE_CHATS.pop("sess1", None)
+            server.SESSIONS.pop("sess1", None)
+        app.state.automation_runner.active.pop("auto1", None)
 
 
 def test_backup_ui_i18n_parity_and_sw_r51():

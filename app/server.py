@@ -3694,6 +3694,30 @@ def create_app() -> FastAPI:
         if zip_sha256 is not None:
             zip_sha256 = str(zip_sha256).strip()
 
+        def _has_active_tasks() -> str | None:
+            with SESSION_LOCK:
+                for entry in list(ACTIVE_CHATS.values()):
+                    if not isinstance(entry, dict):
+                        return "active_chat_in_progress"
+                    task = entry.get("task")
+                    if task is None or not hasattr(task, "done") or not task.done():
+                        return "active_chat_in_progress"
+            active_autos = getattr(automation_runner, "active", None) or {}
+            for pair in list(active_autos.values()):
+                task = pair[0] if isinstance(pair, (tuple, list)) and pair else pair
+                if task is None or not hasattr(task, "done") or not task.done():
+                    return "active_automation_in_progress"
+            sched_jobs = getattr(automation_scheduler, "jobs", None) or ()
+            for job in list(sched_jobs):
+                if job is None or not hasattr(job, "done") or not job.done():
+                    return "active_automation_in_progress"
+            return None
+
+        def _precheck_active_tasks() -> None:
+            reason = _has_active_tasks()
+            if reason is not None:
+                raise RuntimeError(f"CONFLICT:{reason}")
+
         def _reload_ram():
             with SESSION_LOCK:
                 SESSIONS.clear()
@@ -3708,8 +3732,17 @@ def create_app() -> FastAPI:
             if snapshot is not None:
                 settings_store.data = snapshot
 
-        await automation_scheduler.pause_and_drain(timeout=3.0)
+        automation_scheduler.pause()
         try:
+            busy_reason = _has_active_tasks()
+            if busy_reason is not None:
+                msg = (
+                    "Finish or stop the active task before restoring a backup."
+                    if _ui_lang() == "en"
+                    else "Zakończ lub zatrzymaj aktywne zadanie przed przywróceniem kopii zapasowej."
+                )
+                return JSONResponse({"ok": False, "error": busy_reason, "message": msg}, status_code=409)
+
             result = await asyncio.to_thread(
                 apply_profile_restore,
                 preview_id,
@@ -3721,10 +3754,22 @@ def create_app() -> FastAPI:
                 automation_store=automation_store,
                 reload_callback=_reload_ram,
                 rollback_callback=_rollback_ram,
+                precheck_callback=_precheck_active_tasks,
             )
             return JSONResponse(result, status_code=200)
         except BackupValidationError as exc:
             return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=400)
+        except RuntimeError as exc:
+            err_text = str(exc)
+            if err_text.startswith("CONFLICT:"):
+                reason = err_text.split(":", 1)[1]
+                msg = (
+                    "Finish or stop the active task before restoring a backup."
+                    if _ui_lang() == "en"
+                    else "Zakończ lub zatrzymaj aktywne zadanie przed przywróceniem kopii zapasowej."
+                )
+                return JSONResponse({"ok": False, "error": reason, "message": msg}, status_code=409)
+            return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": redact_text(_safe_api_error(exc, 300))}, status_code=500)
         finally:
