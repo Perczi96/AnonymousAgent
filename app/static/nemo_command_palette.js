@@ -80,6 +80,7 @@
       addSettingsTab('Subagenci', 'subagents'),
       addSettingsTab('Serwery MCP', 'mcp'),
       addSettingsTab('Aplikacja', 'app'),
+      makeCommand(nt('cmd_open_onboarding', 'Uruchom kreator pierwszego startu'), nt('cmd_grp_settings', 'Ustawienia'), () => window.openOnboardingWizard?.(document.activeElement), null, 'kreator onboarding start wizard konfiguracja setup', 'onboarding'),
       makeCommand(nt('cmd_shutdown', 'Zamknij aplikację (serwer Nemo)'), nt('cmd_grp_actions', 'Akcje'), () => {
         if (typeof window.shutdownApp === 'function') window.shutdownApp();
         else click('shutdownSettingsBtn');

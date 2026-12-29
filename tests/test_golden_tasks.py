@@ -394,3 +394,221 @@ def test_golden_6_subagent_isolation_and_kv_cache_prefix_stability(tmp_path, mon
         p_a = nemo_session.build_nemo_system_prompt("", "workspace", lang, ws, tmp_path)
         p_b = nemo_session.build_nemo_system_prompt("", "workspace", lang, ws, tmp_path)
         assert p_a == p_b
+
+
+def test_golden_7_fresh_profile_onboarding_flow_end_to_end(tmp_path, monkeypatch):
+    """Golden Task 7: fresh profile -> status -> 1-request probe (confirmed & not_confirmed) -> 409 during restore -> complete."""
+    from app import onboarding
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    store = AppSettings(data / "app_settings.json")
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server, "settings_store", store)
+    monkeypatch.setenv("NEMO_SKIP_BROWSER", "1")
+    app = server.create_app()
+    client = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 52000))
+
+    assert client.get("/api/onboarding/status").json()["needs_onboarding"] is True
+
+    calls = []
+    probe_state = {"confirmed": True}
+
+    def fake_post(**kw):
+        calls.append(kw)
+        if probe_state["confirmed"]:
+            body = {"choices": [{"message": {"tool_calls": [{"id": "1", "function": {"name": "ping_check", "arguments": "{}"}}]}}]}
+        else:
+            body = {"choices": [{"message": {"content": "ok"}}]}
+        return 200, {}, json.dumps(body).encode("utf-8")
+
+    monkeypatch.setattr(onboarding, "resolve_and_pin_ip", lambda *a, **kw: "93.184.216.34")
+    monkeypatch.setattr(onboarding, "_pinned_http_post_json", fake_post)
+    eph_key = "nvapi-GOLDENEPHEMERAL123456"
+
+    r1 = client.post("/api/onboarding/test-provider", json={"provider": "nvidia", "model": "m1", "api_key": eph_key})
+    assert r1.status_code == 200 and r1.json()["connection_ok"] is True and r1.json()["tool_calling_status"] == "confirmed"
+    assert len(calls) == 1 and eph_key not in json.dumps(store.data)
+
+    probe_state["confirmed"] = False
+    r2 = client.post("/api/onboarding/test-provider", json={"provider": "nvidia", "model": "m1", "api_key": eph_key})
+    assert r2.status_code == 200 and r2.json()["tool_calling_status"] == "not_confirmed"
+
+    app.state.restore_in_progress = True
+    try:
+        assert client.post("/api/onboarding/complete", json={"action": "completed"}).status_code == 409
+    finally:
+        app.state.restore_in_progress = False
+
+    rc = client.post("/api/onboarding/complete", json={"action": "completed", "ui_language": "pl", "provider": "nvidia", "model": "m1", "api_key": eph_key})
+    assert rc.status_code == 200 and rc.json()["onboarding_status"] == "completed"
+    assert client.get("/api/onboarding/status").json()["needs_onboarding"] is False
+
+
+def test_golden_8_existing_user_upgrade_protected_no_leak(tmp_path, monkeypatch):
+    """Golden Task 8: upgraded local Ollama user with saved session gets needs_onboarding=False and zero path/IP leaks."""
+    data = tmp_path / "data"
+    (data / "sessions").mkdir(parents=True, exist_ok=True)
+    (data / "sessions" / "old.json").write_text("{}", encoding="utf-8")
+    cfg = default_settings()
+    cfg.pop("onboarding_completed", None)
+    cfg.pop("onboarding_status", None)
+    cfg["llm"]["provider"] = "ollama"
+    cfg_path = data / "app_settings.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    store = AppSettings(cfg_path)
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server, "settings_store", store)
+    monkeypatch.setenv("NEMO_SKIP_BROWSER", "1")
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 52001))
+
+    res = client.get("/api/onboarding/status")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["needs_onboarding"] is False
+    assert str(tmp_path) not in json.dumps(body)
+    assert "127.0.0.1" not in json.dumps(body) and "192.168." not in json.dumps(body)
+
+
+def test_golden_9_origin_key_binding_dns_rebinding_ssrf_and_rate_limit(tmp_path, monkeypatch):
+    """Golden Task 9: changed host refuses saved key (0 HTTP); DNS rebinding pins 1st public IP; userinfo/3xx blocked; 429 works."""
+    import socket, ssl
+    from app import onboarding
+
+    cfg = default_settings()
+    cfg["llm"].update({"provider": "nvidia", "base_url": "https://integrate.api.nvidia.com/v1", "api_key": "nvapi-SAVEDGOLDEN123456"})
+    cfg["provider_profiles"] = {"nvidia": {"template": "nvidia", "base_url": "https://integrate.api.nvidia.com/v1", "api_key": "nvapi-SAVEDGOLDEN123456"}}
+    data = tmp_path / "data"; data.mkdir(parents=True, exist_ok=True)
+    cfg_path = data / "app_settings.json"; cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    store = AppSettings(cfg_path)
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server, "settings_store", store)
+    monkeypatch.setenv("NEMO_SKIP_BROWSER", "1")
+    client = TestClient(server.create_app(), base_url="http://127.0.0.1:8765", client=("127.0.0.1", 52002))
+
+    # Changed host + empty key -> 400 key_origin_mismatch & 0 HTTP calls.
+    calls = []
+    real_pinned_post = onboarding._pinned_http_post_json
+    with monkeypatch.context() as mp:
+        mp.setattr(onboarding, "_pinned_http_post_json", lambda **kw: (calls.append(kw), (200, {}, b"{}"))[1])
+        bad = client.post("/api/onboarding/test-provider", json={"provider": "nvidia", "base_url": "https://evil.test/v1", "model": "m", "api_key": ""})
+        assert bad.status_code == 400 and bad.json()["error"] == "key_origin_mismatch" and not calls
+
+        # userinfo URL blocked.
+        ui_bad = client.post("/api/onboarding/test-provider", json={"provider": "openai_compatible", "base_url": "https://u:p@example.com/v1", "model": "m", "api_key": "sk-123"})
+        assert ui_bad.status_code == 400 and ui_bad.json()["error"] == "ssrf_blocked"
+
+    # DNS rebinding: 1st lookup returns public IP, 2nd returns loopback -> connects ONLY to public IP.
+    lookups = {"n": 0}
+    targets = []
+    def fake_gai(host, port, family=0, type=0):
+        lookups["n"] += 1
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34" if lookups["n"] == 1 else "127.0.0.1", port))]
+    class _Ctx:
+        check_hostname = False; verify_mode = None
+        def wrap_socket(self, s, server_hostname=None):
+            assert server_hostname == "rebind.example"; return s
+    class _Resp:
+        status = 302
+        def getheaders(self): return [("Location", "https://rebind.example:8443/v1")]
+    class _Conn:
+        def __init__(self, *a, **kw): self.sock = None
+        def putrequest(self, *a, **kw): pass
+        def putheader(self, *a, **kw): pass
+        def endheaders(self, *a, **kw): pass
+        def getresponse(self): return _Resp()
+        def close(self): pass
+    monkeypatch.setattr(onboarding.socket, "getaddrinfo", fake_gai)
+    monkeypatch.setattr(onboarding.socket, "create_connection", lambda addr, timeout=None: (targets.append(addr), object())[1])
+    monkeypatch.setattr(onboarding.ssl, "create_default_context", lambda: _Ctx())
+    monkeypatch.setattr(onboarding.http.client, "HTTPConnection", _Conn)
+    ip = onboarding.resolve_and_pin_ip("rebind.example", 443, is_local_provider=False, allow_local_lan=False)
+    assert ip == "93.184.216.34"
+    try:
+        real_pinned_post(scheme="https", orig_host="rebind.example", port=443, host_header="rebind.example", pinned_ip=ip, path="/v1/chat/completions", headers={}, body_bytes=b"{}")
+        assert False, "302 redirect must be blocked"
+    except onboarding.OnboardingProbeError as exc:
+        assert exc.code == "ssrf_blocked"
+    assert targets == [("93.184.216.34", 443)]
+
+    # Rate limit -> 429 + Retry-After.
+    rl = onboarding.ProviderTestRateLimiter(max_calls=2, window_s=60)
+    assert rl.check("c")[0] is True and rl.check("c")[0] is True
+    ok, wait_s = rl.check("c")
+    assert ok is False and wait_s >= 1
+
+
+def test_golden_10_human_provider_errors_zero_secret_leak():
+    """Golden Task 10: 401, 429+Retry-After, and network failure with synthetic key yield human PL/EN errors with 0 secret leak."""
+    from app.error_utils import format_provider_error_human
+
+    secret = "nvapi-GOLDENLEAKCHECK999888"
+    e401 = format_provider_error_human(401, lang="pl")
+    assert e401["code"] == "auth_invalid" and "API" in e401["message"]
+    e429 = format_provider_error_human(429, lang="en", retry_after=15)
+    assert e429["code"] == "rate_limited" and "15" in e429["message"]
+    enet = format_provider_error_human(ConnectionRefusedError(f"refused Authorization: Bearer {secret}"), provider="ollama", lang="pl")
+    assert enet["code"] == "connection_refused" and "ollama" in enet["message"].lower()
+    assert secret not in json.dumps(enet)
+
+
+def test_golden_11_global_tool_budget_exhaustion_clean_stop(tmp_path, monkeypatch):
+    """Golden Task 11: max_tool_calls_per_task=10 stops loop cleanly with summary and preserves session state."""
+    ws = tmp_path / "workspace"; ws.mkdir()
+    (ws / "a.txt").write_text("hi", encoding="utf-8")
+    cfg = default_settings()
+    cfg["max_tool_calls_per_task"] = 10
+
+    class _LoopingToolLLM:
+        n = 0
+        async def ask(self, messages, **kwargs):
+            self.n += 1
+            tc = ToolCall(id=f"c{self.n}", function=Function(name="files", arguments='{"action":"read","path":"a.txt"}'))
+            return SimpleNamespace(
+                usage={"total_tokens": 5},
+                finish_reason="tool_calls",
+                to_message=lambda: Message(role=Role.ASSISTANT, content="", tool_calls=[tc]),
+            )
+
+    monkeypatch.setattr(nemo_session, "create_llm", lambda *_a, **_kw: _LoopingToolLLM())
+    sess = nemo_session.NemoSession(tmp_path, cfg, "golden-11", "workspace", load_existing=False)
+    events = []
+    out = asyncio.run(sess.chat("Czytaj plik w kółko", lambda ev: events.append(ev)))
+    assert "Osiągnięto limit 10 wywołań narzędzi" in out
+    assert any(e.type == "status" and e.data.get("state") == "tool_budget_exhausted" for e in events)
+    assert len(sess.messages) >= 2
+
+
+def test_golden_12_plain_chat_no_audit_and_backup_includes_onboarding_allowlist(tmp_path, monkeypatch):
+    """Golden Task 12: plain chat emits no Research audit footer; backup ZIP keeps onboarding fields with 0 secrets."""
+    from app.profile_backup import export_profile_zip
+
+    ws = tmp_path / "workspace"; ws.mkdir()
+
+    class _PlainLLM:
+        async def ask(self, messages, **kwargs):
+            return SimpleNamespace(
+                usage={"total_tokens": 4},
+                finish_reason="stop",
+                to_message=lambda: Message(role=Role.ASSISTANT, content="Cześć! Pomogę z zadaniem.", tool_calls=None),
+            )
+
+    monkeypatch.setattr(nemo_session, "create_llm", lambda *_a, **_kw: _PlainLLM())
+    sess = nemo_session.NemoSession(tmp_path, default_settings(), "golden-12", "workspace", load_existing=False)
+    reply = asyncio.run(sess.chat("Hej, powiedz cześć", lambda _ev: None))
+    assert reply == "Cześć! Pomogę z zadaniem."
+    assert "Research audit (backend):" not in reply
+
+    cfg = default_settings()
+    cfg["onboarding_completed"] = True
+    cfg["onboarding_status"] = "completed"
+    cfg["llm"]["api_key"] = "sk-NEVEREXPORTGOLDEN123"
+    data = tmp_path / "data"; data.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(data / "app_settings.json", cfg, mode=0o600, keep_backup=False)
+    zip_bytes, _download_name, _manifest = export_profile_zip(tmp_path, include_sessions=False)
+    assert b"sk-NEVEREXPORTGOLDEN123" not in zip_bytes
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        exported = json.loads(zf.read("app_settings.json").decode("utf-8"))
+        assert exported["onboarding_completed"] is True
+        assert exported["onboarding_status"] == "completed"
+

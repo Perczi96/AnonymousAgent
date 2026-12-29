@@ -2537,13 +2537,14 @@ def create_app() -> FastAPI:
                 had_error=True
                 run_telemetry["error"] = True
                 run_telemetry["exception_name"] = type(e).__name__
-                from app.error_utils import sanitize_error
+                from app.error_utils import format_provider_error_human, sanitize_error
                 safe_text=sanitize_error(f"{type(e).__name__}: {e}",900)
+                human_err=format_provider_error_human(e,provider=str((settings_store.data.get("llm") or {}).get("provider") or ""),lang=_ui_lang())
                 try:
                     import traceback
                     print("NEMO_CHAT_TASK_EXCEPTION: "+sanitize_error(traceback.format_exc(),4000),flush=True)
                 except Exception: pass
-                await queue.put({"type":"error","text":safe_text,"run_id":run_id})
+                await queue.put({"type":"error","text":safe_text,"human_error":human_err,"run_id":run_id})
             finally:
                 resume_event.set()
                 pause_event.clear()
@@ -3815,6 +3816,181 @@ def create_app() -> FastAPI:
                 with SESSION_LOCK:
                     app.state.restore_in_progress = False
                     automation_scheduler.resume()
+
+    from app.onboarding import (
+        OnboardingProbeError,
+        ProviderTestRateLimiter,
+        apply_onboarding_completion,
+        detect_needs_onboarding,
+        run_provider_probe,
+    )
+    from app.error_utils import format_provider_error_human
+
+    _onboarding_probe_sem = asyncio.Semaphore(2)
+    _onboarding_rate_limiter = ProviderTestRateLimiter()
+
+    @app.get("/api/onboarding/status")
+    async def onboarding_status(req: Request):
+        from app.tools.bwrap_sandbox import get_bwrap_status
+
+        llm = settings_store.data.get("llm") if isinstance(settings_store.data.get("llm"), dict) else {}
+        nw = settings_store.data.get("app_network") if isinstance(settings_store.data.get("app_network"), dict) else {}
+        client_host = req.client.host if req.client else ""
+        needs = detect_needs_onboarding(ROOT, settings_store.data, settings_store.path)
+        st = str(settings_store.data.get("onboarding_status") or "pending").lower()
+        if st not in ("pending", "completed", "skipped"):
+            st = "pending"
+        ui_lang = _ui_lang()
+        engine = str(settings_store.data.get("browser_engine") or "cdp").lower()
+        if engine not in ("cdp", "bidi"):
+            engine = "cdp"
+        browser_ok = False
+        if os.environ.get("NEMO_SKIP_BROWSER") != "1":
+            try:
+                from app.tools.browser_engine import browser_status_engine
+                bstat = await asyncio.wait_for(browser_status_engine(app_port=_runtime_local_app_port()), timeout=1.5)
+                browser_ok = bool(isinstance(bstat, dict) and (bstat.get("available") or bstat.get("connected") or bstat.get("ready")))
+            except Exception:
+                browser_ok = False
+        if not browser_ok and engine not in ("cdp", "bidi"):
+            engine = "none"
+        try:
+            sb = await asyncio.to_thread(get_bwrap_status)
+            if not sb.get("supported_os", True):
+                sandbox_status = "unsupported_os"
+            elif sb.get("active"):
+                sandbox_status = "active"
+            else:
+                sandbox_status = "fallback"
+        except Exception:
+            sandbox_status = "fallback"
+        # Minimal status ONLY: zero paths, IPs, profile names, env vars, or host details.
+        return {
+            "ok": True,
+            "needs_onboarding": bool(needs),
+            "onboarding_status": st,
+            "ui_language": ui_lang,
+            "has_api_key": bool(str(llm.get("api_key") or "").strip()),
+            "active_provider": str(llm.get("provider") or "openai"),
+            "active_model": str(llm.get("model") or ""),
+            "browser_available": browser_ok,
+            "browser_engine": engine if browser_ok else ("none" if engine not in ("cdp", "bidi") else engine),
+            "sandbox_status": sandbox_status,
+            "lan_enabled": bool(nw.get("lan_enabled", False)),
+            "pin_set": bool(nw.get("pin_hash")),
+            "pin_editable": bool(_is_local_host(client_host) or client_host == "testclient"),
+        }
+
+    @app.post("/api/onboarding/complete")
+    async def onboarding_complete(req: Request):
+        if _is_restore_in_progress():
+            return _restore_busy_response()
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_body"}, status_code=400)
+
+        with SESSION_LOCK:
+            if getattr(app.state, "restore_in_progress", False):
+                return _restore_busy_response()
+            updated, err_code = apply_onboarding_completion(settings_store.data, body)
+            if err_code is not None or updated is None:
+                human = format_provider_error_human(err_code or "unknown", lang=_ui_lang())
+                return JSONResponse(
+                    {"ok": False, "error": err_code or "invalid_request", "human_error": human},
+                    status_code=400,
+                )
+            settings_store.data = updated
+            settings_store.save()
+
+        return {
+            "ok": True,
+            "needs_onboarding": False,
+            "onboarding_completed": True,
+            "onboarding_status": str(settings_store.data.get("onboarding_status") or "completed"),
+            "ui_language": _ui_lang(),
+        }
+
+    @app.post("/api/onboarding/test-provider")
+    async def onboarding_test_provider(req: Request):
+        client_key = req.client.host if req.client else "unknown"
+        allowed, retry_after = _onboarding_rate_limiter.check(client_key)
+        if not allowed:
+            human = format_provider_error_human("rate_limited", lang=_ui_lang(), retry_after=retry_after)
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "connection_ok": False,
+                    "tool_calling_status": "error",
+                    "latency_ms": 0,
+                    "error": "rate_limited",
+                    "human_error": human,
+                },
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        if _onboarding_probe_sem.locked():
+            human = format_provider_error_human("rate_limited", lang=_ui_lang(), retry_after=5)
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "connection_ok": False,
+                    "tool_calling_status": "error",
+                    "latency_ms": 0,
+                    "error": "concurrency_limit",
+                    "human_error": human,
+                },
+                status_code=429,
+                headers={"Retry-After": "5"},
+            )
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_body"}, status_code=400)
+
+        provider = str(body.get("provider") or "")
+        base_url = str(body.get("base_url") or "")
+        model = str(body.get("model") or "")
+        api_key = str(body.get("api_key") or "")
+        allow_local_lan = bool(body.get("allow_local_lan", False))
+        req_lang = str(body.get("lang") or _ui_lang()).lower()
+        if req_lang not in ("pl", "en"):
+            req_lang = _ui_lang()
+
+        async with _onboarding_probe_sem:
+            try:
+                result = await run_provider_probe(
+                    settings_store.data,
+                    provider=provider,
+                    base_url=base_url,
+                    model=model,
+                    api_key=api_key,
+                    allow_local_lan=allow_local_lan,
+                    lang=req_lang,
+                )
+                return JSONResponse(result, status_code=200)
+            except OnboardingProbeError as exc:
+                human = format_provider_error_human(
+                    f"{exc.code}: {exc.detail}",
+                    provider=provider,
+                    lang=req_lang,
+                    retry_after=exc.retry_after,
+                )
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "connection_ok": False,
+                        "tool_calling_status": "error",
+                        "latency_ms": 0,
+                        "error": exc.code,
+                        "human_error": human,
+                    },
+                    status_code=exc.status_code,
+                )
 
     app.add_middleware(GZipSSEBypassMiddleware)
     app.add_middleware(NemoApiSecurityMiddleware)

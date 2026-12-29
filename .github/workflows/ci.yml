@@ -133,6 +133,10 @@ jobs:
                                       assert data.get("ok") is True, f"unexpected ok: {data}"
                                       sh = data.get("storage_health") or {}
                                       assert sh.get("status") == "storage_ok", f"unexpected storage_health: {sh}"
+                                      with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/onboarding/status", timeout=2) as ob_resp:
+                                          assert ob_resp.status == 200
+                                          ob = json.loads(ob_resp.read().decode("utf-8"))
+                                          assert ob.get("needs_onboarding") is True, f"expected fresh onboarding: {ob}"
                                       print(f"Linux smoke PASS on 127.0.0.1:{port}: {data}")
                                       ready = True
                                       break
@@ -213,7 +217,7 @@ jobs:
           print(f"JS check PASS: {len(js_files)} files, {checked_inline} inline blocks")
 
       - name: Windows portability and core pytest suite
-        run: python -m pytest -q tests/test_windows_portability.py tests/test_storage_safety.py tests/test_profile_backup.py tests/test_provenance.py tests/test_golden_tasks.py
+        run: python -m pytest -q tests/test_windows_portability.py tests/test_storage_safety.py tests/test_profile_backup.py tests/test_provenance.py tests/test_onboarding_and_errors.py tests/test_golden_tasks.py
 
       - name: Server smoke test (isolated temp data dir)
         shell: python
@@ -276,6 +280,10 @@ jobs:
                           assert health_data.get("ok") is True, f"unexpected ok: {health_data}"
                           sb = health_data.get("workspace_sandbox") or {}
                           assert sb.get("supported_os") is False, f"expected unsupported OS fallback on Windows: {sb}"
+                          with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/onboarding/status", timeout=2) as ob_resp:
+                              assert ob_resp.status == 200
+                              ob = json.loads(ob_resp.read().decode("utf-8"))
+                              assert ob.get("needs_onboarding") is True, f"expected fresh onboarding: {ob}"
                           print(f"Windows smoke PASS on 127.0.0.1:{port}: {json.dumps(health_data, ensure_ascii=True)}")
                           break
                   finally:
