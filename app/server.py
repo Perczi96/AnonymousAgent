@@ -1558,11 +1558,11 @@ def create_app() -> FastAPI:
 
     @app.get("/api/memory")
     async def memory_list(q: str | None = None, category: str | None = None):
+        from app.storage_safety import safe_load_json
+
         path=ROOT / "data" / "memory.json"
-        try:
-            items=json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(items,list):items=[]
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         query=(q or "").strip().lower()
         cat = (category or "").strip().lower()
         valid_cats = {"user", "project", "episodic", "knowledge"}
@@ -1574,44 +1574,51 @@ def create_app() -> FastAPI:
 
     @app.post("/api/memory")
     async def memory_save(req: Request):
+        from app.storage_safety import atomic_write_json, safe_load_json
+
         body=await req.json();text=(body.get("text") or "").strip()
         if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
         if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
         path=ROOT / "data" / "memory.json";path.parent.mkdir(parents=True,exist_ok=True)
-        try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         import uuid,time
         cat = (body.get("category") or "knowledge").strip().lower()
         if cat not in {"user", "project", "episodic", "knowledge"}:
             cat = "knowledge"
         project = (body.get("project") or "").strip()
         rec={"id":uuid.uuid4().hex[:12],"text":text[:100000],"tags":[str(t)[:60] for t in (body.get("tags") or [])[:30]],"category":cat,"project":project,"created_at":time.time()}
-        items.append(rec);tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
+        items.append(rec)
+        atomic_write_json(path, items, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
         return {"ok":True,"item":rec}
 
     @app.put("/api/memory/{memory_id}")
     async def memory_update(memory_id: str, req: Request):
+        from app.storage_safety import atomic_write_json, safe_load_json
+
         body=await req.json();text=(body.get("text") or "").strip()
         if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
         if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
         path=ROOT / "data" / "memory.json"
-        try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         import time
         rec=next((x for x in items if str(x.get("id"))==memory_id),None)
         if rec is None:return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
         rec["text"]=text;rec["updated_at"]=time.time()
-        tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
+        atomic_write_json(path, items, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
         return {"ok":True,"item":rec}
 
     @app.delete("/api/memory/{memory_id}")
     async def memory_delete(memory_id: str):
+        from app.storage_safety import atomic_write_json, safe_load_json
+
         path=ROOT / "data" / "memory.json"
-        try:items=json.loads(path.read_text(encoding="utf-8"));items=items if isinstance(items,list) else []
-        except Exception:items=[]
+        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
+        if not isinstance(items,list):items=[]
         new=[x for x in items if str(x.get("id"))!=memory_id]
         if len(new)==len(items):return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-        tmp=path.with_suffix(".json.tmp");tmp.write_text(json.dumps(new,ensure_ascii=False,indent=2),encoding="utf-8");os.replace(tmp,path)
+        atomic_write_json(path, new, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
         return {"ok":True}
 
     @app.get("/api/learning")
@@ -3227,9 +3234,16 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     async def health():
+        from app.storage_safety import get_storage_health
         from app.tools.bwrap_sandbox import get_bwrap_status, localize_bwrap_status
         sb_status = localize_bwrap_status(await asyncio.to_thread(get_bwrap_status), _ui_lang())
-        return {"ok": True, "app": "Anonymous Agent", "agent": "Nemo", "workspace_sandbox": sb_status}
+        return {
+            "ok": True,
+            "app": "Anonymous Agent",
+            "agent": "Nemo",
+            "workspace_sandbox": sb_status,
+            "storage_health": get_storage_health(),
+        }
 
     # --- Feature pack: addons API (moduły: reasoning_config, skills, approvals, context_compress) ---
 

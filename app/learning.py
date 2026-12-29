@@ -26,8 +26,9 @@ def _default_data():
 class LearningStore:
  def __init__(self,path:Path): self.path=Path(path);self._lock=threading.RLock()
  def _read(self):
-  try: data=json.loads(self.path.read_text(encoding="utf-8"));data=data if isinstance(data,dict) else _default_data()
-  except (OSError,ValueError,TypeError): data=_default_data()
+  from app.storage_safety import safe_load_json
+  data=safe_load_json(self.path,_default_data,validator=lambda d:isinstance(d,dict))
+  if not isinstance(data,dict):data=_default_data()
   for k in ("proposals","rules","rejected_fingerprints"):
    if not isinstance(data.get(k),list):data[k]=[]
   if not isinstance(data.get("meta"),dict):data["meta"]=_default_data()["meta"]
@@ -35,15 +36,8 @@ class LearningStore:
   data["version"]=1
   return data
  def _write(self,data):
-  self.path.parent.mkdir(parents=True,exist_ok=True)
-  fd,tmp=tempfile.mkstemp(prefix=".learned_rules_",suffix=".tmp",dir=str(self.path.parent))
-  try:
-   with os.fdopen(fd,"w",encoding="utf-8") as f:json.dump(data,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
-   os.replace(tmp,self.path)
-  finally:
-   try:
-    if os.path.exists(tmp):os.unlink(tmp)
-   except OSError:pass
+  from app.storage_safety import atomic_write_json
+  atomic_write_json(self.path,data,mode=0o600,keep_backup=True,fsync_dir=True,validator=lambda d:isinstance(d,dict))
  def snapshot(self):
   with self._lock:return json.loads(json.dumps(self._read(),ensure_ascii=False))
  def stats(self,sessions=None):

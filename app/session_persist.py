@@ -391,6 +391,8 @@ def _extract_meta(p: Path, data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_index(root: Path) -> dict[str, dict[str, Any]]:
+    from app.storage_safety import safe_load_json
+
     idx_path = _index_path(root)
     cache_key = str(idx_path)
     sig = _stat_sig(idx_path)
@@ -401,7 +403,7 @@ def _load_index(root: Path) -> dict[str, dict[str, Any]]:
         entries: dict[str, dict[str, Any]] = {}
         if sig is not None:
             try:
-                raw = json.loads(idx_path.read_text(encoding="utf-8"))
+                raw = safe_load_json(idx_path, dict, validator=lambda d: isinstance(d, dict))
                 if isinstance(raw, dict):
                     entries = {
                         str(k): v
@@ -410,20 +412,28 @@ def _load_index(root: Path) -> dict[str, dict[str, Any]]:
                     }
             except Exception:
                 entries = {}
+            sig = _stat_sig(idx_path)
         _INDEX_CACHE[cache_key] = (sig, dict(entries))
         return entries
 
 
 def _write_index(root: Path, entries: dict[str, dict[str, Any]]) -> None:
+    from app.storage_safety import atomic_write_json
+
     idx_path = _index_path(root)
     cache_key = str(idx_path)
     with _INDEX_LOCK:
         try:
-            idx_path.parent.mkdir(parents=True, exist_ok=True)
-            content = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
-            tmp = idx_path.with_name(idx_path.name + ".tmp")
-            tmp.write_text(content, encoding="utf-8")
-            os.replace(str(tmp), str(idx_path))
+            atomic_write_json(
+                idx_path,
+                entries,
+                mode=0o600,
+                keep_backup=True,
+                fsync_dir=True,
+                validator=lambda d: isinstance(d, dict),
+                indent=None,
+                separators=(",", ":"),
+            )
             _INDEX_CACHE[cache_key] = (_stat_sig(idx_path), dict(entries))
         except Exception:
             pass

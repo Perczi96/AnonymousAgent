@@ -1,4 +1,4 @@
-"""Keep API tests isolated from the real user's app_settings.json."""
+"""Keep API tests isolated from the real user's app_settings.json and logs."""
 
 import pytest
 
@@ -18,3 +18,17 @@ def isolate_global_app_settings_store(tmp_path):
     finally:
         store.data = previous_data
         store.path = previous_path
+
+
+@pytest.fixture(autouse=True)
+def isolate_app_log_and_storage_health(tmp_path, monkeypatch):
+    import app.main as nemo_main
+    from app.storage_safety import reset_storage_health
+
+    monkeypatch.setattr(nemo_main, "LOG_FILE", tmp_path / "isolated-app.log")
+    reset_storage_health()
+    try:
+        yield
+    finally:
+        reset_storage_health()
+

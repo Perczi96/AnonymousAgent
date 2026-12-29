@@ -230,28 +230,23 @@ def _migrate_memory_entry(entry: dict) -> dict:
 
 def _load_memory_with_migration(root: Path) -> list[dict]:
     """Wczytuje pamięć z migracją starych wpisów."""
+    from app.storage_safety import safe_load_json
+
     p = root / "data" / "memory.json"
-    try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(d, list):
-            return []
-        # Migracja: dodaj kategorię brakującym wpisom
-        migrated = [_migrate_memory_entry(entry) for entry in d]
-        # Zapisz z powrotem jeśli były zmiany
-        if any("category" not in e for e in d):
-            _save_memory(root, migrated)
-        return migrated
-    except FileNotFoundError:
+    d = safe_load_json(p, list, validator=lambda x: isinstance(x, list))
+    if not isinstance(d, list):
         return []
-    except Exception:
-        return []
+    needs_save = any(isinstance(e, dict) and "category" not in e for e in d)
+    migrated = [_migrate_memory_entry(entry) for entry in d if isinstance(entry, dict)]
+    if needs_save:
+        _save_memory(root, migrated)
+    return migrated
 
 def _save_memory(root: Path, rows: list[dict]) -> None:
+    from app.storage_safety import atomic_write_json
+
     p = root / "data" / "memory.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
+    atomic_write_json(p, rows, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda x: isinstance(x, list))
 
 
 class MemoryTool(BaseTool):

@@ -171,26 +171,29 @@ class AutomationStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def _read(self) -> dict[str, Any]:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return {"automations": data.get("automations", []), "history": data.get("history", [])}
-        except (FileNotFoundError, json.JSONDecodeError):
-            pass
+        from app.storage_safety import safe_load_json
+
+        data = safe_load_json(
+            self.path,
+            lambda: {"automations": [], "history": []},
+            validator=lambda d: isinstance(d, dict),
+        )
+        if isinstance(data, dict):
+            return {"automations": data.get("automations", []), "history": data.get("history", [])}
         return {"automations": [], "history": []}
 
     def _write(self, data: dict[str, Any]) -> None:
-        payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-        fd, tmp = tempfile.mkstemp(prefix=".automations-", suffix=".tmp", dir=str(self.path.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload); handle.flush(); os.fsync(handle.fileno())
-            os.replace(tmp, self.path)
-        finally:
-            try:
-                if os.path.exists(tmp): os.unlink(tmp)
-            except OSError:
-                pass
+        from app.storage_safety import atomic_write_json
+
+        atomic_write_json(
+            self.path,
+            data,
+            mode=0o600,
+            keep_backup=True,
+            fsync_dir=True,
+            validator=lambda d: isinstance(d, dict),
+            trailing_newline=True,
+        )
 
     def list(self) -> list[dict[str, Any]]:
         with self.lock:
