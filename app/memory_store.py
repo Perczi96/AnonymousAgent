@@ -85,8 +85,22 @@ PL_TO_ASCII = str.maketrans({
 _WS_RE = re.compile(r"\s+")
 _INTEGRITY_CACHE_LOCK = threading.Lock()
 _VERIFIED_DB_STATS: dict[tuple[str, bool], tuple[int, int, int]] = {}
+_DB_LOCKS_LOCK = threading.Lock()
+_DB_LOCKS: dict[str, threading.RLock] = {}
 _FTS5_AVAILABLE_CACHE: bool | None = None
 _FTS5_PROBE_LOCK = threading.Lock()
+_WARNING_HASH_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _get_db_lock(db_path: Path | str) -> threading.RLock:
+    """Return a per-database RLock so concurrent MemoryStore instances never race on init/quarantine."""
+    key = str(Path(db_path).resolve())
+    with _DB_LOCKS_LOCK:
+        lock = _DB_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _DB_LOCKS[key] = lock
+        return lock
 
 
 class MemoryStoreError(Exception):
@@ -334,16 +348,37 @@ def _escape_like(term: str) -> str:
 class MemoryStore:
     """Thread-safe, handle-free SQLite FTS5 store rooted at `<root>/data/memory.sqlite3`."""
 
-    def __init__(self, root: Path | str, *, force_disable_fts5: bool = False):
+    def __init__(
+        self,
+        root: Path | str,
+        *,
+        force_disable_fts5: bool = False,
+        auto_quarantine: bool = True,
+    ):
         self.root = Path(root)
         self.data_dir = self.root / "data"
         self.db_path = self.data_dir / DB_FILENAME
         self.legacy_path = self.data_dir / LEGACY_FILENAME
         self._force_disable_fts5 = bool(force_disable_fts5)
+        self._auto_quarantine = bool(auto_quarantine)
         self.fts5_enabled: bool = (not self._force_disable_fts5) and detect_fts5_available()
         self.migration_status: dict[str, Any] = {"state": "not_initialized"}
-        self._init_lock = threading.Lock()
+        self._init_lock = _get_db_lock(self.db_path)
         self._initialized_sig: tuple[int, int, int] | None = None
+
+    def _warning_dedup_key(self, *, raw_sha256: str | None = None) -> str | None:
+        """Compute an internal-only dedup key for the current DB file state (never exposed in API)."""
+        try:
+            resolved = str(self.db_path.resolve())
+            if raw_sha256 is not None:
+                return f"{resolved}|sha256:{raw_sha256}"
+            st = os.stat(self.db_path)
+            if st.st_size <= _WARNING_HASH_MAX_BYTES:
+                digest = hashlib.sha256(self.db_path.read_bytes()).hexdigest()
+                return f"{resolved}|sha256:{digest}"
+            return f"{resolved}|stat:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
+        except OSError:
+            return None
 
     @contextmanager
     def _connect(self, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
@@ -366,7 +401,12 @@ class MemoryStore:
             yield conn
         except sqlite3.DatabaseError as exc:
             if self._looks_corrupt_error(exc):
-                record_memory_store_health("corrupt", reason="corrupt_db", warning=True)
+                record_memory_store_health(
+                    "corrupt",
+                    reason="corrupt_db",
+                    warning=True,
+                    dedup_key=self._warning_dedup_key(),
+                )
                 _LOGGER.warning("SQLite memory store database error detected")
                 raise MemoryCorruptionError("memory_store_corrupt", str(exc)) from exc
             raise
@@ -398,11 +438,21 @@ class MemoryStore:
         try:
             row = conn.execute("PRAGMA quick_check(1)").fetchone()
         except sqlite3.DatabaseError as exc:
-            record_memory_store_health("corrupt", reason="corrupt_db", warning=True)
+            record_memory_store_health(
+                "corrupt",
+                reason="corrupt_db",
+                warning=True,
+                dedup_key=self._warning_dedup_key(),
+            )
             raise MemoryCorruptionError("memory_store_corrupt", str(exc)) from exc
         result = str(row[0]).strip().lower() if row and row[0] is not None else "error"
         if result != "ok":
-            record_memory_store_health("corrupt", reason="corrupt_db", warning=True)
+            record_memory_store_health(
+                "corrupt",
+                reason="corrupt_db",
+                warning=True,
+                dedup_key=self._warning_dedup_key(),
+            )
             _LOGGER.warning("SQLite memory store quick_check failed")
             raise MemoryCorruptionError("memory_store_corrupt", f"integrity check failed: {result}")
 
@@ -505,7 +555,12 @@ class MemoryStore:
         }
         missing_tables = {"memories", "memory_meta"} - tables
         if missing_tables:
-            record_memory_store_health("schema_incomplete", reason="schema_incomplete", warning=True)
+            record_memory_store_health(
+                "schema_incomplete",
+                reason="schema_incomplete",
+                warning=True,
+                dedup_key=self._warning_dedup_key(),
+            )
             _LOGGER.warning("SQLite memory store user_version=1 is missing required tables")
             raise MemoryCorruptionError(
                 "memory_schema_incomplete",
@@ -515,7 +570,12 @@ class MemoryStore:
         mem_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
         meta_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memory_meta)").fetchall()}
         if not _REQUIRED_MEMORIES_COLUMNS.issubset(mem_cols) or not _REQUIRED_META_COLUMNS.issubset(meta_cols):
-            record_memory_store_health("schema_incomplete", reason="schema_incomplete", warning=True)
+            record_memory_store_health(
+                "schema_incomplete",
+                reason="schema_incomplete",
+                warning=True,
+                dedup_key=self._warning_dedup_key(),
+            )
             _LOGGER.warning("SQLite memory store user_version=1 is missing required columns")
             raise MemoryCorruptionError(
                 "memory_schema_incomplete",
@@ -581,13 +641,23 @@ class MemoryStore:
         elif version == SCHEMA_VERSION:
             self._ensure_schema_v1_integrity(conn)
         elif version > SCHEMA_VERSION:
-            record_memory_store_health("corrupt", reason="unsupported_schema_version", warning=True)
+            record_memory_store_health(
+                "corrupt",
+                reason="unsupported_schema_version",
+                warning=True,
+                dedup_key=self._warning_dedup_key(),
+            )
             raise MemoryStoreError(
                 "unsupported_schema_version",
                 f"database user_version={version} is newer than supported {SCHEMA_VERSION}",
             )
         else:
-            record_memory_store_health("corrupt", reason="unsupported_schema_version", warning=True)
+            record_memory_store_health(
+                "corrupt",
+                reason="unsupported_schema_version",
+                warning=True,
+                dedup_key=self._warning_dedup_key(),
+            )
             raise MemoryStoreError(
                 "unsupported_schema_version",
                 f"unsupported database user_version={version}",
@@ -867,7 +937,7 @@ class MemoryStore:
 
     def diagnostics(self) -> dict[str, Any]:
         """Return path-free diagnostic metadata for store health and migration."""
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         with self._connect(readonly=True) as conn:
             total = int(conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
             active = int(conn.execute("SELECT COUNT(*) FROM memories WHERE status = 'active'").fetchone()[0])
@@ -945,7 +1015,7 @@ class MemoryStore:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Insert a validated memory entry (optionally superseding an active entry atomically)."""
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         ts = float(now) if now is not None else time.time()
         clean_text = _validate_text(text, max_len=max_text_len)
         clean_cat = _validate_category(category)
@@ -1027,7 +1097,7 @@ class MemoryStore:
         return _row_to_dict(row)
 
     def get_entry(self, memory_id: str) -> dict[str, Any] | None:
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         if not isinstance(memory_id, str) or not memory_id.strip():
             return None
         with self._connect(readonly=True) as conn:
@@ -1055,7 +1125,7 @@ class MemoryStore:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Update text and/or metadata on an existing entry atomically."""
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         mid = str(memory_id or "").strip()
         if not mid:
             raise MemoryNotFoundError("not_found", "memory_id is empty")
@@ -1188,7 +1258,7 @@ class MemoryStore:
         - Deleting a middle node in a chain A -> B -> C atomically relinks A -> C so history
           stays consistent without resurrecting a stale entry alongside C.
         """
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         mid = str(memory_id or "").strip()
         if not mid:
             return False
@@ -1253,7 +1323,7 @@ class MemoryStore:
         now: float | None = None,
     ) -> list[dict[str, Any]]:
         """List memories deterministically filtered by status/source/category/project."""
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         ts = float(now) if now is not None else time.time()
         st = (status or "active").strip().lower()
         if st not in VALID_API_STATUS_FILTERS:
@@ -1316,7 +1386,7 @@ class MemoryStore:
         now: float | None = None,
     ) -> list[dict[str, Any]]:
         """Search entries using FTS5 (with LIKE fallback on normalized columns) and safe query quoting."""
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         ts = float(now) if now is not None else time.time()
         q_norm = normalize_text(query or "")
         if not q_norm:
@@ -1441,7 +1511,7 @@ class MemoryStore:
         Returns:
             (matched_candidates_with_bm25, eligible_pinned_entries, used_fts5)
         """
-        self.initialize()
+        self.initialize(auto_quarantine=self._auto_quarantine)
         ts = float(now) if now is not None else time.time()
         cap = max(1, min(int(limit), 200))
 
@@ -1687,11 +1757,21 @@ class MemoryStore:
     def _quarantine_and_reset_unlocked(self, *, reason_code: str = "corrupt_db") -> dict[str, Any]:
         if not self.db_path.is_file():
             return {"quarantined": False, "created_new": False, "reason": None, "quarantine_file": None}
+        dedup_key: str | None = None
         try:
             raw_bytes = self.db_path.read_bytes()
+            dedup_key = self._warning_dedup_key(raw_sha256=hashlib.sha256(raw_bytes).hexdigest())
             q_path, created_new = self._quarantine_copy_sqlite(raw_bytes, reason_code)
         except OSError as exc:
-            record_memory_store_health("corrupt", reason="quarantine_failed", quarantined=False, warning=True)
+            if dedup_key is None:
+                dedup_key = self._warning_dedup_key()
+            record_memory_store_health(
+                "corrupt",
+                reason="quarantine_failed",
+                quarantined=False,
+                warning=True,
+                dedup_key=dedup_key,
+            )
             _LOGGER.warning("Failed to quarantine corrupted memory database; leaving original untouched")
             raise MemoryCorruptionError("quarantine_failed", "failed to quarantine corrupted memory database") from exc
 
@@ -1699,7 +1779,13 @@ class MemoryStore:
         try:
             self._create_fresh_empty_db_file(reason_code)
         except Exception as exc:
-            record_memory_store_health("corrupt", reason="corrupt_db", quarantined=created_new, warning=True)
+            record_memory_store_health(
+                "corrupt",
+                reason="corrupt_db",
+                quarantined=created_new,
+                warning=True,
+                dedup_key=dedup_key,
+            )
             raise MemoryCorruptionError("memory_store_corrupt", "quarantine succeeded but fresh DB creation failed") from exc
 
         invalidate_verified_cache(self.db_path)
@@ -1711,7 +1797,13 @@ class MemoryStore:
             "imported": 0,
             "skipped": 0,
         }
-        record_memory_store_health("quarantined", reason=reason_code, quarantined=created_new, warning=True)
+        record_memory_store_health(
+            "quarantined",
+            reason=reason_code,
+            quarantined=created_new,
+            warning=True,
+            dedup_key=dedup_key,
+        )
         return {
             "quarantined": True,
             "created_new": created_new,

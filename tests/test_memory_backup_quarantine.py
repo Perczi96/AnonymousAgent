@@ -381,29 +381,23 @@ def test_quarantine_corrupt_db_no_legacy_resurrection_and_storage_health(tmp_pat
     corrupt_bytes = b"this is not a valid sqlite database file!!!"
     db_path.write_bytes(corrupt_bytes)
 
-    # First: endpoints return controlled 503 while /api/health still works!
+    # Normal GET /api/memory automatically quarantines corrupt DB and recovers on fresh empty DB.
     monkeypatch.setattr(server, "ROOT", tmp_path)
     app = server.create_app()
     client = TestClient(app)
     r_mem = client.get("/api/memory")
-    assert r_mem.status_code == 503
-    assert r_mem.json()["error"] == "memory_store_corrupt"
-    assert str(tmp_path) not in r_mem.text
+    assert r_mem.status_code == 200
+    assert r_mem.json() == {"items": []}
 
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
     sh = r_health.json()["storage_health"]
     assert sh["status"] == "storage_warning"
-    assert sh["memory_store"] == "corrupt"
+    assert sh["memory_store"] == "quarantined"
+    assert sh["memory_quarantine_count"] == 1
     assert sh["memory_last_reason"] == "corrupt_db"
+    assert sh["warning_count"] == 1
     assert str(tmp_path) not in json.dumps(sh)
-
-    # Explicit quarantine & reset
-    store = MemoryStore(tmp_path)
-    q_res = store.quarantine_and_reset()
-    assert q_res["quarantined"] is True
-    assert q_res["created_new"] is True
-    assert q_res["reason"] == "corrupt_db"
 
     qfiles = list((data_dir / "quarantine").glob(f"{DB_FILENAME}.*.corrupt.sqlite3"))
     assert len(qfiles) == 1
@@ -411,31 +405,31 @@ def test_quarantine_corrupt_db_no_legacy_resurrection_and_storage_health(tmp_pat
     if os.name != "nt":
         assert stat.S_IMODE(qfiles[0].stat().st_mode) == 0o600
 
-    # Fresh DB is empty and does NOT resurrect ghost entry from memory.json
+    # Fresh DB is empty, writes work, and old memory.json ghost entry is NOT resurrected.
+    store = MemoryStore(tmp_path)
     assert store.export_all() == []
-    assert client.get("/api/memory").status_code == 200
-
-    sh_after = get_storage_health()
-    assert sh_after["memory_store"] == "quarantined"
-    assert sh_after["memory_quarantine_count"] == 1
-    assert sh_after["memory_last_reason"] == "corrupt_db"
+    saved = store.add_entry(text="Nowy wpis po kwarantannie")
+    assert [r["id"] for r in store.list_entries()] == [saved["id"]]
+    # Subsequent healthy operations do NOT inflate warning_count.
+    assert get_storage_health()["warning_count"] == 1
 
     # Idempotency 1: calling quarantine_and_reset on now-healthy DB is a no-op
     q_noop = store.quarantine_and_reset()
     assert q_noop["quarantined"] is False
     assert len(list((data_dir / "quarantine").glob(f"{DB_FILENAME}.*.corrupt.sqlite3"))) == 1
 
-    # Idempotency 2: even if the exact same corrupt bytes reappear, no duplicate copy is created
+    # Idempotency 2: even if the exact same corrupt bytes reappear, no duplicate copy or extra warning
     db_path.write_bytes(corrupt_bytes)
     q_again = MemoryStore(tmp_path).quarantine_and_reset()
     assert q_again["quarantined"] is True
     assert q_again["created_new"] is False
     assert len(list((data_dir / "quarantine").glob(f"{DB_FILENAME}.*.corrupt.sqlite3"))) == 1
     assert get_memory_storage_health()["quarantine_count"] == 1
+    assert get_storage_health()["warning_count"] == 1
     _assert_no_sqlite_artifacts(data_dir)
 
 
-def test_failed_quarantine_preserves_original_corrupt_db(tmp_path, monkeypatch):
+def test_failed_quarantine_preserves_original_corrupt_db_and_returns_503(tmp_path, monkeypatch):
     reset_storage_health()
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -443,18 +437,124 @@ def test_failed_quarantine_preserves_original_corrupt_db(tmp_path, monkeypatch):
     corrupt_bytes = b"corrupt original must stay untouched"
     db_path.write_bytes(corrupt_bytes)
 
-    store = MemoryStore(tmp_path)
-
-    def fail_copy(_raw, _reason):
+    def fail_copy(self, _raw, _reason):
         raise OSError("disk full during quarantine")
 
-    monkeypatch.setattr(store, "_quarantine_copy_sqlite", fail_copy)
+    monkeypatch.setattr(MemoryStore, "_quarantine_copy_sqlite", fail_copy)
+
+    # 1. Normal MemoryStore read fails cleanly with quarantine_failed leaving original intact
     with pytest.raises(MemoryCorruptionError) as exc_info:
-        store.quarantine_and_reset()
+        MemoryStore(tmp_path).list_entries()
     assert exc_info.value.code == "quarantine_failed"
-    assert db_path.read_bytes() == corrupt_bytes  # original strictly preserved
+    assert db_path.read_bytes() == corrupt_bytes
     assert get_storage_health()["memory_last_reason"] == "quarantine_failed"
     assert get_storage_health()["memory_store"] == "corrupt"
+    assert get_storage_health()["warning_count"] == 1
+
+    # 2. HTTP endpoint returns controlled 503 and does NOT inflate warning_count for same corrupt DB
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    client = TestClient(server.create_app())
+    r = client.get("/api/memory")
+    assert r.status_code == 503
+    assert r.json()["error"] == "memory_store_corrupt"
+    assert str(tmp_path) not in r.text
+    assert db_path.read_bytes() == corrupt_bytes
+    assert get_storage_health()["warning_count"] == 1
+    _assert_no_sqlite_artifacts(data_dir)
+
+
+def test_auto_quarantine_on_memory_store_read_tool_and_context_without_resurrection(tmp_path):
+    reset_storage_health()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "memory.json").write_text(
+        json.dumps([{"id": "ghost", "text": "GHOST_MUST_NOT_COME_BACK"}]), encoding="utf-8"
+    )
+    db_path = data_dir / DB_FILENAME
+    corrupt_bytes = b"corrupt header for normal store read test"
+    db_path.write_bytes(corrupt_bytes)
+
+    # Direct MemoryStore.list_entries() without manual quarantine_and_reset()
+    rows = MemoryStore(tmp_path).list_entries()
+    assert rows == []
+    assert len(list((data_dir / "quarantine").glob(f"{DB_FILENAME}.*.corrupt.sqlite3"))) == 1
+    sh = get_storage_health()
+    assert sh["memory_store"] == "quarantined"
+    assert sh["memory_quarantine_count"] == 1
+    assert sh["warning_count"] == 1
+
+    # Subsequent corrupt DB also auto-recovers via context selection & MemoryTool
+    import asyncio
+    corrupt_bytes_2 = b"second distinct corrupt database payload"
+    db_path.write_bytes(corrupt_bytes_2)
+    sel, trace = select_relevant_memories_with_trace(tmp_path, "ghost")
+    assert sel == [] and trace == []
+    assert get_storage_health()["memory_quarantine_count"] == 2
+    assert get_storage_health()["warning_count"] == 2
+
+    corrupt_bytes_3 = b"third distinct corrupt database payload"
+    db_path.write_bytes(corrupt_bytes_3)
+    res_list = asyncio.run(MemoryTool(root=tmp_path).execute(action="list"))
+    assert res_list.ok and json.loads(res_list.output) == []
+    assert get_storage_health()["memory_quarantine_count"] == 3
+    _assert_no_sqlite_artifacts(data_dir)
+
+
+def test_export_and_preview_do_not_quarantine_or_reset_corrupt_db(tmp_path):
+    reset_storage_health()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / DB_FILENAME
+    corrupt_bytes = b"corrupt bytes export/preview must not reset"
+    db_path.write_bytes(corrupt_bytes)
+
+    # 1. Export aborts with BackupExportSecurityError, no quarantine, original intact
+    with pytest.raises(BackupExportSecurityError):
+        export_profile_zip(tmp_path, include_sessions=False)
+    assert db_path.read_bytes() == corrupt_bytes
+    assert not (data_dir / "quarantine").exists()
+
+    # 2. Preview restore does NOT quarantine or reset the corrupt DB
+    zip_bytes = _make_backup_zip({"memory.json": json.dumps([{"id": "m1", "text": "Fresh"}]).encode("utf-8")})
+    preview = preview_profile_restore(zip_bytes, tmp_path)
+    assert preview["ok"] is True
+    assert preview["counts"]["local"]["memories"] == 0
+    assert db_path.read_bytes() == corrupt_bytes
+    assert not (data_dir / "quarantine").exists()
+
+    # 3. Repeated non-destructive calls do NOT inflate warning_count for the same corrupt DB
+    assert get_storage_health()["warning_count"] == 1
+    for _ in range(3):
+        with pytest.raises(MemoryCorruptionError):
+            MemoryStore(tmp_path).initialize(auto_quarantine=False)
+    assert get_storage_health()["warning_count"] == 1
+    _assert_no_sqlite_artifacts(data_dir)
+
+
+def test_concurrent_first_operations_produce_single_quarantine_copy(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    reset_storage_health()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / DB_FILENAME
+    corrupt_bytes = b"concurrent corrupt sqlite database payload"
+    db_path.write_bytes(corrupt_bytes)
+
+    def worker(_idx: int):
+        return MemoryStore(tmp_path).list_entries()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(worker, range(8)))
+
+    assert all(r == [] for r in results)
+    qfiles = list((data_dir / "quarantine").glob(f"{DB_FILENAME}.*.corrupt.sqlite3"))
+    assert len(qfiles) == 1
+    assert qfiles[0].read_bytes() == corrupt_bytes
+    sh = get_storage_health()
+    assert sh["memory_store"] == "quarantined"
+    assert sh["memory_quarantine_count"] == 1
+    assert sh["warning_count"] == 1
     _assert_no_sqlite_artifacts(data_dir)
 
 

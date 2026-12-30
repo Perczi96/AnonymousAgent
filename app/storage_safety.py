@@ -21,6 +21,7 @@ _WARNING_COUNT = 0
 _MEMORY_STORE_STATE = "ok"
 _MEMORY_QUARANTINE_COUNT = 0
 _MEMORY_LAST_REASON: str | None = None
+_MEMORY_SEEN_WARNING_KEYS: set[str] = set()
 
 _VALID_MEMORY_STORE_STATES = frozenset({"ok", "corrupt", "quarantined", "schema_incomplete"})
 _SAFE_MEMORY_REASONS = frozenset({
@@ -58,6 +59,7 @@ def record_memory_store_health(
     reason: str | None = None,
     quarantined: bool = False,
     warning: bool = True,
+    dedup_key: str | None = None,
 ) -> None:
     """Record safe, path-free health state for the SQLite memory store."""
     global _MEMORY_STORE_STATE, _MEMORY_QUARANTINE_COUNT, _MEMORY_LAST_REASON, _WARNING_COUNT
@@ -72,6 +74,10 @@ def record_memory_store_health(
         if safe_reason is not None:
             _MEMORY_LAST_REASON = safe_reason
         if warning and safe_state != "ok":
+            if dedup_key is not None:
+                if dedup_key in _MEMORY_SEEN_WARNING_KEYS:
+                    return
+                _MEMORY_SEEN_WARNING_KEYS.add(dedup_key)
             _WARNING_COUNT += 1
 
 
@@ -94,6 +100,7 @@ def reset_storage_health() -> None:
         _MEMORY_STORE_STATE = "ok"
         _MEMORY_QUARANTINE_COUNT = 0
         _MEMORY_LAST_REASON = None
+        _MEMORY_SEEN_WARNING_KEYS.clear()
 
 
 def get_storage_health() -> dict[str, Any]:
