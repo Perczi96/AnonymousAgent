@@ -1731,6 +1731,7 @@ def create_app() -> FastAPI:
             MAX_API_TAG_LEN,
             MAX_API_TAGS,
             MAX_API_TEXT_LEN,
+            PUBLIC_API_MEMORY_SOURCES,
             MemoryConflictError,
             MemoryCorruptionError,
             MemoryNotFoundError,
@@ -1755,8 +1756,13 @@ def create_app() -> FastAPI:
 
         cat = normalize_category_lossy(body.get("category") or "knowledge")
         project = str(body.get("project") or "").strip()
-        raw_source = body.get("source")
-        source = str(raw_source).strip().lower() if raw_source is not None else "user_explicit"
+        if "source" not in body or body.get("source") is None:
+            source = "user_explicit"
+        elif isinstance(body.get("source"), str) and body["source"].strip().lower() in PUBLIC_API_MEMORY_SOURCES:
+            source = body["source"].strip().lower()
+        else:
+            return JSONResponse({"ok": False, "error": "invalid_source"}, status_code=400)
+
         kwargs: dict[str, Any] = {
             "text": text,
             "category": cat,
@@ -1797,6 +1803,7 @@ def create_app() -> FastAPI:
             return _restore_busy_response()
         from app.memory_store import (
             MAX_API_TEXT_LEN,
+            MemoryConflictError,
             MemoryCorruptionError,
             MemoryNotFoundError,
             MemoryStore,
@@ -1823,6 +1830,8 @@ def create_app() -> FastAPI:
             return {"ok": True, "item": rec}
         except MemoryNotFoundError:
             return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+        except MemoryConflictError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=409)
         except MemoryValidationError as exc:
             status_code = 413 if exc.code == "limit_exceeded" else 400
             return JSONResponse({"ok": False, "error": exc.code}, status_code=status_code)
@@ -1837,6 +1846,7 @@ def create_app() -> FastAPI:
             MAX_API_TAG_LEN,
             MAX_API_TAGS,
             MAX_API_TEXT_LEN,
+            PUBLIC_API_MEMORY_SOURCES,
             MemoryConflictError,
             MemoryCorruptionError,
             MemoryNotFoundError,
@@ -1869,7 +1879,10 @@ def create_app() -> FastAPI:
             updates["tags"] = body.get("tags")
         if "source" in body:
             raw_src = body.get("source")
-            updates["source"] = str(raw_src).strip().lower() if raw_src is not None else ""
+            if isinstance(raw_src, str) and raw_src.strip().lower() in PUBLIC_API_MEMORY_SOURCES:
+                updates["source"] = raw_src.strip().lower()
+            else:
+                return JSONResponse({"ok": False, "error": "invalid_source"}, status_code=400)
         if "source_session_id" in body:
             updates["source_session_id"] = body.get("source_session_id")
         if "confidence" in body:

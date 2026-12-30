@@ -36,8 +36,18 @@ VALID_MEMORY_SOURCES: tuple[str, ...] = (
     "migrated_legacy",
     "imported_backup",
 )
+PUBLIC_API_MEMORY_SOURCES: tuple[str, ...] = ("user_explicit", "tool_memory")
 VALID_MEMORY_STATUSES: tuple[str, ...] = ("active", "superseded")
 VALID_API_STATUS_FILTERS: tuple[str, ...] = ("active", "superseded", "expired", "all")
+
+_REQUIRED_MEMORIES_COLUMNS: frozenset[str] = frozenset({
+    "id", "text", "category", "project", "tags_json", "created_at", "updated_at",
+    "source", "source_session_id", "confidence", "expires_at",
+    "supersedes_id", "superseded_by_id", "status", "pinned",
+    "text_norm", "tags_norm", "project_norm",
+})
+_REQUIRED_META_COLUMNS: frozenset[str] = frozenset({"key", "value"})
+_REQUIRED_FTS_TRIGGERS: frozenset[str] = frozenset({"memories_ai", "memories_ad", "memories_au"})
 
 DEFAULT_CONFIDENCE_BY_SOURCE: dict[str, float | None] = {
     "user_explicit": 1.0,
@@ -65,7 +75,7 @@ PL_TO_ASCII = str.maketrans({
 
 _WS_RE = re.compile(r"\s+")
 _INTEGRITY_CACHE_LOCK = threading.Lock()
-_VERIFIED_DB_STATS: dict[str, tuple[int, int, int]] = {}
+_VERIFIED_DB_STATS: dict[tuple[str, bool], tuple[int, int, int]] = {}
 _FTS5_AVAILABLE_CACHE: bool | None = None
 _FTS5_PROBE_LOCK = threading.Lock()
 
@@ -434,46 +444,119 @@ class MemoryStore:
             """
         )
         if self.fts5_enabled:
-            conn.execute(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-                    id UNINDEXED,
-                    text_norm,
-                    tags_norm,
-                    project_norm,
-                    tokenize='unicode61 remove_diacritics 2'
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-                    INSERT INTO memories_fts(id, text_norm, tags_norm, project_norm)
-                    VALUES (new.id, new.text_norm, new.tags_norm, new.project_norm);
-                END
-                """
-            )
-            conn.execute(
-                """
-                CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-                    DELETE FROM memories_fts WHERE id = old.id;
-                END
-                """
-            )
-            conn.execute(
-                """
-                CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF id, text_norm, tags_norm, project_norm ON memories BEGIN
-                    DELETE FROM memories_fts WHERE id = old.id;
-                    INSERT INTO memories_fts(id, text_norm, tags_norm, project_norm)
-                    VALUES (new.id, new.text_norm, new.tags_norm, new.project_norm);
-                END
-                """
-            )
+            self._create_fts5_objects(conn)
         conn.execute(
             "INSERT OR REPLACE INTO memory_meta(key, value) VALUES ('fts5_enabled', ?)",
             ("1" if self.fts5_enabled else "0",),
         )
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def _create_fts5_objects(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                id UNINDEXED,
+                text_norm,
+                tags_norm,
+                project_norm,
+                tokenize='unicode61 remove_diacritics 2'
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+                INSERT INTO memories_fts(id, text_norm, tags_norm, project_norm)
+                VALUES (new.id, new.text_norm, new.tags_norm, new.project_norm);
+            END
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+                DELETE FROM memories_fts WHERE id = old.id;
+            END
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF id, text_norm, tags_norm, project_norm ON memories BEGIN
+                DELETE FROM memories_fts WHERE id = old.id;
+                INSERT INTO memories_fts(id, text_norm, tags_norm, project_norm)
+                VALUES (new.id, new.text_norm, new.tags_norm, new.project_norm);
+            END
+            """
+        )
+
+    def _ensure_schema_v1_integrity(self, conn: sqlite3.Connection) -> None:
+        """Verify required tables/columns for user_version=1 and upgrade fallback DBs to FTS5."""
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        missing_tables = {"memories", "memory_meta"} - tables
+        if missing_tables:
+            _record_warning()
+            _LOGGER.warning("SQLite memory store user_version=1 is missing required tables")
+            raise MemoryCorruptionError(
+                "memory_schema_incomplete",
+                f"missing required tables for user_version=1: {sorted(missing_tables)}",
+            )
+
+        mem_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+        meta_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memory_meta)").fetchall()}
+        if not _REQUIRED_MEMORIES_COLUMNS.issubset(mem_cols) or not _REQUIRED_META_COLUMNS.issubset(meta_cols):
+            _record_warning()
+            _LOGGER.warning("SQLite memory store user_version=1 is missing required columns")
+            raise MemoryCorruptionError(
+                "memory_schema_incomplete",
+                "required columns missing in memories or memory_meta",
+            )
+
+        has_fts = self._has_fts5_table(conn)
+        existing_triggers = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='memories'"
+            ).fetchall()
+        }
+        missing_triggers = _REQUIRED_FTS_TRIGGERS - existing_triggers
+
+        if self.fts5_enabled and (not has_fts or missing_triggers):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._create_fts5_objects(conn)
+                conn.execute("DELETE FROM memories_fts")
+                conn.execute(
+                    """
+                    INSERT INTO memories_fts(id, text_norm, tags_norm, project_norm)
+                    SELECT id, text_norm, tags_norm, project_norm FROM memories
+                    """
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO memory_meta(key, value) VALUES ('fts5_enabled', '1')"
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            return
+
+        actual_fts_flag = "1" if (self.fts5_enabled and has_fts) else "0"
+        cur_flag_row = conn.execute(
+            "SELECT value FROM memory_meta WHERE key = 'fts5_enabled'"
+        ).fetchone()
+        if cur_flag_row is None or str(cur_flag_row["value"]) != actual_fts_flag:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO memory_meta(key, value) VALUES ('fts5_enabled', ?)",
+                    (actual_fts_flag,),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
     def _migrate_schema_by_user_version(self, conn: sqlite3.Connection) -> None:
         version_row = conn.execute("PRAGMA user_version").fetchone()
@@ -487,8 +570,7 @@ class MemoryStore:
                 conn.execute("ROLLBACK")
                 raise
         elif version == SCHEMA_VERSION:
-            # No guessing by table names; schema version matches PR 1.
-            return
+            self._ensure_schema_v1_integrity(conn)
         elif version > SCHEMA_VERSION:
             raise MemoryStoreError(
                 "unsupported_schema_version",
@@ -717,7 +799,7 @@ class MemoryStore:
     def initialize(self, *, force_check: bool = False) -> dict[str, Any]:
         """Initialize schema, run lightweight integrity check, and perform one-time legacy migration."""
         with self._init_lock:
-            resolved_key = str(self.db_path.resolve())
+            resolved_key = (str(self.db_path.resolve()), bool(self.fts5_enabled))
             current_sig = _file_sig(self.db_path)
             if (
                 not force_check
@@ -774,7 +856,7 @@ class MemoryStore:
         self._initialized_sig = sig
         if sig is not None:
             with _INTEGRITY_CACHE_LOCK:
-                _VERIFIED_DB_STATS[str(self.db_path.resolve())] = sig
+                _VERIFIED_DB_STATS[(str(self.db_path.resolve()), bool(self.fts5_enabled))] = sig
 
     def _check_supersedes_target(
         self,
@@ -953,6 +1035,11 @@ class MemoryStore:
                     raise MemoryNotFoundError("not_found", f"memory not found: {mid}")
 
                 cur = _row_to_dict(existing)
+                if cur["status"] != "active":
+                    raise MemoryConflictError(
+                        "entry_superseded",
+                        "cannot edit a superseded memory entry; revert or delete the superseding entry first",
+                    )
                 new_text = cur["text"] if text is ... else _validate_text(text, max_len=max_text_len)
                 new_cat = cur["category"] if category is ... else _validate_category(category)
                 new_project = (
@@ -1055,17 +1142,61 @@ class MemoryStore:
         assert updated_row is not None
         return _row_to_dict(updated_row)
 
-    def delete_entry(self, memory_id: str) -> bool:
-        """Hard physical delete from memories (and memories_fts atomically via trigger)."""
+    def delete_entry(self, memory_id: str, *, now: float | None = None) -> bool:
+        """Hard physical delete from memories (and memories_fts atomically via trigger).
+
+        Supersedes graph integrity:
+        - Deleting a leaf superseder reactivates its predecessor (status='active', superseded_by_id=NULL)
+          if that predecessor still exists and is not superseded by another entry.
+        - Deleting a middle node in a chain A -> B -> C atomically relinks A -> C so history
+          stays consistent without resurrecting a stale entry alongside C.
+        """
         self.initialize()
         mid = str(memory_id or "").strip()
         if not mid:
             return False
+        ts = float(now) if now is not None else time.time()
         with self._connect(readonly=False) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                target = conn.execute(
+                    "SELECT id, supersedes_id, superseded_by_id FROM memories WHERE id = ?",
+                    (mid,),
+                ).fetchone()
+                if target is None:
+                    conn.execute("COMMIT")
+                    return False
+
+                prev_id = str(target["supersedes_id"]) if target["supersedes_id"] is not None else None
+                next_id = str(target["superseded_by_id"]) if target["superseded_by_id"] is not None else None
+
                 cur = conn.execute("DELETE FROM memories WHERE id = ?", (mid,))
                 deleted = cur.rowcount > 0
+
+                if deleted and prev_id is not None:
+                    prev_exists = conn.execute("SELECT 1 FROM memories WHERE id = ?", (prev_id,)).fetchone() is not None
+                    next_exists = (
+                        next_id is not None
+                        and conn.execute("SELECT 1 FROM memories WHERE id = ?", (next_id,)).fetchone() is not None
+                    )
+                    if prev_exists and next_exists and next_id is not None:
+                        # Relink A -> C cleanly across deleted middle node B.
+                        conn.execute(
+                            "UPDATE memories SET supersedes_id = ?, updated_at = ? WHERE id = ?",
+                            (prev_id, ts, next_id),
+                        )
+                        conn.execute(
+                            "UPDATE memories SET status = 'superseded', superseded_by_id = ?, updated_at = ? WHERE id = ?",
+                            (next_id, ts, prev_id),
+                        )
+                    elif prev_exists:
+                        # Reactivate predecessor A when leaf superseder B is deleted.
+                        conn.execute(
+                            "UPDATE memories SET status = 'active', superseded_by_id = NULL, updated_at = ? "
+                            "WHERE id = ? AND status = 'superseded' AND superseded_by_id IS NULL",
+                            (ts, prev_id),
+                        )
+
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")

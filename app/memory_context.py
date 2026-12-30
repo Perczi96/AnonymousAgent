@@ -160,6 +160,7 @@ def _evaluate_entry(
     lexical_score = 0.0
     matched_terms: list[str] = []
     seen_terms: set[str] = set()
+    has_strong_or_exact = False
     has_text_exact = False
     has_text_prefix = False
     has_tag_match = False
@@ -194,35 +195,31 @@ def _evaluate_entry(
 
         # Take the strongest signal for this query token (no artificial multi-field explosion).
         candidates.sort(key=lambda item: item[0], reverse=True)
-        best_w, field, kind, matched_tok = candidates[0]
+        best_w, _field, _kind, _matched_tok = candidates[0]
         lexical_score += best_w
         if q_tok not in seen_terms:
             seen_terms.add(q_tok)
             matched_terms.append(q_tok)
-        if field == "text" and kind == "exact":
-            has_text_exact = True
-        elif field == "text":
-            has_text_prefix = True
-        elif field == "tag":
-            has_tag_match = True
-        elif field == "project":
-            has_project_token_match = True
 
-        # Also record secondary field flags for accurate reason_code reporting.
-        for _, f2, k2, _ in candidates[1:]:
-            if f2 == "text" and k2 == "exact":
+        # Only exact or prefix_strong matches may qualify an entry or set reason_code flags;
+        # prefix_weak may only contribute a small additive boost to already-qualified entries.
+        for _, f_i, k_i, _ in candidates:
+            if k_i not in ("exact", "prefix_strong"):
+                continue
+            has_strong_or_exact = True
+            if f_i == "text" and k_i == "exact":
                 has_text_exact = True
-            elif f2 == "text":
+            elif f_i == "text":
                 has_text_prefix = True
-            elif f2 == "tag":
+            elif f_i == "tag":
                 has_tag_match = True
-            elif f2 == "project":
+            elif f_i == "project":
                 has_project_token_match = True
 
-    if lexical_score <= 0.0:
+    if not has_strong_or_exact or lexical_score <= 0.0:
         return None
 
-    # Reason code reflects strongest primary match signal.
+    # Reason code reflects strongest qualifying match signal.
     if has_text_exact:
         reason_code = "fts_exact"
     elif has_tag_match:
@@ -393,7 +390,7 @@ def select_relevant_memories_with_trace(
         if remaining <= 0:
             break
         is_pinned = bool(cand["_is_pinned"])
-        if cand["reason_code"] == "pinned" and pinned_count >= MAX_PINNED_IN_CONTEXT:
+        if is_pinned and pinned_count >= MAX_PINNED_IN_CONTEXT:
             continue
         entry = cand["entry"]
         text = str(entry.get("text") or "")

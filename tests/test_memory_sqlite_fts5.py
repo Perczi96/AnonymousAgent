@@ -783,3 +783,255 @@ def test_kv_cache_36_base_tools_and_memory_schema_frozen(tmp_path):
         "Nie używaj do roboczych ledgerów ani notatek zadania; dłuższe treści zapisuj przez files."
     )
     assert sess._get_kv_prefix_bytes() == sess._get_kv_prefix_bytes()
+
+
+# ---------------------------------------------------------------------------
+# Audit regressions for PR #11 (P1-1, P1-2, P2-1, P2-2, P2-3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "stored,query",
+    [
+        ("Modern architecture jest nowoczesna", "model"),
+        ("Karton na biurku stoi od wczoraj", "karta"),
+        ("Skalp został opisany w notatce", "skala"),
+    ],
+)
+def test_audit_p1_1_weak_4char_prefix_alone_never_qualifies(tmp_path, stored, query):
+    store = MemoryStore(tmp_path)
+    now = 1_750_000_000.0
+    store.add_entry(
+        text=stored,
+        category="user",
+        project="projA",
+        confidence=1.0,
+        pinned=False,
+        now=now,
+    )
+    sel, trace = select_relevant_memories_with_trace(
+        tmp_path, query, current_project="projA", now=now
+    )
+    assert sel == []
+    assert trace == []
+
+
+def test_audit_p1_1_weak_prefix_boosts_only_with_qualifying_match_and_laptop_plural(tmp_path):
+    store = MemoryStore(tmp_path)
+    now = 1_750_000_000.0
+    e_laptop = store.add_entry(text="Nowe laptopy biznesowe z Linuxem", category="knowledge", now=now)
+    e_boost = store.add_entry(text="Modern architektura systemu LLM", category="knowledge", now=now)
+    e_base = store.add_entry(text="Klasyczna architektura systemu LLM", category="knowledge", now=now)
+
+    # Mandatory inflection: laptop <-> laptopy
+    sel_lap, trace_lap = select_relevant_memories_with_trace(tmp_path, "szukam laptop", now=now)
+    assert [m["id"] for m in sel_lap] == [e_laptop["id"]]
+    assert trace_lap[0]["reason_code"] == "fts_prefix"
+
+    # Weak prefix ('model' ~ 'modern') may only boost an already-qualified match ('architektura')
+    sel_mix, trace_mix = select_relevant_memories_with_trace(tmp_path, "model architektura", now=now)
+    assert [m["id"] for m in sel_mix] == [e_boost["id"], e_base["id"]]
+    assert trace_mix[0]["score"] > trace_mix[1]["score"]
+    assert trace_mix[0]["reason_code"] == "fts_exact"
+
+
+def test_audit_p1_2_pinned_cap_applies_to_matched_and_unmatched_entries(tmp_path):
+    store = MemoryStore(tmp_path)
+    now = 1_750_000_000.0
+    pinned_ids = []
+    for i in range(5):
+        rec = store.add_entry(
+            entry_id=f"pin_{i}",
+            text=f"Konfiguracja serwera docker wariant {i}",
+            category="project",
+            project="ops",
+            pinned=True,
+            confidence=1.0,
+            now=now + i,
+        )
+        pinned_ids.append(rec["id"])
+
+    non_pinned_ids = []
+    for i in range(3):
+        rec = store.add_entry(
+            entry_id=f"norm_{i}",
+            text=f"Konfiguracja serwera docker standard {i}",
+            category="project",
+            project="ops",
+            pinned=False,
+            confidence=1.0,
+            now=now + i,
+        )
+        non_pinned_ids.append(rec["id"])
+
+    sel, trace = select_relevant_memories_with_trace(
+        tmp_path, "konfiguracja serwera docker", current_project="ops", max_entries=5, now=now + 10
+    )
+    assert len(sel) == 5
+    assert len(trace) == 5
+    assert [m["id"] for m in sel] == [t["id"] for t in trace]
+    selected_pinned = [m["id"] for m in sel if m["pinned"]]
+    selected_non_pinned = [m["id"] for m in sel if not m["pinned"]]
+    assert len(selected_pinned) == 2
+    assert len(selected_non_pinned) == 3
+    # Deterministic order: pin_4, pin_3 (highest updated_at among pinned), then norm_2, norm_1, norm_0
+    assert selected_pinned == ["pin_4", "pin_3"]
+    assert selected_non_pinned == ["norm_2", "norm_1", "norm_0"]
+
+
+def test_audit_p2_1_supersedes_delete_and_update_integrity(tmp_path):
+    store = MemoryStore(tmp_path)
+    now = 1_750_000_000.0
+    a = store.add_entry(entry_id="a", text="Wersja A portu 8000", now=now)
+    b = store.add_entry(entry_id="b", text="Wersja B portu 8001", supersedes_id="a", now=now + 1)
+
+    # Editing superseded entry A is blocked
+    with pytest.raises(MemoryConflictError) as exc_info:
+        store.update_entry("a", text="Próba nadpisania historii A")
+    assert exc_info.value.code == "entry_superseded"
+
+    # Reverting supersedes_id on active superseder B reactivates A
+    store.update_entry("b", supersedes_id=None, now=now + 2)
+    a_re = store.get_entry("a")
+    assert a_re["status"] == "active" and a_re["superseded_by_id"] is None
+    store.update_entry("a", text="Wersja A portu 8000 po reaktywacji", now=now + 3)
+
+    # Rebuild chain A -> B -> C
+    store.update_entry("b", supersedes_id="a", now=now + 4)
+    c = store.add_entry(entry_id="c", text="Wersja C portu 8002", supersedes_id="b", now=now + 5)
+    assert store.get_entry("a")["superseded_by_id"] == "b"
+    assert store.get_entry("b")["superseded_by_id"] == "c"
+    assert store.get_entry("c")["supersedes_id"] == "b"
+
+    # Delete middle node B -> relinks A -> C cleanly
+    assert store.delete_entry("b", now=now + 6) is True
+    a_mid = store.get_entry("a")
+    c_mid = store.get_entry("c")
+    assert a_mid["status"] == "superseded" and a_mid["superseded_by_id"] == "c"
+    assert c_mid["status"] == "active" and c_mid["supersedes_id"] == "a"
+    with pytest.raises(MemoryConflictError):
+        store.update_entry("a", text="Nadal zastąpiony przez C")
+
+    # Delete leaf superseder C -> reactivates A
+    assert store.delete_entry("c", now=now + 7) is True
+    a_final = store.get_entry("a")
+    assert a_final["status"] == "active" and a_final["superseded_by_id"] is None
+    assert store.update_entry("a", text="Wersja A znów edytowalna", now=now + 8)["text"] == "Wersja A znów edytowalna"
+
+    # Chain deletion of root A keeps B -> C valid
+    b2 = store.add_entry(entry_id="b2", text="Wersja B2", supersedes_id="a", now=now + 9)
+    c2 = store.add_entry(entry_id="c2", text="Wersja C2", supersedes_id="b2", now=now + 10)
+    assert store.delete_entry("a", now=now + 11) is True
+    b2_after = store.get_entry("b2")
+    c2_after = store.get_entry("c2")
+    assert b2_after["supersedes_id"] is None and b2_after["status"] == "superseded" and b2_after["superseded_by_id"] == "c2"
+    assert c2_after["supersedes_id"] == "b2" and c2_after["status"] == "active"
+
+
+def test_audit_p2_1_api_blocks_put_and_patch_on_superseded(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server, "SESSIONS", {})
+    client = TestClient(server.create_app())
+
+    r1 = client.post("/api/memory", json={"text": "Stary wpis v1"})
+    old_id = r1.json()["item"]["id"]
+    r2 = client.post("/api/memory", json={"text": "Nowy wpis v2", "supersedes_id": old_id})
+    new_id = r2.json()["item"]["id"]
+
+    assert client.put(f"/api/memory/{old_id}", json={"text": "Zmiana starego"}).status_code == 409
+    assert client.patch(f"/api/memory/{old_id}", json={"pinned": True}).status_code == 409
+    assert client.delete(f"/api/memory/{new_id}").status_code == 200
+    assert client.put(f"/api/memory/{old_id}", json={"text": "Zmiana po usunięciu v2"}).status_code == 200
+
+
+def test_audit_p2_2_incomplete_schema_and_fallback_to_fts5_upgrade(tmp_path):
+    # 1. user_version=1 without tables -> controlled MemoryCorruptionError (never OperationalError)
+    bad_root = tmp_path / "incomplete"
+    bad_db = bad_root / "data" / DB_FILENAME
+    bad_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(bad_db))
+    try:
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    reset_storage_health()
+    with pytest.raises(MemoryCorruptionError) as exc_info:
+        MemoryStore(bad_root).initialize()
+    assert exc_info.value.code == "memory_schema_incomplete"
+    assert get_storage_health()["warning_count"] >= 1
+
+    # 2. user_version=1 with memories table missing required columns -> MemoryCorruptionError
+    bad_cols_root = tmp_path / "bad_cols"
+    bad_cols_db = bad_cols_root / "data" / DB_FILENAME
+    bad_cols_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(bad_cols_db))
+    try:
+        conn.execute("CREATE TABLE memories (id TEXT PRIMARY KEY, text TEXT)")
+        conn.execute("CREATE TABLE memory_meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(MemoryCorruptionError) as exc_info2:
+        MemoryStore(bad_cols_root).initialize()
+    assert exc_info2.value.code == "memory_schema_incomplete"
+
+    # 3. DB created in fallback mode -> reopened with FTS5 enabled -> creates FTS5 + triggers & rebuilds
+    up_root = tmp_path / "upgrade"
+    fb_store = MemoryStore(up_root, force_disable_fts5=True)
+    e1 = fb_store.add_entry(text="Żółty rower górski przed upgradem", category="user", tags=["rower"])
+    diag_fb = fb_store.diagnostics()
+    assert diag_fb["fts5_active"] is False
+    assert diag_fb["meta"]["fts5_enabled"] == "0"
+
+    if detect_fts5_available():
+        fts_store = MemoryStore(up_root, force_disable_fts5=False)
+        diag_fts = fts_store.diagnostics()
+        assert diag_fts["fts5_active"] is True
+        assert diag_fts["meta"]["fts5_enabled"] == "1"
+        assert [r["id"] for r in fts_store.search_entries("zolty")] == [e1["id"]]
+        with fts_store._connect(readonly=True) as c:
+            triggers = {
+                str(r[0])
+                for r in c.execute(
+                    "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='memories'"
+                ).fetchall()
+            }
+            assert {"memories_ai", "memories_ad", "memories_au"}.issubset(triggers)
+            assert c.execute("SELECT COUNT(*) FROM memories_fts WHERE id = ?", (e1["id"],)).fetchone()[0] == 1
+        assert not (up_root / "data" / f"{DB_FILENAME}-wal").exists()
+        assert not (up_root / "data" / f"{DB_FILENAME}-shm").exists()
+
+
+def test_audit_p2_3_api_rejects_spoofed_internal_sources(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server, "SESSIONS", {})
+    client = TestClient(server.create_app())
+
+    for spoofed in ("imported_backup", "migrated_legacy", "unknown", "", 123):
+        r = client.post("/api/memory", json={"text": "Próba podszycia", "source": spoofed})
+        assert r.status_code == 400
+        assert r.json()["error"] == "invalid_source"
+
+    ok_user = client.post("/api/memory", json={"text": "Jawny wpis", "source": "user_explicit"})
+    assert ok_user.status_code == 200
+    assert ok_user.json()["item"]["source"] == "user_explicit"
+    mid = ok_user.json()["item"]["id"]
+
+    ok_tool = client.post("/api/memory", json={"text": "Wpis narzędzia", "source": "tool_memory"})
+    assert ok_tool.status_code == 200
+    assert ok_tool.json()["item"]["source"] == "tool_memory"
+
+    for spoofed in ("imported_backup", "migrated_legacy", "unknown", "", None):
+        r = client.patch(f"/api/memory/{mid}", json={"source": spoofed})
+        assert r.status_code == 400
+        assert r.json()["error"] == "invalid_source"
+
+    # Internal MemoryStore API still accepts all 4 sources for migration / PR 2 backup restore
+    store = MemoryStore(tmp_path)
+    assert store.add_entry(text="Internal backup", source="imported_backup")["source"] == "imported_backup"
+    assert store.add_entry(text="Internal legacy", source="migrated_legacy")["source"] == "migrated_legacy"
+
