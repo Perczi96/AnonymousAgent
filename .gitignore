@@ -54,6 +54,7 @@ Thumbs.db
 *_backup*
 !app/profile_backup.py
 !tests/test_profile_backup.py
+!tests/test_memory_backup_quarantine.py
 # Local planning notes and legacy launch shortcuts (not part of public release)
 /PLAN.md
 /SPECYFIKACJA_NEMO.md

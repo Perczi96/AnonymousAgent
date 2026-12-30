@@ -18,10 +18,19 @@ import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+import secrets
+from typing import Any, Callable, Iterator
 
-from app.storage_safety import _chmod_best_effort, _harden_permissions, _record_warning
+from app.storage_safety import (
+    _chmod_best_effort,
+    _fsync_directory,
+    _harden_permissions,
+    _is_posix,
+    _record_warning,
+    record_memory_store_health,
+)
 
 _LOGGER = logging.getLogger("nemo.memory_store")
 
@@ -357,7 +366,7 @@ class MemoryStore:
             yield conn
         except sqlite3.DatabaseError as exc:
             if self._looks_corrupt_error(exc):
-                _record_warning()
+                record_memory_store_health("corrupt", reason="corrupt_db", warning=True)
                 _LOGGER.warning("SQLite memory store database error detected")
                 raise MemoryCorruptionError("memory_store_corrupt", str(exc)) from exc
             raise
@@ -389,11 +398,11 @@ class MemoryStore:
         try:
             row = conn.execute("PRAGMA quick_check(1)").fetchone()
         except sqlite3.DatabaseError as exc:
-            _record_warning()
+            record_memory_store_health("corrupt", reason="corrupt_db", warning=True)
             raise MemoryCorruptionError("memory_store_corrupt", str(exc)) from exc
         result = str(row[0]).strip().lower() if row and row[0] is not None else "error"
         if result != "ok":
-            _record_warning()
+            record_memory_store_health("corrupt", reason="corrupt_db", warning=True)
             _LOGGER.warning("SQLite memory store quick_check failed")
             raise MemoryCorruptionError("memory_store_corrupt", f"integrity check failed: {result}")
 
@@ -496,7 +505,7 @@ class MemoryStore:
         }
         missing_tables = {"memories", "memory_meta"} - tables
         if missing_tables:
-            _record_warning()
+            record_memory_store_health("schema_incomplete", reason="schema_incomplete", warning=True)
             _LOGGER.warning("SQLite memory store user_version=1 is missing required tables")
             raise MemoryCorruptionError(
                 "memory_schema_incomplete",
@@ -506,7 +515,7 @@ class MemoryStore:
         mem_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
         meta_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memory_meta)").fetchall()}
         if not _REQUIRED_MEMORIES_COLUMNS.issubset(mem_cols) or not _REQUIRED_META_COLUMNS.issubset(meta_cols):
-            _record_warning()
+            record_memory_store_health("schema_incomplete", reason="schema_incomplete", warning=True)
             _LOGGER.warning("SQLite memory store user_version=1 is missing required columns")
             raise MemoryCorruptionError(
                 "memory_schema_incomplete",
@@ -572,11 +581,13 @@ class MemoryStore:
         elif version == SCHEMA_VERSION:
             self._ensure_schema_v1_integrity(conn)
         elif version > SCHEMA_VERSION:
+            record_memory_store_health("corrupt", reason="unsupported_schema_version", warning=True)
             raise MemoryStoreError(
                 "unsupported_schema_version",
                 f"database user_version={version} is newer than supported {SCHEMA_VERSION}",
             )
         else:
+            record_memory_store_health("corrupt", reason="unsupported_schema_version", warning=True)
             raise MemoryStoreError(
                 "unsupported_schema_version",
                 f"unsupported database user_version={version}",
@@ -796,7 +807,7 @@ class MemoryStore:
             "source_sha256": source_sha256,
         }
 
-    def initialize(self, *, force_check: bool = False) -> dict[str, Any]:
+    def initialize(self, *, force_check: bool = False, auto_quarantine: bool = False) -> dict[str, Any]:
         """Initialize schema, run lightweight integrity check, and perform one-time legacy migration."""
         with self._init_lock:
             resolved_key = (str(self.db_path.resolve()), bool(self.fts5_enabled))
@@ -805,20 +816,46 @@ class MemoryStore:
                 not force_check
                 and current_sig is not None
                 and self._initialized_sig == current_sig
-                and self.migration_status.get("state") in {"already_migrated", "migrated", "no_legacy_file"}
+                and self.migration_status.get("state") in {"already_migrated", "migrated", "no_legacy_file", "quarantined_reset"}
             ):
                 with _INTEGRITY_CACHE_LOCK:
                     if _VERIFIED_DB_STATS.get(resolved_key) == current_sig:
                         return dict(self.migration_status)
 
             existed_before = self.db_path.exists()
-            with self._connect(readonly=False) as conn:
-                if existed_before:
-                    self._run_integrity_check(conn)
-                self._migrate_schema_by_user_version(conn)
-                if not existed_before:
-                    _chmod_best_effort(self.db_path, 0o600)
-                status = self._maybe_migrate_legacy(conn)
+            try:
+                with self._connect(readonly=False) as conn:
+                    if existed_before:
+                        self._run_integrity_check(conn)
+                    self._migrate_schema_by_user_version(conn)
+                    if not existed_before:
+                        _chmod_best_effort(self.db_path, 0o600)
+                    status = self._maybe_migrate_legacy(conn)
+            except MemoryStoreError as exc:
+                if (
+                    auto_quarantine
+                    and existed_before
+                    and exc.code in {"memory_store_corrupt", "memory_schema_incomplete", "unsupported_schema_version"}
+                ):
+                    reason = (
+                        "schema_incomplete"
+                        if exc.code == "memory_schema_incomplete"
+                        else (
+                            "unsupported_schema_version"
+                            if exc.code == "unsupported_schema_version"
+                            else "corrupt_db"
+                        )
+                    )
+                    q_res = self._quarantine_and_reset_unlocked(reason_code=reason)
+                    status = {
+                        "state": "quarantined_reset",
+                        "reason": q_res["reason"],
+                        "created_new_quarantine": q_res["created_new"],
+                        "imported": 0,
+                        "skipped": 0,
+                    }
+                else:
+                    raise
 
             self.migration_status = status
             new_sig = _file_sig(self.db_path)
@@ -1502,13 +1539,534 @@ class MemoryStore:
         )
 
     def export_all(self) -> list[dict[str, Any]]:
-        """Export all records (legacy fields + new metadata) for future PR 2 backup/restore."""
-        self.initialize()
+        """Export all records (legacy fields + new metadata) for PR 2 backup/restore."""
+        self.initialize(auto_quarantine=False)
         with self._connect(readonly=True) as conn:
             rows = conn.execute(
                 "SELECT * FROM memories ORDER BY created_at ASC, id ASC"
             ).fetchall()
         return [_row_to_dict(r) for r in rows]
+
+    def create_snapshot_file(self, dest_path: Path | str) -> None:
+        """Create a transactionally consistent local backup copy using SQLite online backup API."""
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not self.db_path.is_file():
+            raise MemoryNotFoundError("db_not_found", "memory database does not exist")
+        src: sqlite3.Connection | None = None
+        dst: sqlite3.Connection | None = None
+        try:
+            uri = self.db_path.resolve().as_uri() + "?mode=ro"
+            src = sqlite3.connect(uri, uri=True, timeout=5.0)
+            dst = sqlite3.connect(str(dest), timeout=5.0)
+            dst.execute("PRAGMA journal_mode=DELETE")
+            dst.execute("PRAGMA synchronous=FULL")
+            src.backup(dst)
+            dst.commit()
+        except sqlite3.DatabaseError as exc:
+            raise MemoryCorruptionError("memory_store_corrupt", str(exc)) from exc
+        finally:
+            if dst is not None:
+                try:
+                    dst.close()
+                except Exception:
+                    pass
+            if src is not None:
+                try:
+                    src.close()
+                except Exception:
+                    pass
+        _harden_permissions(dest, 0o600)
+
+    def _quarantine_copy_sqlite(self, raw_bytes: bytes, reason_code: str) -> tuple[Path, bool]:
+        """Atomically quarantine corrupt DB bytes under data/quarantine/ (0o600, idempotent by SHA-256)."""
+        qdir = self.data_dir / "quarantine"
+        qdir.mkdir(parents=True, exist_ok=True)
+        raw_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        safe_reason = re.sub(r"[^a-z0-9_]", "_", str(reason_code or "corrupt_db").lower())[:40] or "corrupt_db"
+
+        # Idempotency: reuse an existing quarantine copy with identical bytes (even across restarts).
+        for existing in sorted(qdir.glob(f"{DB_FILENAME}.*.corrupt.sqlite3")):
+            if existing.is_symlink() or not existing.is_file():
+                continue
+            try:
+                if hashlib.sha256(existing.read_bytes()).hexdigest() == raw_sha256:
+                    _harden_permissions(existing, 0o600)
+                    return existing, False
+            except OSError:
+                continue
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY  # type: ignore[attr-defined]
+        create_mode = 0o600 if _is_posix() else 0o666
+
+        for attempt in range(1000):
+            suffix = "" if attempt == 0 else f"_{attempt}"
+            candidate = qdir / f"{DB_FILENAME}.{stamp}{suffix}.{safe_reason}.corrupt.sqlite3"
+            fd: int | None = None
+            try:
+                fd = os.open(str(candidate), flags, create_mode)
+                if _is_posix() and hasattr(os, "fchmod"):
+                    try:
+                        os.fchmod(fd, 0o600)
+                    except OSError:
+                        pass
+                with os.fdopen(fd, "wb") as handle:
+                    fd = None
+                    handle.write(raw_bytes)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                if _is_posix():
+                    _chmod_best_effort(candidate, 0o600)
+                _fsync_directory(qdir)
+                return candidate, True
+            except FileExistsError:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                continue
+            except Exception:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                raise
+        raise FileExistsError("Could not allocate unique quarantine filename")
+
+    def _create_fresh_empty_db_file(self, reason_code: str) -> None:
+        """Build a fresh empty schema-v1 SQLite DB with migration marked completed so legacy JSON is never resurrected."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.data_dir / f".{DB_FILENAME}.{os.getpid()}.{secrets.token_hex(6)}.fresh.tmp"
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(str(tmp_path), timeout=5.0, isolation_level=None)
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._create_schema_v1(conn)
+                now_s = str(time.time())
+                self._set_meta(conn, "legacy_migration_completed", "1")
+                self._set_meta(conn, "legacy_migration_at", now_s)
+                self._set_meta(conn, "legacy_imported_count", "0")
+                self._set_meta(conn, "legacy_skipped_count", "0")
+                self._set_meta(conn, "legacy_source_sha256", "")
+                self._set_meta(conn, "quarantined_recovery", "1")
+                self._set_meta(conn, "quarantined_reason", str(reason_code))
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            conn.close()
+            conn = None
+            _chmod_best_effort(tmp_path, 0o600)
+            os.replace(str(tmp_path), str(self.db_path))
+            _fsync_directory(self.data_dir)
+            cleanup_sqlite_companions(self.db_path)
+            _harden_permissions(self.db_path, 0o600)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            cleanup_sqlite_companions(tmp_path)
+
+    def _quarantine_and_reset_unlocked(self, *, reason_code: str = "corrupt_db") -> dict[str, Any]:
+        if not self.db_path.is_file():
+            return {"quarantined": False, "created_new": False, "reason": None, "quarantine_file": None}
+        try:
+            raw_bytes = self.db_path.read_bytes()
+            q_path, created_new = self._quarantine_copy_sqlite(raw_bytes, reason_code)
+        except OSError as exc:
+            record_memory_store_health("corrupt", reason="quarantine_failed", quarantined=False, warning=True)
+            _LOGGER.warning("Failed to quarantine corrupted memory database; leaving original untouched")
+            raise MemoryCorruptionError("quarantine_failed", "failed to quarantine corrupted memory database") from exc
+
+        # ONLY after quarantine succeeded: replace with a fresh empty DB (never resurrect memory.json).
+        try:
+            self._create_fresh_empty_db_file(reason_code)
+        except Exception as exc:
+            record_memory_store_health("corrupt", reason="corrupt_db", quarantined=created_new, warning=True)
+            raise MemoryCorruptionError("memory_store_corrupt", "quarantine succeeded but fresh DB creation failed") from exc
+
+        invalidate_verified_cache(self.db_path)
+        self._initialized_sig = _file_sig(self.db_path)
+        self.migration_status = {
+            "state": "quarantined_reset",
+            "reason": reason_code,
+            "created_new_quarantine": created_new,
+            "imported": 0,
+            "skipped": 0,
+        }
+        record_memory_store_health("quarantined", reason=reason_code, quarantined=created_new, warning=True)
+        return {
+            "quarantined": True,
+            "created_new": created_new,
+            "reason": reason_code,
+            "quarantine_file": q_path.name,
+        }
+
+    def quarantine_and_reset(self, *, reason_code: str | None = None) -> dict[str, Any]:
+        """Inspect DB and, if corrupt/incomplete/unsupported, quarantine it (0o600, idempotent) and reset fresh."""
+        with self._init_lock:
+            if not self.db_path.is_file():
+                return {"quarantined": False, "created_new": False, "reason": None, "quarantine_file": None}
+            detected_reason: str | None = None
+            try:
+                with self._connect(readonly=False) as conn:
+                    self._run_integrity_check(conn)
+                    self._migrate_schema_by_user_version(conn)
+            except MemoryStoreError as exc:
+                if exc.code == "memory_schema_incomplete":
+                    detected_reason = "schema_incomplete"
+                elif exc.code == "unsupported_schema_version":
+                    detected_reason = "unsupported_schema_version"
+                else:
+                    detected_reason = "corrupt_db"
+            if detected_reason is None:
+                return {"quarantined": False, "created_new": False, "reason": None, "quarantine_file": None}
+            return self._quarantine_and_reset_unlocked(reason_code=reason_code or detected_reason)
+
+    def rebuild_from_records(
+        self,
+        records: list[Any],
+        *,
+        pre_replace_hook: Callable[[Path], None] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically rebuild data/memory.sqlite3 in a temp file from validated backup records."""
+        normalized, report = validate_and_normalize_restore_records(records)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.data_dir / f".{DB_FILENAME}.{os.getpid()}.{secrets.token_hex(6)}.restore.tmp"
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(str(tmp_path), timeout=5.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA foreign_keys=ON")
+
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._create_schema_v1(conn)
+                # Pass 1: insert rows without FK links so record order never causes FK errors.
+                conn.executemany(
+                    """
+                    INSERT INTO memories (
+                        id, text, category, project, tags_json, created_at, updated_at,
+                        source, source_session_id, confidence, expires_at,
+                        supersedes_id, superseded_by_id, status, pinned,
+                        text_norm, tags_norm, project_norm
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'active', ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            rec["id"],
+                            rec["text"],
+                            rec["category"],
+                            rec["project"],
+                            json.dumps(rec["tags"], ensure_ascii=False),
+                            rec["created_at"],
+                            rec["updated_at"],
+                            rec["source"],
+                            rec["source_session_id"],
+                            rec["confidence"],
+                            rec["expires_at"],
+                            1 if rec["pinned"] else 0,
+                            normalize_text(rec["text"]),
+                            _tags_to_norm(rec["tags"]),
+                            normalize_text(rec["project"]),
+                        )
+                        for rec in normalized
+                    ],
+                )
+                # Pass 2: apply validated bidirectional supersedes links & status.
+                rel_updates = [
+                    (rec["supersedes_id"], rec["superseded_by_id"], rec["status"], rec["id"])
+                    for rec in normalized
+                    if rec["supersedes_id"] is not None or rec["superseded_by_id"] is not None or rec["status"] != "active"
+                ]
+                if rel_updates:
+                    conn.executemany(
+                        "UPDATE memories SET supersedes_id = ?, superseded_by_id = ?, status = ? WHERE id = ?",
+                        rel_updates,
+                    )
+
+                now_s = str(time.time())
+                self._set_meta(conn, "legacy_migration_completed", "1")
+                self._set_meta(conn, "legacy_migration_at", now_s)
+                self._set_meta(conn, "legacy_imported_count", str(len(normalized)))
+                self._set_meta(conn, "legacy_skipped_count", str(report["skipped_count"]))
+                self._set_meta(conn, "legacy_source_sha256", "")
+                self._set_meta(conn, "restored_from_backup", "1")
+                self._set_meta(conn, "fts5_enabled", "1" if self.fts5_enabled else "0")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+            # Verify temp DB BEFORE atomic replacement.
+            chk = conn.execute("PRAGMA integrity_check(1)").fetchone()
+            if not chk or str(chk[0]).strip().lower() != "ok":
+                raise MemoryCorruptionError("memory_store_corrupt", "rebuilt database failed integrity_check")
+            uv = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if uv != SCHEMA_VERSION:
+                raise MemoryCorruptionError("memory_schema_incomplete", f"unexpected user_version={uv}")
+            cnt = int(conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+            if cnt != len(normalized):
+                raise MemoryCorruptionError("memory_store_corrupt", "rebuilt memory row count mismatch")
+            if self.fts5_enabled:
+                fts_cnt = int(conn.execute("SELECT COUNT(*) FROM memories_fts").fetchone()[0])
+                if fts_cnt != len(normalized):
+                    raise MemoryCorruptionError("memory_store_corrupt", "rebuilt FTS5 row count mismatch")
+            fk_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if fk_issues:
+                raise MemoryCorruptionError("memory_store_corrupt", "rebuilt database failed foreign_key_check")
+
+            conn.close()
+            conn = None
+
+            _chmod_best_effort(tmp_path, 0o600)
+            if pre_replace_hook is not None:
+                pre_replace_hook(tmp_path)
+            os.replace(str(tmp_path), str(self.db_path))
+            _fsync_directory(self.data_dir)
+            cleanup_sqlite_companions(self.db_path)
+            _harden_permissions(self.db_path, 0o600)
+
+            invalidate_verified_cache(self.db_path)
+            self._refresh_verified_sig()
+            self.migration_status = {
+                "state": "already_migrated",
+                "imported": len(normalized),
+                "skipped": report["skipped_count"],
+                "source_sha256": "",
+            }
+            return report
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            cleanup_sqlite_companions(tmp_path)
+
+
+def cleanup_sqlite_companions(db_path: Path | str) -> None:
+    """Remove stray -wal, -shm, and -journal companion files if present."""
+    base = Path(db_path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        companion = base.with_name(base.name + suffix)
+        try:
+            if companion.exists():
+                companion.unlink()
+        except OSError:
+            pass
+
+
+def invalidate_verified_cache(db_path: Path | str) -> None:
+    """Invalidate cached integrity verification stats for a replaced or restored DB."""
+    resolved = str(Path(db_path).resolve())
+    with _INTEGRITY_CACHE_LOCK:
+        for key in [k for k in _VERIFIED_DB_STATS if k[0] == resolved]:
+            _VERIFIED_DB_STATS.pop(key, None)
+
+
+def validate_and_normalize_restore_records(records: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Validate and normalize backup memory records, ensuring a consistent supersedes graph."""
+    if not isinstance(records, list):
+        raise MemoryValidationError("invalid_memory_backup", "memory.json must be a list")
+
+    now = time.time()
+    normalized: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    skipped = 0
+    normalized_relations = 0
+    issues: list[str] = []
+    seen_issues: set[str] = set()
+
+    def _add_issue(code: str) -> None:
+        if code not in seen_issues:
+            seen_issues.add(code)
+            issues.append(code)
+
+    for idx, item in enumerate(records):
+        if not isinstance(item, dict):
+            skipped += 1
+            _add_issue("skipped_non_object_entry")
+            continue
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str):
+            skipped += 1
+            _add_issue("skipped_invalid_text")
+            continue
+        text = raw_text.strip()
+        if not text or len(text) > MAX_API_TEXT_LEN:
+            skipped += 1
+            _add_issue("skipped_empty_or_oversized_text")
+            continue
+
+        raw_id = item.get("id")
+        if isinstance(raw_id, str) and raw_id.strip():
+            base_id = raw_id.strip()[:128]
+        else:
+            digest_input = f"{idx}|{text}|{item.get('created_at', '')}".encode("utf-8", errors="replace")
+            base_id = hashlib.sha256(digest_input).hexdigest()[:12]
+
+        entry_id = base_id
+        suffix = 1
+        while entry_id in by_id:
+            entry_id = f"{base_id}_{suffix}"
+            suffix += 1
+        if entry_id != base_id:
+            _add_issue("deduplicated_id_collision")
+
+        cat = _legacy_infer_category(item)
+        raw_proj = item.get("project")
+        project = raw_proj.strip()[:MAX_PROJECT_LEN] if isinstance(raw_proj, str) else ""
+        try:
+            tags = normalize_tags(item.get("tags"), max_tags=MAX_API_TAGS, max_tag_len=MAX_API_TAG_LEN)
+        except MemoryValidationError:
+            tags = []
+
+        created_at = _validate_epoch_optional(item.get("created_at"), default=now)
+        assert created_at is not None
+        updated_at = _validate_epoch_optional(item.get("updated_at"), default=None)
+
+        raw_source = item.get("source")
+        if isinstance(raw_source, str) and raw_source.strip().lower() in VALID_MEMORY_SOURCES:
+            source = raw_source.strip().lower()
+        else:
+            source = "imported_backup"
+
+        source_session_id = (
+            item["source_session_id"].strip()[:MAX_SESSION_ID_LEN]
+            if isinstance(item.get("source_session_id"), str) and item["source_session_id"].strip()
+            else None
+        )
+
+        try:
+            confidence = _validate_confidence(item.get("confidence"))
+        except MemoryValidationError:
+            confidence = None
+
+        try:
+            expires_at = _validate_expires_at(item.get("expires_at"))
+        except MemoryValidationError:
+            expires_at = None
+
+        pinned = item.get("pinned") is True
+        raw_sup = item.get("supersedes_id")
+        raw_sup_by = item.get("superseded_by_id")
+        raw_status = item.get("status")
+
+        rec: dict[str, Any] = {
+            "id": entry_id,
+            "text": text,
+            "category": cat,
+            "project": project,
+            "tags": tags,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "source": source,
+            "source_session_id": source_session_id,
+            "confidence": confidence,
+            "expires_at": expires_at,
+            "supersedes_id": None,
+            "superseded_by_id": None,
+            "status": "active",
+            "pinned": pinned,
+            "_raw_supersedes_id": raw_sup.strip()[:128] if isinstance(raw_sup, str) and raw_sup.strip() else None,
+            "_raw_superseded_by_id": raw_sup_by.strip()[:128] if isinstance(raw_sup_by, str) and raw_sup_by.strip() else None,
+            "_raw_status": raw_status.strip().lower() if isinstance(raw_status, str) else "active",
+        }
+        normalized.append(rec)
+        by_id[entry_id] = rec
+
+    # Rebuild bidirectional supersedes graph without self-links, dangling targets, fan-in/out conflicts, or cycles.
+    def _would_create_cycle(new_id: str, old_id: str) -> bool:
+        visited: set[str] = {new_id}
+        curr: str | None = old_id
+        while curr is not None:
+            if curr in visited:
+                return True
+            visited.add(curr)
+            node = by_id.get(curr)
+            curr = node["supersedes_id"] if node is not None else None
+        return False
+
+    def _link_supersedes(new_rec: dict[str, Any], old_id: str) -> bool:
+        new_id = new_rec["id"]
+        if old_id == new_id or old_id not in by_id:
+            return False
+        old_rec = by_id[old_id]
+        if new_rec["supersedes_id"] is not None:
+            return False
+        if old_rec["superseded_by_id"] is not None and old_rec["superseded_by_id"] != new_id:
+            return False
+        if _would_create_cycle(new_id, old_id):
+            return False
+        new_rec["supersedes_id"] = old_id
+        old_rec["superseded_by_id"] = new_id
+        old_rec["status"] = "superseded"
+        return True
+
+    # Pass 1: honor explicit supersedes_id links.
+    for rec in normalized:
+        cand = rec["_raw_supersedes_id"]
+        if cand is not None:
+            if not _link_supersedes(rec, cand):
+                normalized_relations += 1
+                _add_issue("normalized_invalid_supersedes_link")
+
+    # Pass 2: honor orphaned superseded_by_id links when consistent.
+    for rec in normalized:
+        cand_by = rec["_raw_superseded_by_id"]
+        if cand_by is not None and rec["superseded_by_id"] is None:
+            newer = by_id.get(cand_by)
+            if newer is not None and _link_supersedes(newer, rec["id"]):
+                continue
+            normalized_relations += 1
+            _add_issue("normalized_invalid_superseded_by_link")
+
+    # Pass 3: ensure status matches actual graph links.
+    for rec in normalized:
+        if rec["superseded_by_id"] is not None:
+            rec["status"] = "superseded"
+        elif rec["_raw_status"] == "superseded":
+            rec["status"] = "active"
+            normalized_relations += 1
+            _add_issue("normalized_dangling_superseded_status")
+        rec.pop("_raw_supersedes_id", None)
+        rec.pop("_raw_superseded_by_id", None)
+        rec.pop("_raw_status", None)
+
+    report = {
+        "total_input": len(records),
+        "restored_count": len(normalized),
+        "skipped_count": skipped,
+        "normalized_relations_count": normalized_relations,
+        "issues": issues,
+    }
+    return normalized, report
 
 
 def _safe_fts_token_variants(token: str) -> list[str]:
