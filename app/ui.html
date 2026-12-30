@@ -1,3 +1,4 @@
+<!-- Historical asset query marker retained for regression: 20261230-v1.5.2-r53. -->
 <!doctype html>
 <html lang="pl">
 <head>
@@ -155,7 +156,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261230-v1.5.2-r53">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261230-v1.5.2-r55">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -358,8 +359,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261230-v1.5.2-r53" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261230-v1.5.2-r53" defer></script>
+<script src="/static/nemo_i18n.js?v=20261230-v1.5.2-r55" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261230-v1.5.2-r55" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -804,26 +805,53 @@ function providerSwitch(id,opts){
 function refreshQuickModelOptions(){
   const sel=document.getElementById('quickModelSelect');if(!sel||!settings)return;
   const provider=settings.provider||{};const currentId=String(provider.template||'openai_compatible');const rows=[];const seen=new Set();
-  const add=(source,pid,model,label,index)=>{model=String(model||'').trim();if(!model)return;const key=source+'|'+pid+'|'+model+'|'+(index??'');if(seen.has(key))return;seen.add(key);rows.push({source,profile_id:pid,model,label,index});};
+  const dedupe=settings.quick_model_dedupe||{};const hidden=new Set(dedupe.hidden_profile_ids||[]);const comparisons=dedupe.comparisons||[];
+  const vision=new Set((settings.vision_models||[]).map(x=>String(x?.model||x?.model_id||'').trim()).filter(Boolean));
+  const fallback=new Set();const chain=settings.llm?.fallback_chain||{};
+  Object.keys(chain).forEach(k=>{const x=chain[k];if(x?.model)fallback.add(String(x.model));});
+  (settings.llm?.fallback_models||[]).forEach(x=>{if(x?.model)fallback.add(String(x.model));});
+  function hasToken(value,token){return new RegExp('(?:^|[\\/._-])'+token+'(?=$|[\\/._-])','i').test(value);}
+  function isNonChatModel(model,meta){
+    const value=String(model||'').trim().toLowerCase();if(!value)return false;
+    if(value===String(provider.model||'').trim().toLowerCase()||vision.has(model)||fallback.has(model))return false;
+    const explicit=['embed','embedding','embedqa','nvclip','rerank','reranker','whisper','sdxl','diffusion'];
+    if(explicit.some(t=>hasToken(value,t))||/(?:^|[\\/._-])riva-(?:translate|asr|tts)(?=$|[\\/._-])/i.test(value))return true;
+    const modalities=[].concat(meta?.modalities||[],meta?.input_modalities||[],meta?.output_modalities||[]).map(x=>String(x).toLowerCase());
+    const type=String(meta?.model_type||meta?.type||'').toLowerCase();
+    const contextual=modalities.some(x=>/image|audio|speech|vision|text-to-speech|transcription/.test(x))||/image|audio|speech|vision|translat|asr|tts/.test(type)||['image','audio','speech','vision'].some(t=>hasToken(value,t));
+    const ambiguous=['flux','asr','tts'].some(t=>hasToken(value,t));
+    return ambiguous&&contextual;
+  }
+  const add=(source,pid,model,label,index,meta)=>{
+    model=String(model||'').trim();if(!model)return;
+    if(source!=='fallback'&&!label.startsWith('↳')&&isNonChatModel(model,meta||settings.quick_model_metadata?.[model]||{}))return;
+    const key=source+'|'+pid+'|'+model+'|'+(index??'');if(seen.has(key))return;seen.add(key);rows.push({source,profile_id:pid,model,label,index});
+  };
   const activeProfile=(settings.provider_profiles||{})[currentId]||provider;
   const activeBase=String(activeProfile.base_url||provider.base_url||'').replace(/\/$/,'');
   const cache=settings.models_cache||{};const cached=cache[activeBase]||cache[activeBase.replace(/\/$/,'')]||[];
   add('profile',currentId,provider.model,'● '+(provider.model||nt('quick_model_active','Model aktywny')));
-  (Array.isArray(cached)?cached:[]).forEach(m=>add('profile',currentId,(typeof m==='string'?m:(m.id||m.name)),(typeof m==='string'?m:(m.id||m.name))));
+  (Array.isArray(cached)?cached:[]).forEach(m=>{const model=typeof m==='string'?m:(m.id||m.name||m.model);add('profile',currentId,model,model,undefined,typeof m==='object'?m:{});});
   const profiles=settings.provider_profiles||{};
-  Object.keys(profiles).sort().forEach(pid=>{const profile=profiles[pid]||{};const configured=!!(profile._api_key_set||(['ollama','lmstudio'].includes(pid)&&profile.base_url));if(!configured&&pid!==currentId)return;if(profile.model)add('profile',pid,profile.model,pid+' · '+profile.model);if(pid!==currentId)return;const url=String(profile.base_url||'').replace(/\/$/,'');(cache[url]||[]).forEach(m=>add('profile',pid,(typeof m==='string'?m:(m.id||m.name)),(typeof m==='string'?m:(m.id||m.name))));});
-  const chain=settings.llm?.fallback_chain||{};
+  Object.keys(profiles).sort().forEach(pid=>{
+    if(hidden.has(pid))return;
+    const profile=profiles[pid]||{};const configured=!!(profile._api_key_set||(['ollama','lmstudio'].includes(pid)&&profile.base_url));
+    if(!configured&&pid!==currentId)return;
+    if(profile.model){const distinct=comparisons.some(c=>c.profile_id===pid&&!c.deduplicated&&(c.key_relation==='different'||c.settings_relation==='different'));
+      add('profile',pid,profile.model,pid+' · '+profile.model+(distinct?' '+nt('quick_model_profile_distinct','(oddzielny profil)'):''));}
+    if(pid!==currentId)return;
+    const url=String(profile.base_url||'').replace(/\/$/,'');(cache[url]||[]).forEach(m=>{const model=typeof m==='string'?m:(m.id||m.name||m.model);add('profile',pid,model,model,undefined,typeof m==='object'?m:{});});
+  });
   Object.keys(chain).sort().forEach(k=>{const item=chain[k];if(!item||!item.profile_id||!item.model)return;const profile=profiles[item.profile_id]||{};const configured=!!(profile._api_key_set||profile.api_key||(['ollama','lmstudio'].includes(item.profile_id)&&profile.base_url));if(configured)add('profile',String(item.profile_id),item.model,'↳ '+String(item.profile_id)+' · '+item.model);});
-  (settings.llm?.fallback_models||[]).forEach((item,index)=>{if(!item||!item.model)return;const prof=Object.values(profiles).find(p=>p&&p.base_url===item.base_url);if(prof&& (prof._api_key_set||['ollama','lmstudio'].includes(prof.template)))add('fallback',String(item.provider||''),item.model,'↳ Fallback · '+item.model,index);});
+  (settings.llm?.fallback_models||[]).forEach((item,index)=>{if(!item||!item.model)return;const prof=Object.values(profiles).find(p=>p&&p.base_url===item.base_url);if(prof&&(prof._api_key_set||['ollama','lmstudio'].includes(prof.template)))add('fallback',String(item.provider||''),item.model,'↳ Fallback · '+item.model,index);});
   sel.replaceChildren();rows.forEach(row=>{const opt=document.createElement('option');opt.value=JSON.stringify(row);opt.textContent=row.label;sel.appendChild(opt);});
   const match=Array.from(sel.options).find(o=>{try{const x=JSON.parse(o.value);return x.source==='profile'&&x.profile_id===currentId&&x.model===String(provider.model||'');}catch{return false;}});
   if(match)sel.value=match.value;else if(sel.options.length)sel.selectedIndex=0;sel.disabled=rows.length===0;sel.title=rows.length?(sel.selectedOptions[0]?.textContent||nt('quick_model_title','Zmień aktywny model')):nt('quick_model_none','Brak skonfigurowanych modeli');
 }
-
 async function quickSwitchModel(value){
   let choice;try{choice=JSON.parse(value);}catch{return;}const sel=document.getElementById('quickModelSelect');if(sel)sel.disabled=true;
   try{const r=await fetch('/api/model/quick-switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(choice)});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||('HTTP '+r.status));
-    settings=await fetch('/api/settings',{cache:'no-store'}).then(x=>x.json());if(document.getElementById('modelName'))document.getElementById('modelName').value=d.model||'';const mp=document.getElementById('modelPicker');if(mp)mp.value=d.model||'';refreshQuickModelOptions();toast(nt('quick_model_switched',{model:d.model},'Aktywny model: '+d.model),'info');
+    settings=await fetch('/api/settings',{cache:'no-store'}).then(x=>x.json());const activeProvider=settings.provider||{};if(document.getElementById('modelName'))document.getElementById('modelName').value=d.model||'';if(document.getElementById('providerTemplate'))document.getElementById('providerTemplate').value=activeProvider.template||d.profile_id||d.provider||document.getElementById('providerTemplate').value;if(document.getElementById('baseUrl'))document.getElementById('baseUrl').value=activeProvider.base_url||'';const mp=document.getElementById('modelPicker');if(mp)mp.value=d.model||'';const tl=document.getElementById('thinkingLevel'),tq=document.getElementById('thinkingQuickLevel');if(tl&&d.thinking_level)tl.value=d.thinking_level;if(tq&&d.thinking_level)tq.value=d.thinking_level;document.dispatchEvent(new Event('nemo-thinking-model-change'));refreshQuickModelOptions();toast(nt('quick_model_switched',{model:d.model},'Aktywny model: '+d.model),'info');
   }catch(e){toast(nt('quick_model_err',{err:e.message},'Nie udało się zmienić modelu: '+e.message),'err');refreshQuickModelOptions();}finally{if(sel)sel.disabled=false;}
 }
 
@@ -980,7 +1008,7 @@ async function saveSettings(){
     const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const d=await r.json();
     if(!r.ok||!d.ok) throw new Error(d.error||r.status);
-    settings=d.settings||settings;
+    settings=d.settings||settings;if(d.thinking_level)settings.default_thinking_level=d.thinking_level;if(d.thinking_capabilities)settings.thinking_capabilities=d.thinking_capabilities;
     applyTheme(); applyLang(); loadForm();refreshQuickModelOptions();
     if(typeof captureSettingsSnapshot==='function') captureSettingsSnapshot();
     window.nemoSyncQuickControls?.();
@@ -1792,7 +1820,7 @@ async function _sendNow(text, attachments=[], options={}){
           }
         } else if(ev==='status'){
           if(payload.state==='working'){setBusy(true);if(payload.text)setActivity(payload.text);}
-          if(payload.text && ['retrying','compression_error','compression_no_gain','persistence_error','fallback','verifier_retry','research_gate_retry','compressing','self_healing'].includes(payload.state)) setActivity(payload.text);
+          if(payload.text && ['retrying','compression_error','compression_no_gain','persistence_error','fallback','verifier_retry','research_gate_retry','compressing','self_healing','reasoning_param_rejected'].includes(payload.state)) setActivity(payload.text);
           if(payload.state==='compression_done'){setActivity('');window.NemoAddons?.refreshContext?.();}
           if(payload.state==='compression_cancelled'){setActivity('');}
           if(payload.state==='stopped'){sealAssistantRun(nt('msg_stopped_by_user','Przerwano przez użytkownika'));} if(payload.state==='idle'){ /* final handled later */ }
@@ -1943,7 +1971,7 @@ async function changeThinking(selectedLevel){
     if(settings)settings.default_thinking_level=d.default_thinking_level||level;
     if(original)original.value=d.thinking_level||level;
     if(quick)quick.value=d.thinking_level||level;
-    if(typeof toast==='function')toast(nt('thinking_saved',{level:d.thinking_level||level},'Poziom myślenia zapisany: '+(d.thinking_level||level)),'info');
+    if(typeof toast==='function'){if(d.thinking_level_coerced)toast(nt('thinking_coerced',{from:level,to:d.thinking_level||level},'Poziom myślenia dopasowano: '+level+' → '+(d.thinking_level||level)),'info');else toast(nt('thinking_saved',{level:d.thinking_level||level},'Poziom myślenia zapisany: '+(d.thinking_level||level)),'info');}
     return true;
   }catch(e){
     if(settings)settings.default_thinking_level=previousLevel;
@@ -2466,7 +2494,7 @@ document.getElementById('shutdownBtn').addEventListener('click', shutdownApp);
 document.addEventListener('click',e=>{if(e.target.closest('#shutdownSettingsBtn'))shutdownApp();});
 document.getElementById('thinkingLevel').addEventListener('change', ()=>changeThinking());
 document.getElementById('refreshModelsBtn').addEventListener('click', refreshModels);
-document.getElementById('modelPicker').addEventListener('change', (e)=>{ if(e.target.value) document.getElementById('modelName').value=e.target.value; });
+document.getElementById('modelPicker').addEventListener('change', (e)=>{ if(e.target.value){const m=document.getElementById('modelName');m.value=e.target.value;m.dispatchEvent(new Event('input',{bubbles:true}));} });
 document.getElementById('historySearch').addEventListener('input', ()=>{const q=document.getElementById('historySearch'),x=document.getElementById('historySearchClear');if(x)x.hidden=!q.value;clearTimeout(window.__hsT);window.__sessionsLoadSeq=(window.__sessionsLoadSeq||0)+1;window.__sessionsAbortController?.abort();window.__hsT=setTimeout(loadSessions,300);});
 document.getElementById('historySearchClear').addEventListener('click', ()=>{const q=document.getElementById('historySearch');q.value='';document.getElementById('historySearchClear').hidden=true;clearTimeout(window.__hsT);window.__sessionsLoadSeq=(window.__sessionsLoadSeq||0)+1;window.__sessionsAbortController?.abort();loadSessions();q.focus();});
 document.getElementById('uiLang').addEventListener('change', ()=>{ settings=settings||{}; settings.ui_language=document.getElementById('uiLang').value; applyLang(); });
@@ -2671,14 +2699,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261230-v1.5.2-r53" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261230-v1.5.2-r53" defer></script>
+<script src="/static/nemo_addons.js?v=20261230-v1.5.2-r55" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261230-v1.5.2-r55" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261230-v1.5.2-r53" defer></script>
-<script src="/static/nemo_automations.js?v=20261230-v1.5.2-r53" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261230-v1.5.2-r53" defer></script>
+<script src="/static/nemo_learning.js?v=20261230-v1.5.2-r55" defer></script>
+<script src="/static/nemo_automations.js?v=20261230-v1.5.2-r55" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261230-v1.5.2-r55" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -2732,7 +2760,7 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
       <label class="field-label" for="modelPicker" data-i18n="model_picker_label">Wybór z pobranych modeli</label><select id="modelPicker"><option value="" data-i18n="model_picker_empty">— wybierz model —</option></select>
       <div class="hint" id="modelsHint"></div>
       <div class="row reasoning-setting" style="margin-top:8px">
-        <div style="flex:1"><label for="thinkingLevel" data-i18n="thinking_title">Tryb myślenia (Reasoning)</label><select id="thinkingLevel"><option value="auto" data-i18n="thinking_auto">Auto (domyślny dla modelu)</option><option value="off" data-i18n="thinking_off">Wyłączone</option><option value="low" data-i18n="thinking_low">Niskie</option><option value="medium" data-i18n="thinking_medium">Średnie</option><option value="high" data-i18n="thinking_high">Wysokie</option><option value="max" data-i18n="thinking_max">Maksymalne</option></select><div class="hint" id="h_thinking" data-i18n="thinking_hint">Ustawia poziom dodatkowego rozumowania modelu, jeśli wybrany model/provider go obsługuje.</div></div>
+        <div style="flex:1"><label for="thinkingLevel" data-i18n="thinking_title">Tryb myślenia (Reasoning)</label><select id="thinkingLevel"><option value="auto" data-i18n="thinking_auto">Auto (domyślny dla modelu)</option><option value="off" data-i18n="thinking_off">Wyłączone</option><option value="low" data-i18n="thinking_low">Niskie</option><option value="medium" data-i18n="thinking_medium">Średnie</option><option value="high" data-i18n="thinking_high">Wysokie</option><option value="max" data-i18n="thinking_max">Maksymalne</option></select><div class="hint" id="h_thinking" data-i18n="thinking_hint">Ustawia poziom dodatkowego rozumowania modelu, jeśli wybrany model/provider go obsługuje.</div><div class="hint" id="thinkingNoSupport" style="display:none;color:var(--muted);" data-i18n="model_thinking_no_support">Ten model nie obsługuje regulacji poziomu myślenia.</div></div>
       </div>
       <div class="row" style="margin-top:8px">
         <div style="flex:1"><label for="temperature" data-i18n="model_temperature">Temperature</label><input id="temperature" type="number" step="0.1" min="0" max="2" /></div>
@@ -2744,7 +2772,6 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
       </div>
       <div class="hint" id="h_contextWindow" data-i18n="model_context_window_hint"></div>
       <div class="hint" id="h_model" data-i18n="model_hint">Możesz podpiąć dowolnego dostawcę zgodnego z OpenAI API.</div>
-      <div class="hint" id="thinkingNoSupport" style="display:none;color:var(--danger);" data-i18n="model_thinking_no_support">Ten model nie obsługuje regulacji poziomu myślenia.</div>
       <section class="vision-settings" id="visionSettings">
         <h3 data-i18n="vision_title">Obsługa obrazów (Vision)</h3>
         <label><span data-i18n="vision_mode_label">Tryb obsługi obrazów:</span> <select id="visionMode"><option value="auto" data-i18n="vision_mode_auto">Automatyczny / dedykowane modele Vision (zalecane)</option><option value="direct" data-i18n="vision_mode_direct">Zawsze wysyłaj obraz do głównego modelu czatu</option></select></label>

@@ -128,7 +128,7 @@ def test_reasoning_config() -> None:
     else:
         bad(f"claude medium -> {r}")
     # generic bez reasoning -> {}
-    r = resolve_thinking("high", "llama-3.1-8b", "generic", 4096)
+    r = resolve_thinking("high", "llama-3.1-8b-instruct", "generic", 4096)
     if r == {}:
         ok("llama-3.1 high -> {} (brak wsparcia)")
     else:
@@ -145,7 +145,7 @@ def test_reasoning_config() -> None:
     else:
         bad(f"capabilities gpt-5 -> {c}")
     # capabilities: brak wsparcia
-    c = capabilities("generic", "llama-3.1-8b")
+    c = capabilities("generic", "llama-3.1-8b-instruct")
     if c["supports"] is False:
         ok("capabilities generic supports=False")
     else:

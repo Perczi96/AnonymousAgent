@@ -389,38 +389,94 @@
     el = $('#accessMode'); if(el && s.default_access_mode) el.value = s.default_access_mode;
     el = $('#thinkingLevel'); if(el && s.default_thinking_level) el.value = s.default_thinking_level;
     el = $('#thinkingQuickLevel'); if(el && s.default_thinking_level) el.value = s.default_thinking_level;
-    wireThinking();
+    wireThinking({preferSettings:true});
   }
 
-  // ---------------- reasoning capabilities ----------------
-  var thinkingRequestId = 0;
-  function wireThinking(){
-    var requestId = ++thinkingRequestId;
-    var tl = $('#thinkingLevel');
-    if(!tl) return;
-    var modelInp = $('#modelName');
-    var provInp = $('#providerTemplate');
-    function update(){
-      var m = modelInp ? modelInp.value : '';
-      var p = provInp ? provInp.value : '';
-      var saved = tl.value || (settings && settings.default_thinking_level) || 'auto';
-      fetchJSON('/api/model/capabilities?provider=' + encodeURIComponent(p) + '&model=' + encodeURIComponent(m))
-        .then(function(d){
-          if(requestId !== thinkingRequestId) return;
-          var note = $('#thinkingNoSupport');
-          var caps = (d && d.capabilities) || d || {};
-          var levels = (caps.levels && caps.levels.length) ? caps.levels.slice() : ['auto','off','low','medium','high','max'];
-          // Don't discard a saved value just because the provider reports conservative capabilities.
-          if(levels.indexOf(saved) < 0) levels.push(saved);
-          tl.innerHTML = '';
-          levels.forEach(function(l){ var o=doc.createElement('option');o.value=l;o.textContent=labelForLevel(l);tl.appendChild(o); });
-          tl.value=saved;tl.disabled=false;
-          if(note) note.style.display=(caps.supports===false)?'block':'none';
-        }).catch(function(){});
+  // ---------------- dynamic reasoning capabilities (single source of truth: backend) ----------------
+  var thinkingRequestSeq = 0;
+  var thinkingDebounceTimer = null;
+  function thinkingLabel(level, quick){
+    var key = 'thinking_' + (level === 'off' ? (quick ? 'short_off' : 'off') : level);
+    if(quick && level === 'auto') key = 'thinking_quick_auto';
+    if(quick && level === 'max') key = 'thinking_short_max';
+    var fallback = {auto:quick?'Auto':'Auto (domyślny dla modelu)',off:quick?'Wył.':'Wyłączone',low:quick?'Niskie':'Niskie',medium:quick?'Średnie':'Średnie',high:quick?'Wysokie':'Wysokie',max:quick?'Maks.':'Maksymalne'};
+    return nt(key, fallback[level] || level);
+  }
+  function renderThinkingSelectors(caps, selected, notifyCoercion, previous){
+    var full = $('#thinkingLevel');
+    var quick = $('#thinkingQuickLevel');
+    if(!full) return;
+    caps = caps || {};
+    var levels = Array.isArray(caps.allowed_levels) && caps.allowed_levels.length ? caps.allowed_levels.slice() : ['off'];
+    var effective = levels.indexOf(selected) >= 0 ? selected : (levels.indexOf(caps.default_level) >= 0 ? caps.default_level : levels[0]);
+    [full, quick].filter(Boolean).forEach(function(sel){
+      var isQuick = sel.id === 'thinkingQuickLevel';
+      var frag = doc.createDocumentFragment();
+      levels.forEach(function(level){ var opt=doc.createElement('option'); opt.value=level; opt.textContent=thinkingLabel(level,isQuick); frag.appendChild(opt); });
+      sel.replaceChildren(frag);
+      sel.value = effective;
+      sel.disabled = caps.supported === false;
+      var rejected = caps.capability_state === 'rejected' || caps.reason_code === 'reasoning_param_rejected';
+      var unverified = caps.source === 'fallback_generic' && !rejected && caps.supported !== false;
+      var hint = rejected ? nt('thinking_rejected_hint','Endpoint odrzuca regulację myślenia; Auto nie gwarantuje wyłączenia rozumowania.')
+        : (unverified ? nt('thinking_unverified_hint','Profil modelu niezweryfikowany — domyślnie Auto; rzeczywiste wsparcie zależy od endpointu.')
+        : (caps.supported === false ? nt('model_thinking_no_support','Ten model nie obsługuje regulacji poziomu myślenia.')
+        : (caps.reason_code === 'subset' ? nt('thinking_subset_hint','Ten model udostępnia tylko część poziomów myślenia.') : '')));
+      sel.title = isQuick ? hint : '';
+    });
+    var note = $('#thinkingNoSupport');
+    if(note){
+      var rejected = caps.capability_state === 'rejected' || caps.reason_code === 'reasoning_param_rejected';
+      var unverified = caps.source === 'fallback_generic' && !rejected && caps.supported !== false;
+      var hint = rejected ? nt('thinking_rejected_hint','Endpoint odrzuca regulację myślenia; Auto nie gwarantuje wyłączenia rozumowania.')
+        : (unverified ? nt('thinking_unverified_hint','Profil modelu niezweryfikowany — domyślnie Auto; rzeczywiste wsparcie zależy od endpointu.')
+        : (caps.supported === false ? nt('model_thinking_no_support','Ten model nie obsługuje regulacji poziomu myślenia.')
+        : (caps.reason_code === 'subset' ? nt('thinking_subset_hint','Ten model udostępnia tylko część poziomów myślenia.') : '')));
+      note.style.display = hint ? 'block' : 'none'; note.textContent = hint;
     }
-    if(modelInp) modelInp.addEventListener('input', update);
-    if(provInp) provInp.addEventListener('change', update);
-    update();
+    window.__nemoThinkingCapabilities = caps;
+    if(notifyCoercion && previous && previous !== effective && typeof win.toast === 'function'){
+      win.toast(nt('thinking_coerced',{from:thinkingLabel(previous,false),to:thinkingLabel(effective,false)},'Poziom myślenia dopasowano: '+previous+' → '+effective),'info');
+    }
+    return effective;
+  }
+  function wireThinking(options){
+    options = options || {};
+    var full = $('#thinkingLevel');
+    if(!full) return;
+    var modelInp = $('#modelName');
+    var providerInp = $('#providerTemplate');
+    var baseInp = $('#baseUrl');
+    function update(notify){
+      var seq = ++thinkingRequestSeq;
+      var model = modelInp ? String(modelInp.value || '').trim() : '';
+      var provider = providerInp ? String(providerInp.value || '') : '';
+      var base = baseInp ? String(baseInp.value || '').trim() : '';
+      var previous = (options.preferSettings && settings && settings.default_thinking_level) || full.value || (settings && settings.default_thinking_level) || 'off';
+      var query = '/api/models/thinking-capabilities?model='+encodeURIComponent(model)+'&provider='+encodeURIComponent(provider)+'&base_url='+encodeURIComponent(base)+'&current_level='+encodeURIComponent(previous);
+      fetchJSON(query).then(function(data){
+        if(seq !== thinkingRequestSeq) return;
+        var caps = data && data.thinking_capabilities ? data.thinking_capabilities : {supported:true,verified:false,capability_state:'unknown',source:'fallback_generic',allowed_levels:['auto','off','low','medium','high'],default_level:'auto',reason_code:'generic_fallback'};
+        var effective = (data && data.effective_level) || previous;
+        renderThinkingSelectors(caps,effective,!!notify,previous);
+      }).catch(function(){
+        if(seq !== thinkingRequestSeq) return;
+        renderThinkingSelectors({supported:true,verified:false,capability_state:'unknown',source:'fallback_generic',allowed_levels:['auto','off','low','medium','high'],default_level:'auto',reason_code:'generic_fallback'},'auto',false,previous);
+      });
+    }
+    function schedule(){ clearTimeout(thinkingDebounceTimer); thinkingDebounceTimer=setTimeout(function(){update(true);},200); }
+    if(modelInp && modelInp.dataset.thinkingBound!=='1'){ modelInp.dataset.thinkingBound='1'; modelInp.addEventListener('input',schedule); modelInp.addEventListener('change',schedule); }
+    if(providerInp && providerInp.dataset.thinkingBound!=='1'){ providerInp.dataset.thinkingBound='1'; providerInp.addEventListener('change',schedule); }
+    if(baseInp && baseInp.dataset.thinkingBound!=='1'){ baseInp.dataset.thinkingBound='1'; baseInp.addEventListener('input',schedule); }
+    if(!document.documentElement.dataset.thinkingLocaleBound){
+      document.documentElement.dataset.thinkingLocaleBound='1';
+      win.addEventListener('nemo-language-change',function(){
+        var caps=window.__nemoThinkingCapabilities;
+        if(caps) renderThinkingSelectors(caps,full.value,false);
+      });
+      doc.addEventListener('nemo-thinking-model-change',function(){update(true);});
+    }
+    update(!!options.notifyCoercion);
   }
 
   // ---------------- approvals (Human-in-the-Loop) ----------------

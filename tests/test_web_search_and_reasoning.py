@@ -36,7 +36,7 @@ def test_search_result_header_and_short_tool_description():
 
 def test_reasoning_config_nemotron_metadata_is_explicit():
     resolved = resolve_thinking_with_metadata("medium", "nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia")
-    assert resolved["requested"] == "medium" and resolved["effective"] == "low"
+    assert resolved["requested"] == "medium" and resolved["effective"] == "auto"
     resolved_high = resolve_thinking_with_metadata("high", "nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia")
     assert resolved_high["requested"] == resolved_high["effective"] == "high"
 

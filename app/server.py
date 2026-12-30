@@ -495,12 +495,17 @@ def get_or_create_session(session_id: str | None, access_mode: str | None = None
 
 
 def set_session_thinking_level(session_id: str | None, level: str) -> str:
-    """Apply a thinking level even when a newly-created session is not loaded in RAM yet."""
+    """Apply only a level supported by the session's active model/endpoint."""
     if not session_id:
         raise ValueError("session_id is required")
+    from app.reasoning_config import get_model_thinking_capabilities, coerce_thinking_level, normalize_level
     _, sess = get_or_create_session(session_id)
-    sess.update_settings(settings_store.data, thinking_level=level, touch=True)
-    return str(getattr(sess, "thinking_level", level))
+    llm = dict(getattr(sess, "llm_config", None) or settings_store.data.get("llm") or {})
+    model = str(llm.get("model") or "")
+    caps = get_model_thinking_capabilities(model, str(llm.get("provider") or ""), str(llm.get("base_url") or ""), provider_models.get_cached_model_metadata(str(llm.get("base_url") or ""), model, str(llm.get("api_key") or "")))
+    effective = coerce_thinking_level(level, caps)["effective_level"] if model else normalize_level(level)
+    sess.update_settings(settings_store.data, thinking_level=effective, touch=True)
+    return str(getattr(sess, "thinking_level", effective))
 
 
 def set_session_access_mode(session_id: str | None, mode: str) -> str:
@@ -1109,6 +1114,86 @@ def _ui_lang() -> str:
     return "en" if raw == "en" else "pl"
 
 
+def _quick_model_profile_dedupe(settings: dict[str, Any]) -> dict[str, Any]:
+    """RAM-only comparison for the chat topbar; never returns credentials or hashes."""
+    import hashlib
+    import hmac
+    import json
+    from app.reasoning_config import normalize_endpoint_url
+    profiles = settings.get("provider_profiles") if isinstance(settings, dict) else {}
+    profiles = profiles if isinstance(profiles, dict) else {}
+    active = str((settings.get("provider") or {}).get("template") or "") if isinstance(settings, dict) else ""
+    ignored = {"api_key", "_api_key_set", "model", "base_url", "template", "name", "help", "help_en", "description", "provider"}
+
+    def profile_parts(pid: str) -> tuple[str, str, str, str] | None:
+        profile = profiles.get(pid)
+        if not isinstance(profile, dict):
+            return None
+        endpoint = normalize_endpoint_url(profile.get("base_url"))
+        model = str(profile.get("model") or "").strip()
+        if not endpoint or not model:
+            return None
+        key = str(profile.get("api_key") or "").strip()
+        # The fingerprint is an internal grouping value only. It is never
+        # returned in comparisons or any other API payload.
+        fingerprint = hashlib.sha256(key.encode("utf-8")).hexdigest() if key else ""
+        comparable = {k: v for k, v in profile.items() if k not in ignored}
+        serialized = json.dumps(comparable, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        return endpoint, model, fingerprint, serialized
+
+    by_endpoint_model: dict[tuple[str, str], list[str]] = {}
+    exact_groups: dict[tuple[str, str, str, str], list[str]] = {}
+    parts: dict[str, tuple[str, str, str, str]] = {}
+    for raw_pid in profiles:
+        pid = str(raw_pid)
+        item = profile_parts(pid)
+        if item is None:
+            continue
+        parts[pid] = item
+        by_endpoint_model.setdefault((item[0], item[1]), []).append(pid)
+        # Profiles without a key are never hidden merely for sharing the
+        # absence of a key; each remains its own exact group.
+        exact_key = item if item[2] else (item[0], item[1], f"no-key:{pid}", item[3])
+        exact_groups.setdefault(exact_key, []).append(pid)
+
+    hidden: set[str] = set()
+    survivor_by_profile: dict[str, str] = {}
+    for ids in exact_groups.values():
+        if len(ids) < 2:
+            continue
+        ordered = sorted(ids)
+        survivor = active if active in ids else ordered[0]
+        for pid in ordered:
+            survivor_by_profile[pid] = survivor
+            if pid != survivor:
+                hidden.add(pid)
+
+    comparisons: list[dict[str, Any]] = []
+    for (endpoint, model), ids in by_endpoint_model.items():
+        if len(ids) < 2:
+            continue
+        ordered = sorted(ids)
+        reference = active if active in ids else ordered[0]
+        ref_parts = parts[reference]
+        ref_profile = profiles.get(reference) or {}
+        ref_key = str(ref_profile.get("api_key") or "").strip()
+        for pid in ordered:
+            if pid == reference:
+                continue
+            profile = profiles.get(pid) or {}
+            key = str(profile.get("api_key") or "").strip()
+            key_same = bool(ref_key and key and hmac.compare_digest(ref_key, key))
+            settings_same = parts[pid][3] == ref_parts[3]
+            comparisons.append({
+                "survivor": survivor_by_profile.get(pid, reference),
+                "profile_id": pid,
+                "model": model,
+                "key_relation": "same" if key_same else "different",
+                "settings_relation": "same" if settings_same else "different",
+                "deduplicated": pid in hidden,
+            })
+    return {"hidden_profile_ids": sorted(hidden), "comparisons": comparisons}
+
 def create_app() -> FastAPI:
     from contextlib import asynccontextmanager
 
@@ -1382,6 +1467,18 @@ def create_app() -> FastAPI:
         client_host = req.client.host if req.client else ""
         nw["pin_editable"]=bool(_is_local_host(client_host) or client_host == "testclient")
         nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin_hash_algo",None); nw.pop("pin_iterations",None); nw.pop("pin",None)
+        from app.reasoning_config import get_model_thinking_capabilities, coerce_thinking_level
+        active_llm = settings_store.data.get("llm") or {}
+        caps = get_model_thinking_capabilities(str(active_llm.get("model") or ""), str(active_llm.get("provider") or ""), str(active_llm.get("base_url") or ""), provider_models.get_cached_model_metadata(str(active_llm.get("base_url") or ""), str(active_llm.get("model") or ""), str(active_llm.get("api_key") or "")))
+        level = settings_store.data.get("default_thinking_level", "off")
+        data["thinking_capabilities"] = caps
+        data["default_thinking_level"] = coerce_thinking_level(level, caps)["effective_level"] if active_llm.get("model") else level
+        data["quick_model_dedupe"] = _quick_model_profile_dedupe(settings_store.data)
+        try:
+            active_base = str((settings_store.data.get("provider") or {}).get("base_url") or active_llm.get("base_url") or "")
+            data["quick_model_metadata"] = provider_models.get_cached_models_metadata(active_base, str(active_llm.get("api_key") or (settings_store.data.get("provider") or {}).get("api_key") or ""))
+        except Exception:
+            data["quick_model_metadata"] = {}
         return data
 
     def _secret_missing(value):
@@ -1549,6 +1646,12 @@ def create_app() -> FastAPI:
                     llm["provider"] = "openai"
             if "providers" in body and isinstance(body["providers"], list):
                 settings_store.data["providers"] = body["providers"]
+            from app.reasoning_config import get_model_thinking_capabilities, coerce_thinking_level
+            active_llm = settings_store.data.get("llm") or {}
+            thinking_caps = get_model_thinking_capabilities(str(active_llm.get("model") or ""), str(active_llm.get("provider") or ""), str(active_llm.get("base_url") or ""), provider_models.get_cached_model_metadata(str(active_llm.get("base_url") or ""), str(active_llm.get("model") or ""), str(active_llm.get("api_key") or "")))
+            requested_thinking = settings_store.data.get("default_thinking_level", "off")
+            thinking_result = coerce_thinking_level(requested_thinking, thinking_caps) if active_llm.get("model") else {"effective_level": requested_thinking, "coerced": False}
+            settings_store.data["default_thinking_level"] = thinking_result["effective_level"]
             settings_store.save()
             if str(settings_store.data.get("browser_engine") or "cdp").lower() == "cdp":
                 try:
@@ -1567,7 +1670,9 @@ def create_app() -> FastAPI:
                     pass
         out=_redact_credentials(settings_store.data)
         nw=out.setdefault("app_network",{}); nw["pin_set"]=bool(nw.get("pin_hash")); nw.pop("pin_hash",None); nw.pop("pin_salt",None); nw.pop("pin_hash_algo",None); nw.pop("pin_iterations",None); nw.pop("pin",None)
-        return {"ok": True, "settings": out}
+        out["thinking_capabilities"] = thinking_caps
+        out["default_thinking_level"] = thinking_result["effective_level"]
+        return {"ok": True, "settings": out, "thinking_level": thinking_result["effective_level"], "thinking_capabilities": thinking_caps, "thinking_level_coerced": thinking_result["coerced"]}
 
     @app.get("/api/memory")
     async def memory_list(q: str | None = None, category: str | None = None):
@@ -1677,7 +1782,9 @@ def create_app() -> FastAPI:
             try: timeout = min(3600.0, max(10.0, float(cfg.get("timeout") or 180)))
             except (TypeError, ValueError): timeout = 180.0
             level = settings_store.data.get("default_thinking_level") or "off"
-            extra = resolve_thinking(level, model, provider, max_tokens=max_tokens)
+            base_url = str(cfg.get("base_url") or "").strip()
+            extra = resolve_thinking(level, model, provider, max_tokens=max_tokens, base_url=base_url,
+                                     model_metadata=provider_models.get_cached_model_metadata(base_url, model, str(cfg.get("api_key") or "")))
             pass_reasoning = bool(extra) and normalize_level(level) not in ("auto", "off")
             model_cfg = LLMSettings(
                 provider=provider, model=model,
@@ -2010,11 +2117,14 @@ def create_app() -> FastAPI:
         sid = (body or {}).get("session_id")
         previous = settings_store.data.get("default_thinking_level", "off")
         try:
-            settings_store.set("default_thinking_level", level)
-            applied = None
-            if sid:
-                applied = set_session_thinking_level(str(sid), level)
-            return {"ok": True, "default_thinking_level": level, "thinking_level": applied or level}
+            from app.reasoning_config import get_model_thinking_capabilities, coerce_thinking_level
+            active_llm = settings_store.data.get("llm") or {}
+            caps = get_model_thinking_capabilities(str(active_llm.get("model") or ""), str(active_llm.get("provider") or ""), str(active_llm.get("base_url") or ""), provider_models.get_cached_model_metadata(str(active_llm.get("base_url") or ""), str(active_llm.get("model") or ""), str(active_llm.get("api_key") or "")))
+            result = coerce_thinking_level(level, caps) if active_llm.get("model") else {"effective_level": level, "coerced": False}
+            effective = result["effective_level"]
+            settings_store.set("default_thinking_level", effective)
+            applied = set_session_thinking_level(str(sid), effective) if sid else effective
+            return {"ok": True, "default_thinking_level": effective, "thinking_level": applied or effective, "thinking_capabilities": caps, "thinking_level_coerced": result["coerced"]}
         except Exception as exc:
             _log_http_exception("POST /api/session/thinking", exc)
             settings_store.data["default_thinking_level"] = previous
@@ -2088,12 +2198,19 @@ def create_app() -> FastAPI:
         llm=settings_store.data.setdefault("llm",{})
         for key in ("provider","base_url","api_key","model","temperature","max_tokens","timeout","context_window"):
             if key in cfg:llm[key]=cfg[key]
+        from app.reasoning_config import get_model_thinking_capabilities, coerce_thinking_level
+        thinking_caps = get_model_thinking_capabilities(str(llm.get("model") or ""), str(llm.get("provider") or ""), str(llm.get("base_url") or ""), provider_models.get_cached_model_metadata(str(llm.get("base_url") or ""), str(llm.get("model") or ""), str(llm.get("api_key") or "")))
+        thinking_result = coerce_thinking_level(settings_store.data.get("default_thinking_level", "off"), thinking_caps)
+        settings_store.data["default_thinking_level"] = thinking_result["effective_level"]
         settings_store.save()
         with SESSION_LOCK:active_sessions=list(SESSIONS.values())
         for sess in active_sessions:
             try:sess.update_settings(settings_store.data,llm_config=llm,touch=False)
             except Exception:pass
-        return {"ok":True,"profile_id":profile_id,"provider":cfg.get("template"),"model":model}
+        for sess in active_sessions:
+            try: sess.update_settings(settings_store.data, thinking_level=thinking_result["effective_level"], llm_config=llm, touch=False)
+            except Exception: pass
+        return {"ok":True,"profile_id":profile_id,"provider":cfg.get("template"),"model":model,"thinking_level":thinking_result["effective_level"],"thinking_capabilities":thinking_caps,"thinking_level_coerced":thinking_result["coerced"]}
 
     @app.post("/api/provider/models")
     async def list_provider_models(req: Request):
@@ -3275,16 +3392,29 @@ def create_app() -> FastAPI:
 
     # --- Feature pack: addons API (moduły: reasoning_config, skills, approvals, context_compress) ---
 
+    @app.get("/api/models/thinking-capabilities")
+    async def model_thinking_capabilities(model: str = "", provider: str = "", base_url: str = "", current_level: str = ""):
+        from app.reasoning_config import get_model_thinking_capabilities, coerce_thinking_level
+        metadata = provider_models.get_cached_model_metadata(base_url, model) if base_url else {}
+        caps = get_model_thinking_capabilities(model, provider, base_url, metadata)
+        result = coerce_thinking_level(current_level, caps) if current_level else None
+        payload = {"ok": True, "model": model, "provider": provider, "thinking_capabilities": caps}
+        if result:
+            payload.update({"effective_level": result["effective_level"], "thinking_level_coerced": result["coerced"]})
+        return payload
+
     @app.get("/api/model/capabilities")
-    async def model_capabilities(provider: str = "", model: str = ""):
-        from app.reasoning_config import capabilities, context_window_for_model
+    async def model_capabilities(provider: str = "", model: str = "", base_url: str = ""):
+        from app.reasoning_config import capabilities, context_window_for_model, get_model_thinking_capabilities
         llm = settings_store.data.get("llm") or {}
+        endpoint = base_url or str(llm.get("base_url") or "")
         from app.reasoning_config import sanitize_context_window
         override = sanitize_context_window((llm.get("context_window") or 0), 0)
         default_cw = context_window_for_model(model)
         effective_cw = override if override > 0 else default_cw
+        canonical = get_model_thinking_capabilities(model, provider, endpoint, provider_models.get_cached_model_metadata(endpoint, model))
         return {"ok": True, "provider": provider, "model": model,
-                "capabilities": capabilities(provider, model),
+                "thinking_capabilities": canonical, "capabilities": capabilities(provider, model, endpoint),
                 "context_window": effective_cw,
                 "default_context_window": default_cw,
                 "context_window_override": override}

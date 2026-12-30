@@ -66,3 +66,46 @@ def test_settings_marks_misfiled_nvidia_key_as_not_configured_for_openrouter(mon
     assert profiles['openrouter']['_api_key_set'] is False
     assert profiles['openrouter']['api_key']==''
     assert TestClient(server.create_app()).post('/api/model/quick-switch',json={'source':'profile','profile_id':'openrouter','model':'openrouter/model'}).status_code==403
+
+
+
+def test_quick_model_dedupe_requires_same_key_and_request_settings_and_keeps_active(monkeypatch):
+    profiles = {
+        "openai": {"template": "openai", "base_url": "https://NIM.example:443/v1/", "model": "vendor/model", "api_key": "same-key", "temperature": 0.2, "max_tokens": 4096, "context_window": 32000, "headers": {"x-tenant": "a"}},
+        "openai_compatible": {"template": "openai_compatible", "base_url": "https://nim.example/v1", "model": "vendor/model", "api_key": "same-key", "temperature": 0.2, "max_tokens": 4096, "context_window": 32000, "headers": {"x-tenant": "a"}},
+        "custom": {"template": "custom", "base_url": "https://nim.example/v1", "model": "vendor/model", "api_key": "different-key", "temperature": 0.2, "max_tokens": 4096, "context_window": 32000, "headers": {"x-tenant": "a"}},
+        "no_key": {"template": "no_key", "base_url": "https://nim.example/v1", "model": "vendor/model", "api_key": "", "temperature": 0.2, "max_tokens": 4096, "context_window": 32000, "headers": {"x-tenant": "a"}},
+        "different_settings": {"template": "different_settings", "base_url": "https://nim.example/v1", "model": "vendor/model", "api_key": "same-key", "temperature": 0.7, "max_tokens": 4096, "context_window": 32000, "headers": {"x-tenant": "a"}},
+    }
+    result = server._quick_model_profile_dedupe({"provider": {"template": "openai_compatible"}, "provider_profiles": profiles})
+    assert "openai" in result["hidden_profile_ids"]
+    assert "openai_compatible" not in result["hidden_profile_ids"]
+    assert "custom" not in result["hidden_profile_ids"]
+    assert "no_key" not in result["hidden_profile_ids"]
+    assert "different_settings" not in result["hidden_profile_ids"]
+    assert all(x["key_relation"] in ("same", "different") for x in result["comparisons"])
+    assert all("same-key" not in str(x) and "different-key" not in str(x) for x in result["comparisons"])
+
+
+def test_quick_model_topbar_filters_only_chat_list_and_preserves_exceptions():
+    from pathlib import Path
+    ui=(Path(__file__).resolve().parents[1]/'app/ui.html').read_text()
+    assert 'function isNonChatModel(model,meta)' in ui
+    assert 'settings.quick_model_dedupe' in ui and 'hidden_profile_ids' in ui
+    assert 'embedqa' in ui and 'nvclip' in ui and 'riva-(?:translate|asr|tts)' in ui
+    assert 'settings.vision_models' in ui and 'fallback.add' in ui
+    assert "label.startsWith('↳')" in ui
+    assert 'function refreshQuickModelOptions()' in ui
+
+
+def test_quick_model_dedupe_does_not_change_settings_or_vision_lists(monkeypatch):
+    data={'provider':{'template':'openai'},'provider_profiles':{
+        'openai':{'template':'openai','base_url':'https://api.example/v1','model':'chat','api_key':'one'},
+        'openai_compatible':{'template':'openai_compatible','base_url':'https://api.example/v1','model':'chat','api_key':'one'}},
+        'llm':{},'vision_models':[{'provider':'nvidia','model':'vision-model'}], 'models_cache':{'https://api.example/v1':['chat','model-embed']}, 'app_network':{}}
+    original_profiles=repr(data['provider_profiles']);original_vision=repr(data['vision_models']);original_cache=repr(data['models_cache'])
+    result=server._quick_model_profile_dedupe(data)
+    assert result['hidden_profile_ids']==['openai_compatible']
+    assert repr(data['provider_profiles'])==original_profiles
+    assert repr(data['vision_models'])==original_vision
+    assert repr(data['models_cache'])==original_cache
