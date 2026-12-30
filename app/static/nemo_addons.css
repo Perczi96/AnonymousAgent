@@ -573,6 +573,42 @@ html,body{overflow-x:hidden}
 }
 
 .memory-item button{grid-column:auto;grid-row:auto;align-self:auto;}
+.memory-status-banner,.memory-feedback-banner{padding:9px 11px;border-radius:8px;border:1px solid var(--border);margin:8px 0;font-size:12px;line-height:1.45;}
+.memory-status-banner.is-warn,.memory-feedback-banner.is-err{border-color:var(--danger);background:var(--panel2);color:var(--text);}
+.memory-status-banner.is-ok,.memory-feedback-banner.is-ok{border-color:var(--ok);background:var(--panel2);color:var(--text);}
+.memory-form-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;}
+.memory-meta-field{display:flex;flex-direction:column;gap:3px;min-width:120px;flex:1 1 130px;font-size:11px;color:var(--muted);}
+.memory-meta-field input{width:100%;min-width:0;}
+.memory-pin-toggle{display:inline-flex;align-items:center;gap:6px;min-height:36px;font-size:12px;color:var(--text);cursor:pointer;white-space:nowrap;}
+.memory-toolbar-extra{display:flex;gap:6px;flex-wrap:wrap;width:100%;}
+.memory-toolbar-extra input,.memory-toolbar-extra select{flex:1 1 150px;min-width:0;}
+.memory-badges{display:flex;flex-wrap:wrap;gap:5px;align-items:center;}
+.memory-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:600;border:1px solid var(--border);background:var(--bg);color:var(--text);line-height:1.3;}
+.memory-badge.is-pinned{border-color:var(--accent);color:var(--accent);}
+.memory-badge.is-active{border-color:var(--ok);color:var(--ok);}
+.memory-badge.is-superseded{border-color:var(--warn);color:var(--warn);}
+.memory-badge.is-expired{border-color:var(--danger);color:var(--danger);}
+.memory-item.is-superseded{opacity:.88;border-style:dashed;}
+.memory-item.is-expired{border-color:var(--danger);}
+.memory-item.is-pinned{border-color:var(--accent);}
+.memory-meta-grid{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11px;color:var(--muted);line-height:1.4;overflow-wrap:anywhere;}
+.memory-locked-hint{font-size:11px;color:var(--warn);margin-top:2px;}
+.memory-edit-meta{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;}
+.memory-edit-meta input,.memory-edit-meta select{flex:1 1 120px;min-width:0;}
+.memory-trace-section{margin-top:12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2);padding:8px 10px;}
+.memory-trace-section summary{cursor:pointer;font-weight:600;font-size:13px;list-style-position:outside;min-height:30px;display:flex;align-items:center;gap:6px;}
+.memory-trace-section summary:focus-visible,.memory-actions button:focus-visible,.memory-filter-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.memory-trace-head{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin:6px 0;}
+.memory-trace-list{display:flex;flex-direction:column;gap:7px;}
+.memory-trace-item{border:1px solid var(--border);border-radius:8px;background:var(--bg);padding:8px;display:flex;flex-direction:column;gap:5px;min-width:0;overflow-wrap:anywhere;}
+.memory-trace-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;}
+.memory-trace-score{font-variant-numeric:tabular-nums;font-weight:700;color:var(--accent);}
+.memory-filter-btn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);font-weight:600;}
+@media(max-width:640px){
+  .memory-form-meta,.memory-toolbar-extra,.memory-trace-head{flex-direction:column;align-items:stretch;}
+  .memory-meta-field,.memory-pin-toggle{min-height:44px;}
+  .memory-toolbar button,.memory-trace-head button,.memory-filter-btn{min-height:44px;}
+}
 \n/* Persistent, session-specific plan dismissal + compact restore pill. */\n.nemo-plan-pill{display:none;align-self:flex-start;margin:0 10px 6px;padding:4px 9px;border:1px solid var(--border);border-radius:999px;background:var(--panel2);color:var(--text);font-size:11px;cursor:pointer;max-width:100%;}\n.assistant-run{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0;width:100%;}\n.run-seal{align-self:flex-end;color:var(--muted);font-size:11px;padding:2px 6px;}\n.tool-running.tool-unknown .tool-state{color:var(--muted);}\n
 /* Run-fix: status pill fits narrow layouts. */
 #statusText{box-sizing:border-box;min-width:0;max-width:52px;width:52px;flex:0 0 52px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -3128,5 +3164,52 @@ select option{background:#0D1B33!important;color:#E2E8F0!important}
  .nemo-onb-head,.nemo-onb-body,.nemo-onb-foot{padding:11px 12px}
  .nemo-onb-foot button{flex:1 1 auto;min-height:40px}
 }
+[data-theme="light"] #settingsModal #tab-memory{
+ --bg:#FFFFFF;--panel:#FFFFFF;--panel2:#F2F6FB;--text:#132238;--muted:#4A5F7A;
+ --border:#C2D1E3;--accent:#0B6BCB;--accent-text:#FFFFFF;--danger:#B42318;
+ --ok:#067647;--warn:#9A5B00;--focus:rgba(11,107,203,.24);
+ background:var(--panel)!important;color:var(--text)!important;border-radius:10px;
+}
+[data-theme="light"] #settingsModal #tab-memory h3,
+[data-theme="light"] #settingsModal #tab-memory summary{color:var(--text)!important;}
+[data-theme="light"] #settingsModal #tab-memory .memory-trace-section,
+[data-theme="light"] #settingsModal #tab-memory .memory-item,
+[data-theme="light"] #settingsModal #tab-memory .memory-status-banner,
+[data-theme="light"] #settingsModal #tab-memory .memory-feedback-banner,
+[data-theme="light"] #settingsModal #tab-memory .memory-form,
+[data-theme="light"] #settingsModal #tab-memory .memory-toolbar{
+ background:var(--panel2)!important;color:var(--text)!important;border-color:var(--border)!important;
+}
+[data-theme="light"] #settingsModal #tab-memory .memory-list{
+ background:var(--panel)!important;color:var(--text)!important;
+}
+[data-theme="light"] #settingsModal #tab-memory .memory-trace-item,
+[data-theme="light"] #settingsModal #tab-memory .memory-badge{
+ background:var(--bg)!important;color:var(--text)!important;border-color:var(--border)!important;
+}
+[data-theme="light"] #settingsModal #tab-memory input:not([type=checkbox]),
+[data-theme="light"] #settingsModal #tab-memory select,
+[data-theme="light"] #settingsModal #tab-memory textarea{
+ background:#FFFFFF!important;color:var(--text)!important;border-color:var(--border)!important;
+}
+[data-theme="light"] #settingsModal #tab-memory label,
+[data-theme="light"] #settingsModal #tab-memory .memory-pin-toggle{color:var(--text)!important;}
+[data-theme="light"] #settingsModal #tab-memory button:not(.primary):not(.danger){
+ background:#FFFFFF;color:var(--text);border-color:var(--border);
+}
+[data-theme="light"] #settingsModal #tab-memory .memory-filter-btn[aria-pressed="true"]{
+ border-color:var(--accent)!important;color:var(--accent)!important;
+}
+[data-theme="light"] #settingsModal #tab-memory .memory-badge.is-pinned{border-color:var(--accent)!important;color:var(--accent)!important;}
+[data-theme="light"] #settingsModal #tab-memory .memory-badge.is-active{border-color:var(--ok)!important;color:var(--ok)!important;}
+[data-theme="light"] #settingsModal #tab-memory .memory-badge.is-superseded{border-color:var(--warn)!important;color:var(--warn)!important;}
+[data-theme="light"] #settingsModal #tab-memory .memory-badge.is-expired{border-color:var(--danger)!important;color:var(--danger)!important;}
+[data-theme="light"] #settingsModal #tab-memory .memory-status-banner.is-warn,
+[data-theme="light"] #settingsModal #tab-memory .memory-feedback-banner.is-err{border-color:var(--danger)!important;}
+[data-theme="light"] #settingsModal #tab-memory .memory-feedback-banner.is-ok{border-color:var(--ok)!important;}
+[data-theme="light"] #settingsModal #tab-memory .memory-meta-grid,
+[data-theme="light"] #settingsModal #tab-memory .memory-meta-field label,
+[data-theme="light"] #settingsModal #tab-memory .hint{color:var(--muted)!important;}
+
 
 

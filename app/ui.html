@@ -156,7 +156,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261230-v1.5.2-r55">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261230-v1.5.2-r56">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -359,8 +359,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261230-v1.5.2-r55" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261230-v1.5.2-r55" defer></script>
+<script src="/static/nemo_i18n.js?v=20261230-v1.5.2-r56" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261230-v1.5.2-r56" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -2364,7 +2364,7 @@ let _settingsSnapshot='';
 let _settingsDirty=false;
 function serializeSettingsForm(){
   const modal=document.getElementById('settingsModal');if(!modal)return '';
-  const skip=new Set(['memoryText','memoryTags','memoryProject','memorySearch','nemo-skill-name','nemo-skill-description','nemo-skill-content','nemoNucleiEnabled','nemoNucleiBinaryPath','nemoVirtualDesktopEnabled','nemoVirtualDesktopResolution','nemoVirtualDesktopIdle','visionProvider','visionModelId']);
+  const skip=new Set(['memoryText','memoryTags','memoryProject','memoryConfidence','memoryTtlHours','memoryPinned','memorySearch','memoryProjectFilter','memoryStatusFilter','nemo-skill-name','nemo-skill-description','nemo-skill-content','nemoNucleiEnabled','nemoNucleiBinaryPath','nemoVirtualDesktopEnabled','nemoVirtualDesktopResolution','nemoVirtualDesktopIdle','visionProvider','visionModelId']);
   const out={};
   modal.querySelectorAll('input,select,textarea').forEach(el=>{
     if(!el.id||skip.has(el.id))return;
@@ -2560,54 +2560,380 @@ function updateMemoryCounter(textarea,countId,hintId){
 }
 const memoryTextEl=document.getElementById('memoryText');
 if(memoryTextEl){memoryTextEl.maxLength=MEMORY_MAX_CHARS;memoryTextEl.addEventListener('input',()=>updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint'));updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint');}
+function _setMemoryBanner(el, text, kind){
+  if(!el)return;
+  if(!text){el.hidden=true;el.textContent='';el.className=el.dataset.baseClass||'';return;}
+  el.hidden=false;
+  el.textContent=text;
+  el.className=(el.dataset.baseClass||'')+(kind?' '+kind:'');
+}
+function _memorySourceLabel(src){
+  const map={
+    'user_explicit':nt('memory_src_user_explicit','użytkownik'),
+    'tool_memory':nt('memory_src_tool_memory','narzędzie memory'),
+    'migrated_legacy':nt('memory_src_migrated_legacy','migracja legacy'),
+    'imported_backup':nt('memory_src_imported_backup','import backupu')
+  };
+  return map[src]||String(src||'—');
+}
+function _memoryReasonLabel(code){
+  const map={
+    'fts_exact':nt('memory_trace_reason_fts_exact','dokładne dopasowanie'),
+    'fts_prefix':nt('memory_trace_reason_fts_prefix','odmiana / prefiks'),
+    'tag_match':nt('memory_trace_reason_tag_match','dopasowanie tagu'),
+    'project_match':nt('memory_trace_reason_project_match','dopasowanie projektu'),
+    'pinned':nt('memory_trace_reason_pinned','wpis przypięty')
+  };
+  return map[code]||String(code||'—');
+}
+function _isMemoryExpired(item){
+  if(item?.expires_at===null||item?.expires_at===undefined)return false;
+  const num=Number(item.expires_at);
+  return Number.isFinite(num)&&num*1000<=Date.now();
+}
+function _formatMemoryConfidence(val){
+  if(val===null||val===undefined||val==='')return '—';
+  const num=Number(val);
+  return Number.isFinite(num)?num.toFixed(2):'—';
+}
+function _formatMemoryDate(epochSec){
+  if(epochSec===null||epochSec===undefined)return '';
+  const num=Number(epochSec);
+  if(!Number.isFinite(num)||num<=0)return '';
+  const loc=window.nemoFmtLocale?window.nemoFmtLocale():'pl-PL';
+  return new Date(num*1000).toLocaleString(loc);
+}
+async function refreshMemoryHealthBanner(){
+  const banner=document.getElementById('memoryHealthBanner');
+  if(!banner)return null;
+  try{
+    const r=await fetch('/api/health',{cache:'no-store'});
+    if(!r.ok)return null;
+    const d=await r.json();
+    const sh=d?.storage_health||null;
+    const state=sh?.memory_store||'ok';
+    const reason=sh?.memory_last_reason||'—';
+    const count=Number(sh?.memory_quarantine_count||0);
+    if(state==='quarantined'){
+      _setMemoryBanner(banner,nt('memory_health_quarantined',{count,reason},'Wykryto problem z bazą pamięci — wykonano kwarantannę ('+count+') i utworzono świeżą bazę. Powód: '+reason+'.'),'is-warn');
+    }else if(state==='schema_incomplete'){
+      _setMemoryBanner(banner,nt('memory_health_schema_incomplete',{reason},'Schemat bazy pamięci jest niekompletny (powód: '+reason+').'),'is-warn');
+    }else if(state==='corrupt'){
+      _setMemoryBanner(banner,nt('memory_health_corrupt',{reason},'Wykryto uszkodzenie bazy pamięci (powód: '+reason+').'),'is-warn');
+    }else{
+      _setMemoryBanner(banner,'','');
+    }
+    return sh;
+  }catch(_e){
+    return null;
+  }
+}
+async function loadMemoryTrace(){
+  const body=document.getElementById('memoryTraceBody');
+  const limitHint=document.getElementById('memoryTraceLimitHint');
+  if(limitHint)limitHint.textContent=nt('memory_trace_limits',{entries:5,chars:700},'Limit kontekstu: maks. 5 wpisów / 700 znaków (tylko RAM sesji)');
+  if(!body)return;
+  body.replaceChildren();
+  const sid=typeof sessionId==='string'?sessionId:'';
+  if(!sid){
+    const empty=document.createElement('div');empty.className='hint';
+    empty.textContent=nt('memory_trace_no_session','Brak aktywnej sesji — wyślij wiadomość, aby zobaczyć memory-trace.');
+    body.appendChild(empty);
+    return;
+  }
+  const loading=document.createElement('div');loading.className='hint';
+  loading.textContent=nt('memory_trace_loading','Ładowanie śladu kontekstu…');
+  body.appendChild(loading);
+  try{
+    const r=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/memory-trace',{cache:'no-store'});
+    if(r.status===404){
+      body.replaceChildren();
+      const empty=document.createElement('div');empty.className='hint';
+      empty.textContent=nt('memory_trace_empty','Brak wybranych wspomnień w ostatniej turze tej sesji.');
+      body.appendChild(empty);
+      return;
+    }
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    const items=Array.isArray(d?.items)?d.items:[];
+    body.replaceChildren();
+    if(!items.length){
+      const empty=document.createElement('div');empty.className='hint';
+      empty.textContent=nt('memory_trace_empty','Brak wybranych wspomnień w ostatniej turze tej sesji.');
+      body.appendChild(empty);
+      return;
+    }
+    const list=document.createElement('div');list.className='memory-trace-list';
+    items.forEach(item=>{
+      const card=document.createElement('div');card.className='memory-trace-item';
+      const top=document.createElement('div');top.className='memory-badges';
+      const scoreBadge=document.createElement('span');scoreBadge.className='memory-badge memory-trace-score';
+      scoreBadge.textContent=nt('memory_trace_score','Score')+': '+(Number.isFinite(Number(item.score))?Number(item.score).toFixed(2):'—');
+      const reasonBadge=document.createElement('span');reasonBadge.className='memory-badge'+(item.reason_code==='pinned'?' is-pinned':' is-active');
+      reasonBadge.textContent=_memoryReasonLabel(item.reason_code);
+      const srcBadge=document.createElement('span');srcBadge.className='memory-badge';
+      srcBadge.textContent=nt('memory_meta_source','Źródło')+': '+_memorySourceLabel(item.source);
+      top.append(scoreBadge,reasonBadge,srcBadge);
+      const txt=document.createElement('div');txt.className='memory-trace-text';txt.textContent=item.text||'';
+      const meta=document.createElement('div');meta.className='memory-meta-grid';
+      const parts=[];
+      if(Array.isArray(item.matched_terms)&&item.matched_terms.length){
+        parts.push(nt('memory_trace_terms','Dopasowane słowa')+': '+item.matched_terms.join(', '));
+      }
+      if(item.project)parts.push(nt('memory_meta_project','Projekt')+': '+item.project);
+      parts.push(nt('memory_meta_confidence','Pewność')+': '+_formatMemoryConfidence(item.confidence));
+      if(item.supersedes_id)parts.push(nt('memory_meta_supersedes','Zastępuje')+': '+item.supersedes_id);
+      meta.textContent=parts.join(' · ');
+      card.append(top,txt,meta);
+      list.appendChild(card);
+    });
+    body.appendChild(list);
+  }catch(e){
+    body.replaceChildren();
+    const err=document.createElement('div');err.className='memory-status-banner is-warn';err.setAttribute('role','alert');
+    err.textContent=nt('memory_trace_err',{err:e.message||e},'Nie udało się pobrać memory-trace: '+(e.message||e));
+    body.appendChild(err);
+  }
+}
 async function loadMemory(){
-  const list=document.getElementById('memoryList');if(!list)return;list.textContent=nt('memory_loading','Ładowanie pamięci…');
+  const list=document.getElementById('memoryList');if(!list)return;
+  const feedback=document.getElementById('memoryFeedbackBanner');
+  list.replaceChildren();
+  const loading=document.createElement('div');loading.className='hint';
+  loading.textContent=nt('memory_loading','Ładowanie pamięci…');
+  list.appendChild(loading);
+  const healthPromise=refreshMemoryHealthBanner();
   try{
     const q=(document.getElementById('memorySearch')?.value||'').trim();
     const cat=currentMemoryFilter!=='all'?currentMemoryFilter:'';
-    const params=new URLSearchParams();if(q)params.append('q',q);if(cat)params.append('category',cat);
-    const r=await fetch('/api/memory'+(params.toString()?'?'+params.toString():''));if(!r.ok)throw new Error('HTTP '+r.status);
+    const proj=(document.getElementById('memoryProjectFilter')?.value||'').trim();
+    const statusVal=document.getElementById('memoryStatusFilter')?.value||'active';
+    const params=new URLSearchParams();
+    if(q)params.append('q',q);
+    if(cat)params.append('category',cat);
+    if(proj)params.append('project',proj);
+    if(statusVal)params.append('status',statusVal);
+    const r=await fetch('/api/memory'+(params.toString()?'?'+params.toString():''),{cache:'no-store'});
+    if(r.status===503){
+      await healthPromise;
+      list.replaceChildren();
+      const box=document.createElement('div');box.className='memory-status-banner is-warn';box.setAttribute('role','alert');
+      box.textContent=nt('memory_corrupt_503','Baza pamięci jest chwilowo niedostępna lub uszkodzona (HTTP 503).');
+      list.appendChild(box);
+      return;
+    }
+    if(!r.ok)throw new Error('HTTP '+r.status);
     const d=await r.json();list.replaceChildren();
     const catLabels={'user':nt('memory_cat_user','👤 Użytkownik'),'project':nt('memory_cat_project_sg','📁 Projekt'),'episodic':nt('memory_cat_episodic','📚 Lekcje'),'knowledge':nt('memory_cat_knowledge','🧠 Wiedza')};
-    const loc=window.nemoFmtLocale?window.nemoFmtLocale():'pl-PL';
-    (d.items||[]).slice().reverse().forEach(item=>{
-      const card=document.createElement('div');card.className='memory-item';
+    const items=q?(d.items||[]):((d.items||[]).slice().reverse());
+    items.forEach(item=>{
+      const isSuperseded=item.status==='superseded';
+      const isExpired=_isMemoryExpired(item);
+      const isPinned=!!item.pinned;
+      const card=document.createElement('div');
+      card.className='memory-item'+(isSuperseded?' is-superseded':'')+(isExpired?' is-expired':'')+(isPinned?' is-pinned':'');
+      card.dataset.memoryId=String(item.id||'');
+
+      const badges=document.createElement('div');badges.className='memory-badges';
+      const catBadge=document.createElement('span');catBadge.className='memory-badge';
+      catBadge.textContent=catLabels[item.category||'knowledge']||item.category||nt('memory_cat_knowledge','🧠 Wiedza');
+      badges.appendChild(catBadge);
+
+      const stBadge=document.createElement('span');
+      stBadge.className='memory-badge '+(isSuperseded?'is-superseded':(isExpired?'is-expired':'is-active'));
+      stBadge.textContent=isSuperseded?nt('memory_badge_superseded','Zastąpiony'):(isExpired?nt('memory_badge_expired','Wygasły'):nt('memory_badge_active','Aktywny'));
+      badges.appendChild(stBadge);
+
+      if(isPinned){
+        const pinBadge=document.createElement('span');pinBadge.className='memory-badge is-pinned';
+        pinBadge.textContent=nt('memory_badge_pinned','📌 Przypięty');
+        badges.appendChild(pinBadge);
+      }
+
+      const srcBadge=document.createElement('span');srcBadge.className='memory-badge';
+      srcBadge.textContent=nt('memory_meta_source','Źródło')+': '+_memorySourceLabel(item.source);
+      badges.appendChild(srcBadge);
+
       const content=document.createElement('div');content.className='memory-content';content.textContent=item.text||'';
       const long=(item.text||'').length>400||(item.text||'').split('\n').length>6;
       if(long)content.classList.add('memory-collapsed');
-      const meta=document.createElement('div');meta.className='memory-meta';
-      const catLabel=catLabels[item.category||'knowledge']||item.category||nt('memory_cat_knowledge','🧠 Wiedza');
-      meta.innerHTML=`<span class="memory-category">${esc(catLabel)}</span> ${esc((item.tags||[]).join(', '))}${item.project?esc(nt('memory_project_prefix',' · projekt: '))+esc(item.project):''} · ${new Date((item.created_at||0)*1000).toLocaleString(loc)}`;
+
+      const meta=document.createElement('div');meta.className='memory-meta-grid';
+      const parts=[];
+      if(item.project)parts.push(nt('memory_meta_project','Projekt')+': '+item.project);
+      if(Array.isArray(item.tags)&&item.tags.length)parts.push(nt('memory_meta_tags','Tagi')+': '+item.tags.join(', '));
+      parts.push(nt('memory_meta_confidence','Pewność')+': '+_formatMemoryConfidence(item.confidence));
+      const cAt=_formatMemoryDate(item.created_at);if(cAt)parts.push(nt('memory_meta_created','Utworzono')+': '+cAt);
+      const uAt=_formatMemoryDate(item.updated_at);if(uAt)parts.push(nt('memory_meta_updated','Zaktualizowano')+': '+uAt);
+      const expAt=_formatMemoryDate(item.expires_at);
+      parts.push(nt('memory_meta_expires','Wygasa')+': '+(expAt?(expAt+(isExpired?' ('+nt('memory_badge_expired','Wygasły')+')':'')):nt('memory_meta_no_expiry','bez wygaśnięcia')));
+      if(item.supersedes_id)parts.push(nt('memory_meta_supersedes','Zastępuje')+': '+item.supersedes_id);
+      if(item.superseded_by_id)parts.push(nt('memory_meta_superseded_by','Zastąpiony przez')+': '+item.superseded_by_id);
+      meta.textContent=parts.join(' · ');
+
       const actions=document.createElement('div');actions.className='memory-actions';
-      if(long){const toggle=document.createElement('button');toggle.type='button';toggle.className='small memory-expand';toggle.textContent=nt('memory_show_more','Pokaż więcej');toggle.setAttribute('aria-expanded','false');toggle.addEventListener('click',()=>{const collapsed=content.classList.toggle('memory-collapsed');toggle.textContent=collapsed?nt('memory_show_more','Pokaż więcej'):nt('memory_collapse','Zwiń');toggle.setAttribute('aria-expanded',collapsed?'false':'true');});actions.appendChild(toggle);}
-      const edit=document.createElement('button');edit.type='button';edit.className='small';edit.textContent=nt('msg_edit','Edytuj');
-      edit.addEventListener('click',()=>{
-        const area=document.createElement('textarea');area.className='memory-edit';area.maxLength=MEMORY_MAX_CHARS;area.value=item.text||'';area.rows=6;
-        const count=document.createElement('div');count.className='hint memory-edit-count';
-        const hint=document.createElement('div');hint.className='hint memory-edit-hint';
-        const update=()=>{const curLoc=window.nemoFmtLocale?window.nemoFmtLocale():'pl-PL';count.textContent=area.value.length.toLocaleString(curLoc)+' / '+MEMORY_MAX_CHARS.toLocaleString(curLoc);hint.textContent=area.value.length>8000?nt('memory_long_hint','Bardzo długie wpisy w stałej pamięci zwiększają zużycie tokenów. Większe pliki lepiej przechowywać w workspace/.'):'';};
-        area.addEventListener('input',update);update();
-        const controls=document.createElement('div');controls.className='memory-edit-actions';
-        const save=document.createElement('button');save.type='button';save.className='small primary';save.textContent=nt('msg_save','Zapisz');
-        const cancel=document.createElement('button');cancel.type='button';cancel.className='small';cancel.textContent=nt('msg_cancel','Anuluj');
-        save.addEventListener('click',async()=>{const text=area.value.trim();if(!text){alert(nt('memory_empty_err','Treść pamięci nie może być pusta.'));return;}save.disabled=true;try{const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});if(!rr.ok){const dd=await rr.json().catch(()=>({}));throw new Error(dd.error||'HTTP '+rr.status);}loadMemory();}catch(e){alert(nt('memory_edit_err',{err:e},'Błąd edycji pamięci: '+e));save.disabled=false;}});
-        cancel.addEventListener('click',()=>loadMemory());controls.append(save,cancel);
-        content.replaceWith(area);meta.after(count,hint,controls);actions.replaceChildren();
+      if(long){
+        const toggle=document.createElement('button');toggle.type='button';toggle.className='small memory-expand';
+        toggle.textContent=nt('memory_show_more','Pokaż więcej');toggle.setAttribute('aria-expanded','false');
+        toggle.addEventListener('click',()=>{const collapsed=content.classList.toggle('memory-collapsed');toggle.textContent=collapsed?nt('memory_show_more','Pokaż więcej'):nt('memory_collapse','Zwiń');toggle.setAttribute('aria-expanded',collapsed?'false':'true');});
+        actions.appendChild(toggle);
+      }
+
+      const pinBtn=document.createElement('button');pinBtn.type='button';pinBtn.className='small';
+      pinBtn.textContent=isPinned?nt('memory_unpin','Odepnij'):nt('memory_pin','Przypnij');
+      if(isSuperseded){pinBtn.disabled=true;pinBtn.setAttribute('aria-disabled','true');}
+      pinBtn.addEventListener('click',async()=>{
+        if(isSuperseded){_setMemoryBanner(feedback,nt('memory_superseded_locked','Wpis jest zastąpiony — edycja jest zablokowana.'),'is-err');return;}
+        pinBtn.disabled=true;
+        try{
+          const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({pinned:!isPinned})});
+          if(rr.status===409){_setMemoryBanner(feedback,nt('memory_superseded_409','Nie można edytować wpisu, który został już zastąpiony (HTTP 409).'),'is-err');return;}
+          if(rr.status===503){await refreshMemoryHealthBanner();_setMemoryBanner(feedback,nt('memory_corrupt_503','Baza pamięci jest chwilowo niedostępna lub uszkodzona (HTTP 503).'),'is-err');return;}
+          if(!rr.ok){const dd=await rr.json().catch(()=>({}));throw new Error(dd.error||'HTTP '+rr.status);}
+          _setMemoryBanner(feedback,nt('memory_updated_ok','Zaktualizowano wpis pamięci.'),'is-ok');
+          loadMemory();
+        }catch(e){
+          _setMemoryBanner(feedback,nt('memory_pin_err',{err:e.message||e},'Nie udało się zmienić przypięcia wpisu: '+(e.message||e)),'is-err');
+          pinBtn.disabled=false;
+        }
       });
-      const del=document.createElement('button');del.type='button';del.className='small danger';del.textContent=nt('msg_delete','Usuń');del.addEventListener('click',async()=>{if(!confirm(nt('memory_delete_confirm','Usunąć tę pamięć?')))return;const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'DELETE'});if(rr.ok)loadMemory();else alert(nt('memory_delete_err','Nie udało się usunąć wpisu.'));});
-      actions.append(edit,del);card.append(content,meta,actions);list.appendChild(card);
+
+      const edit=document.createElement('button');edit.type='button';edit.className='small';
+      edit.textContent=nt('msg_edit','Edytuj');
+      if(isSuperseded){
+        edit.disabled=true;
+        edit.setAttribute('aria-disabled','true');
+        edit.title=nt('memory_superseded_locked','Wpis jest zastąpiony — edycja jest zablokowana.');
+      }else{
+        edit.addEventListener('click',()=>{
+          const area=document.createElement('textarea');area.className='memory-edit';area.maxLength=MEMORY_MAX_CHARS;area.value=item.text||'';area.rows=5;
+          const count=document.createElement('div');count.className='hint memory-edit-count';
+          const hint=document.createElement('div');hint.className='hint memory-edit-hint';
+          const update=()=>{const curLoc=window.nemoFmtLocale?window.nemoFmtLocale():'pl-PL';count.textContent=area.value.length.toLocaleString(curLoc)+' / '+MEMORY_MAX_CHARS.toLocaleString(curLoc);hint.textContent=area.value.length>8000?nt('memory_long_hint','Bardzo długie wpisy w stałej pamięci zwiększają zużycie tokenów. Większe pliki lepiej przechowywać w workspace/.'):'';};
+          area.addEventListener('input',update);update();
+
+          const metaRow=document.createElement('div');metaRow.className='memory-edit-meta';
+          const confIn=document.createElement('input');confIn.type='number';confIn.min='0';confIn.max='1';confIn.step='0.05';confIn.placeholder=nt('memory_confidence_ph','np. 0.9');confIn.setAttribute('aria-label',nt('memory_confidence_label','Pewność (0–1)'));
+          if(item.confidence!==null&&item.confidence!==undefined)confIn.value=String(item.confidence);
+          const ttlIn=document.createElement('input');ttlIn.type='number';ttlIn.min='0.1';ttlIn.step='1';ttlIn.placeholder=nt('memory_ttl_ph','np. 24');ttlIn.setAttribute('aria-label',nt('memory_ttl_label','TTL (godz.)'));
+          const clearTtlBtn=document.createElement('button');clearTtlBtn.type='button';clearTtlBtn.className='small';clearTtlBtn.textContent=nt('memory_ttl_clear','Wyczyść TTL');
+          let clearTtl=false;
+          clearTtlBtn.addEventListener('click',()=>{clearTtl=true;ttlIn.value='';clearTtlBtn.setAttribute('aria-pressed','true');});
+          metaRow.append(confIn,ttlIn,clearTtlBtn);
+
+          const controls=document.createElement('div');controls.className='memory-edit-actions';
+          const save=document.createElement('button');save.type='button';save.className='small primary';save.textContent=nt('msg_save','Zapisz');
+          const cancel=document.createElement('button');cancel.type='button';cancel.className='small';cancel.textContent=nt('msg_cancel','Anuluj');
+          save.addEventListener('click',async()=>{
+            const text=area.value.trim();
+            if(!text){_setMemoryBanner(feedback,nt('memory_empty_err','Treść pamięci nie może być pusta.'),'is-err');return;}
+            const payload={text};
+            const confRaw=confIn.value.trim();
+            if(confRaw===''){payload.confidence=null;}
+            else{const cNum=Number(confRaw);if(!Number.isFinite(cNum)||cNum<0||cNum>1){_setMemoryBanner(feedback,nt('memory_validation_conf_err','Pewność musi być liczbą z zakresu 0.0–1.0.'),'is-err');return;}payload.confidence=cNum;}
+            const ttlRaw=ttlIn.value.trim();
+            if(ttlRaw!==''){const tNum=Number(ttlRaw);if(!Number.isFinite(tNum)||tNum<=0){_setMemoryBanner(feedback,nt('memory_validation_ttl_err','TTL musi być liczbą dodatnią (w godzinach).'),'is-err');return;}payload.ttl_hours=tNum;}
+            else if(clearTtl){payload.expires_at=null;}
+            save.disabled=true;
+            try{
+              const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+              if(rr.status===409){_setMemoryBanner(feedback,nt('memory_superseded_409','Nie można edytować wpisu, który został już zastąpiony (HTTP 409).'),'is-err');loadMemory();return;}
+              if(rr.status===503){await refreshMemoryHealthBanner();_setMemoryBanner(feedback,nt('memory_corrupt_503','Baza pamięci jest chwilowo niedostępna lub uszkodzona (HTTP 503).'),'is-err');save.disabled=false;return;}
+              if(!rr.ok){const dd=await rr.json().catch(()=>({}));throw new Error(dd.error||'HTTP '+rr.status);}
+              _setMemoryBanner(feedback,nt('memory_updated_ok','Zaktualizowano wpis pamięci.'),'is-ok');
+              loadMemory();
+            }catch(e){
+              _setMemoryBanner(feedback,nt('memory_edit_err',{err:e.message||e},'Błąd edycji pamięci: '+(e.message||e)),'is-err');
+              save.disabled=false;
+            }
+          });
+          cancel.addEventListener('click',()=>loadMemory());
+          controls.append(save,cancel);
+          content.replaceWith(area);meta.after(count,hint,metaRow,controls);actions.replaceChildren();
+          area.focus();
+        });
+      }
+
+      const del=document.createElement('button');del.type='button';del.className='small danger';del.textContent=nt('msg_delete','Usuń');
+      del.addEventListener('click',async()=>{
+        if(!confirm(nt('memory_delete_confirm','Trwale usunąć ten wpis pamięci?')))return;
+        try{
+          const rr=await fetch('/api/memory/'+encodeURIComponent(item.id),{method:'DELETE'});
+          if(rr.ok){_setMemoryBanner(feedback,nt('memory_deleted_ok','Usunięto wpis pamięci.'),'is-ok');loadMemory();}
+          else if(rr.status===503){await refreshMemoryHealthBanner();_setMemoryBanner(feedback,nt('memory_corrupt_503','Baza pamięci jest chwilowo niedostępna lub uszkodzona (HTTP 503).'),'is-err');}
+          else{_setMemoryBanner(feedback,nt('memory_delete_err','Nie udało się usunąć wpisu.'),'is-err');}
+        }catch(_e){_setMemoryBanner(feedback,nt('memory_delete_err','Nie udało się usunąć wpisu.'),'is-err');}
+      });
+
+      actions.append(pinBtn,edit,del);
+      card.append(badges,content,meta);
+      if(isSuperseded){
+        const lockHint=document.createElement('div');lockHint.className='memory-locked-hint';
+        lockHint.textContent=nt('memory_superseded_locked','Wpis jest zastąpiony — edycja jest zablokowana.');
+        card.appendChild(lockHint);
+      }
+      card.appendChild(actions);
+      list.appendChild(card);
     });
-    if(!d.items?.length){const empty=document.createElement('div');empty.className='hint';const catTxt=currentMemoryFilter!=='all'?(nt('memory_empty_cat_prefix',' w kategorii ')+(catLabels[currentMemoryFilter]||currentMemoryFilter)):'';empty.textContent=nt('memory_empty',{cat:catTxt},'Brak zapisanych pamięci'+catTxt+'.');list.appendChild(empty);}
-  }catch(e){list.textContent=nt('memory_load_err',{err:e},'Nie udało się wczytać pamięci: '+e);}
+    if(!items.length){
+      const empty=document.createElement('div');empty.className='hint';
+      const catTxt=currentMemoryFilter!=='all'?(nt('memory_empty_cat_prefix',' w kategorii ')+(catLabels[currentMemoryFilter]||currentMemoryFilter)):'';
+      empty.textContent=nt('memory_empty',{cat:catTxt},'Brak zapisanych pamięci'+catTxt+'.');
+      list.appendChild(empty);
+    }
+    loadMemoryTrace();
+  }catch(e){
+    list.replaceChildren();
+    const box=document.createElement('div');box.className='memory-status-banner is-warn';box.setAttribute('role','alert');
+    box.textContent=nt('memory_load_err',{err:e.message||e},'Nie udało się wczytać pamięci: '+(e.message||e));
+    list.appendChild(box);
+  }
 }
 // Memory filter buttons
-document.querySelectorAll('.memory-filter-btn').forEach(btn=>{btn.addEventListener('click',()=>{document.querySelectorAll('.memory-filter-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');currentMemoryFilter=btn.dataset.filter;loadMemory();});});
+document.querySelectorAll('.memory-filter-btn').forEach(btn=>{btn.setAttribute('aria-pressed',btn.classList.contains('active')?'true':'false');btn.addEventListener('click',()=>{document.querySelectorAll('.memory-filter-btn').forEach(b=>{b.classList.remove('active');b.setAttribute('aria-pressed','false');});btn.classList.add('active');btn.setAttribute('aria-pressed','true');currentMemoryFilter=btn.dataset.filter;loadMemory();});});
 document.getElementById('memoryRefresh')?.addEventListener('click',loadMemory);
+document.getElementById('memoryTraceRefreshBtn')?.addEventListener('click',loadMemoryTrace);
 document.getElementById('memorySearch')?.addEventListener('input',()=>{clearTimeout(window.__memT);window.__memT=setTimeout(loadMemory,250);});
+document.getElementById('memoryProjectFilter')?.addEventListener('input',()=>{clearTimeout(window.__memPT);window.__memPT=setTimeout(loadMemory,250);});
+document.getElementById('memoryStatusFilter')?.addEventListener('change',loadMemory);
 document.getElementById('memorySave')?.addEventListener('click',async()=>{
-  const text=document.getElementById('memoryText').value.trim();if(!text)return;
-  const tags=document.getElementById('memoryTags').value.split(',').map(x=>x.trim()).filter(Boolean),category=document.getElementById('memoryCategory').value,project=document.getElementById('memoryProject').value.trim();
-  try{const r=await fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,tags,category,project})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'HTTP '+r.status);}document.getElementById('memoryText').value='';document.getElementById('memoryTags').value='';document.getElementById('memoryProject').value='';updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint');loadMemory();}catch(e){alert(nt('memory_save_err',{err:e},'Błąd zapisu pamięci: '+e));}
+  const feedback=document.getElementById('memoryFeedbackBanner');
+  const text=document.getElementById('memoryText').value.trim();
+  if(!text){_setMemoryBanner(feedback,nt('memory_empty_err','Treść pamięci nie może być pusta.'),'is-err');return;}
+  const tags=document.getElementById('memoryTags').value.split(',').map(x=>x.trim()).filter(Boolean);
+  const category=document.getElementById('memoryCategory').value;
+  const project=document.getElementById('memoryProject').value.trim();
+  const payload={text,tags,category,project,source:'user_explicit'};
+  const confRaw=(document.getElementById('memoryConfidence')?.value||'').trim();
+  if(confRaw!==''){
+    const cNum=Number(confRaw);
+    if(!Number.isFinite(cNum)||cNum<0||cNum>1){_setMemoryBanner(feedback,nt('memory_validation_conf_err','Pewność musi być liczbą z zakresu 0.0–1.0.'),'is-err');return;}
+    payload.confidence=cNum;
+  }
+  const ttlRaw=(document.getElementById('memoryTtlHours')?.value||'').trim();
+  if(ttlRaw!==''){
+    const tNum=Number(ttlRaw);
+    if(!Number.isFinite(tNum)||tNum<=0){_setMemoryBanner(feedback,nt('memory_validation_ttl_err','TTL musi być liczbą dodatnią (w godzinach).'),'is-err');return;}
+    payload.ttl_hours=tNum;
+  }
+  const pinEl=document.getElementById('memoryPinned');
+  if(pinEl&&pinEl.checked)payload.pinned=true;
+  try{
+    const r=await fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if(r.status===503){await refreshMemoryHealthBanner();_setMemoryBanner(feedback,nt('memory_corrupt_503','Baza pamięci jest chwilowo niedostępna lub uszkodzona (HTTP 503).'),'is-err');return;}
+    if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'HTTP '+r.status);}
+    document.getElementById('memoryText').value='';
+    document.getElementById('memoryTags').value='';
+    document.getElementById('memoryProject').value='';
+    const confEl=document.getElementById('memoryConfidence');if(confEl)confEl.value='';
+    const ttlEl=document.getElementById('memoryTtlHours');if(ttlEl)ttlEl.value='';
+    if(pinEl)pinEl.checked=false;
+    updateMemoryCounter(memoryTextEl,'memoryCharCount','memoryLongHint');
+    _setMemoryBanner(feedback,nt('memory_saved_ok','Zapisano wpis pamięci.'),'is-ok');
+    loadMemory();
+  }catch(e){
+    _setMemoryBanner(feedback,nt('memory_save_err',{err:e.message||e},'Błąd zapisu pamięci: '+(e.message||e)),'is-err');
+  }
 });
 
 document.getElementById('apiKeyToggle').addEventListener('click', toggleApiKey);
@@ -2699,14 +3025,14 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261230-v1.5.2-r55" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261230-v1.5.2-r55" defer></script>
+<script src="/static/nemo_addons.js?v=20261230-v1.5.2-r56" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261230-v1.5.2-r56" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261230-v1.5.2-r55" defer></script>
-<script src="/static/nemo_automations.js?v=20261230-v1.5.2-r55" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261230-v1.5.2-r55" defer></script>
+<script src="/static/nemo_learning.js?v=20261230-v1.5.2-r56" defer></script>
+<script src="/static/nemo_automations.js?v=20261230-v1.5.2-r56" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261230-v1.5.2-r56" defer></script>
 
 
 <div class="modal-overlay" id="settingsModal">
@@ -2827,31 +3153,69 @@ document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.
       <div class="hint" id="mcpHint"></div>
     </div>
     <div id="tab-memory" class="modal-tab-panel">
-      <h3 data-i18n="memory_title">Pamięć Nemo (4 kategorie)</h3><p class="hint" data-i18n="memory_desc">Trwałe zapiski między sesjami. Zapis jest lokalny w data/memory.json. Kategory: 👤 Użytkownik, 📁 Projekt, 📚 Lekcje, 🧠 Wiedza.</p>
+      <h3 data-i18n="memory_title">Pamięć Nemo (SQLite FTS5)</h3><p class="hint" data-i18n="memory_desc">Trwałe zapiski między sesjami zapisane lokalnie w data/memory.sqlite3 (FTS5). Kategorie: 👤 Użytkownik, 📁 Projekt, 📚 Lekcje, 🧠 Wiedza.</p>
+      <div id="memoryHealthBanner" class="memory-status-banner" data-base-class="memory-status-banner" role="alert" hidden></div>
+      <div id="memoryFeedbackBanner" class="memory-feedback-banner" data-base-class="memory-feedback-banner" role="status" aria-live="polite" hidden></div>
       <div class="memory-filters" style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
-        <button type="button" class="memory-filter-btn active" data-filter="all" data-i18n="memory_filter_all">Wszystkie</button>
-        <button type="button" class="memory-filter-btn" data-filter="user" data-i18n="memory_cat_user">👤 Użytkownik</button>
-        <button type="button" class="memory-filter-btn" data-filter="project" data-i18n="memory_cat_project">📁 Projekty</button>
-        <button type="button" class="memory-filter-btn" data-filter="episodic" data-i18n="memory_cat_episodic">📚 Lekcje</button>
-        <button type="button" class="memory-filter-btn" data-filter="knowledge" data-i18n="memory_cat_knowledge">🧠 Wiedza</button>
+        <button type="button" class="memory-filter-btn active" data-filter="all" aria-pressed="true" data-i18n="memory_filter_all">Wszystkie</button>
+        <button type="button" class="memory-filter-btn" data-filter="user" aria-pressed="false" data-i18n="memory_cat_user">👤 Użytkownik</button>
+        <button type="button" class="memory-filter-btn" data-filter="project" aria-pressed="false" data-i18n="memory_cat_project">📁 Projekty</button>
+        <button type="button" class="memory-filter-btn" data-filter="episodic" aria-pressed="false" data-i18n="memory_cat_episodic">📚 Lekcje</button>
+        <button type="button" class="memory-filter-btn" data-filter="knowledge" aria-pressed="false" data-i18n="memory_cat_knowledge">🧠 Wiedza</button>
       </div>
       <div class="memory-form" style="display:flex;flex-direction:column;gap:6px">
-        <textarea id="memoryText" rows="3" maxlength="100000" placeholder="Dodaj nową zapamiętaną informację..." data-i18n-placeholder="memory_text_ph"></textarea>
+        <textarea id="memoryText" rows="3" maxlength="100000" placeholder="Dodaj nową zapamiętaną informację..." data-i18n-placeholder="memory_text_ph" aria-label="Treść pamięci" data-i18n-aria-label="memory_text_ph"></textarea>
         <div class="memory-counter-row"><span id="memoryCharCount" class="hint">0 / 100 000</span><span id="memoryLongHint" class="hint" role="status"></span></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <input id="memoryTags" placeholder="Tagi (oddzielone przecinkami)" data-i18n-placeholder="memory_tags_ph" style="flex:1;min-width:150px"/>
-          <select id="memoryCategory" style="min-width:140px">
+          <input id="memoryTags" placeholder="Tagi (oddzielone przecinkami)" data-i18n-placeholder="memory_tags_ph" aria-label="Tagi" data-i18n-aria-label="memory_tags_ph" style="flex:1;min-width:150px"/>
+          <select id="memoryCategory" aria-label="Kategoria pamięci" data-i18n-aria-label="memory_category_aria" style="min-width:140px">
             <option value="knowledge" data-i18n="memory_cat_knowledge">🧠 Wiedza</option>
             <option value="user" data-i18n="memory_cat_user">👤 Użytkownik</option>
             <option value="project" data-i18n="memory_cat_project_sg">📁 Projekt</option>
             <option value="episodic" data-i18n="memory_cat_episodic">📚 Lekcje</option>
           </select>
-          <input id="memoryProject" placeholder="Nazwa projektu (opcjonalnie)" data-i18n-placeholder="memory_project_ph" style="flex:1;min-width:150px"/>
+          <input id="memoryProject" placeholder="Nazwa projektu (opcjonalnie)" data-i18n-placeholder="memory_project_ph" aria-label="Nazwa projektu" data-i18n-aria-label="memory_project_ph" style="flex:1;min-width:150px"/>
+        </div>
+        <div class="memory-form-meta">
+          <div class="memory-meta-field">
+            <label for="memoryConfidence" data-i18n="memory_confidence_label">Pewność (0–1)</label>
+            <input id="memoryConfidence" type="number" min="0" max="1" step="0.05" placeholder="np. 0.9" data-i18n-placeholder="memory_confidence_ph"/>
+          </div>
+          <div class="memory-meta-field">
+            <label for="memoryTtlHours" data-i18n="memory_ttl_label">TTL (godz.)</label>
+            <input id="memoryTtlHours" type="number" min="0.1" step="1" placeholder="np. 24" data-i18n-placeholder="memory_ttl_ph"/>
+          </div>
+          <label class="memory-pin-toggle" for="memoryPinned">
+            <input id="memoryPinned" type="checkbox"/>
+            <span data-i18n="memory_pinned_label">Przypięty wpis</span>
+          </label>
         </div>
         <button id="memorySave" class="primary" type="button" data-i18n="memory_save">Zapisz pamięć</button>
       </div>
-      <div class="memory-toolbar"><input id="memorySearch" placeholder="Szukaj w pamięci..." data-i18n-placeholder="memory_search_ph"/><button id="memoryRefresh" type="button" data-i18n="memory_refresh">Odśwież</button></div>
+      <div class="memory-toolbar">
+        <input id="memorySearch" type="search" placeholder="Szukaj w pamięci..." data-i18n-placeholder="memory_search_ph" aria-label="Szukaj w pamięci" data-i18n-aria-label="memory_search_aria"/>
+        <button id="memoryRefresh" type="button" data-i18n="memory_refresh">Odśwież</button>
+        <div class="memory-toolbar-extra">
+          <input id="memoryProjectFilter" type="text" placeholder="Filtruj po projekcie..." data-i18n-placeholder="memory_project_filter_ph" aria-label="Filtr projektu" data-i18n-aria-label="memory_project_filter_aria"/>
+          <select id="memoryStatusFilter" aria-label="Filtr statusu pamięci" data-i18n-aria-label="memory_status_filter_aria">
+            <option value="active" data-i18n="memory_status_active">Aktywne</option>
+            <option value="all" data-i18n="memory_status_all">Wszystkie (z zastąpionymi i wygasłymi)</option>
+            <option value="superseded" data-i18n="memory_status_superseded">Zastąpione</option>
+            <option value="expired" data-i18n="memory_status_expired">Wygasłe</option>
+          </select>
+        </div>
+      </div>
       <div id="memoryList" class="memory-list"><div class="hint" data-i18n="memory_loading_short">Ładowanie...</div></div>
+      <section id="memoryTraceSection" class="memory-trace-section" aria-labelledby="memoryTraceSummary">
+        <details id="memoryTraceDetails" open>
+          <summary id="memoryTraceSummary" data-i18n="memory_trace_title">Dlaczego wpis trafił do kontekstu (memory-trace)</summary>
+          <div class="memory-trace-head">
+            <span id="memoryTraceLimitHint" class="hint"></span>
+            <button id="memoryTraceRefreshBtn" type="button" class="small" data-i18n="memory_trace_refresh">Odśwież trace</button>
+          </div>
+          <div id="memoryTraceBody"><div class="hint" data-i18n="memory_trace_no_session">Brak aktywnej sesji — wyślij wiadomość, aby zobaczyć memory-trace.</div></div>
+        </details>
+      </section>
     </div>
     <div id="tab-app" class="modal-tab-panel">
       <h3 data-i18n="app_section_title">Aplikacja</h3>
