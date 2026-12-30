@@ -49,7 +49,11 @@ from app.self_healing import (
     format_retry_status,
     record_macro_activity,
 )
-from app.memory_context import select_relevant_memories, format_memory_context
+from app.memory_context import (
+    select_relevant_memories,
+    select_relevant_memories_with_trace,
+    format_memory_context,
+)
 from app.verification import (
     verify_file_write,
     verify_python_syntax,
@@ -1858,6 +1862,7 @@ class NemoSession:
         # ETAP 2: Tryb dokładny (Plan + Weryfikacja) - domyślnie WYŁĄCZONY
         self.exact_mode: bool = bool(app_settings.get("exact_mode", False))
         self._tool_calls_this_turn: list[dict] = []
+        self.last_memory_trace: list[dict[str, Any]] = []
         self._tool_results_this_turn: list[dict] = []
 
         loaded = False
@@ -3213,15 +3218,15 @@ class NemoSession:
                 except Exception: pass
             self.messages.append(user_message)
         
-        # --- Auto-context loading from 4-category memory (ETAP 2) ---
+        # --- Auto-context loading from local SQLite FTS5 memory ---
         try:
-            # Try to extract project name from session or memory
             current_project = getattr(self, "current_project", "") or ""
-            relevant_memories = select_relevant_memories(
+            relevant_memories, memory_trace = select_relevant_memories_with_trace(
                 self.root, user_text, current_project=current_project,
                 max_entries=5, max_total_chars=700
             )
-            # Replace prior memory injections: memory is durable in data/memory.json,
+            self.last_memory_trace = memory_trace
+            # Replace prior memory injections: memory is durable in data/memory.sqlite3,
             # so keeping repeated system copies in the transcript only wastes tokens.
             memory_context = format_memory_context(relevant_memories) if relevant_memories else ''
             existing_memory = next((m for m in self.messages if getattr(m,"role",None) and getattr(m.role,"value",str(m.role))=="system" and "=== KONTEKST PAMIĘCI" in str(getattr(m,"content","") or "")),None)
@@ -3231,7 +3236,7 @@ class NemoSession:
                 if memory_context:
                     self.messages.append(Message.system(memory_context))
         except Exception:
-            pass
+            self.last_memory_trace = []
         try:
             date_note = f"Dzisiejsza data: {time.strftime('%Y-%m-%d')}."
             existing_date = next((m for m in self.messages if getattr(getattr(m, "role", None), "value", str(getattr(m, "role", ""))) == "system" and str(getattr(m, "content", "") or "").startswith("Dzisiejsza data:")), None)

@@ -150,7 +150,12 @@ class LearningStore:
    def profile_allowed(rule):
     scope=scope_text(rule)
     rule_text=str(rule.get("rule") or "").casefold()
-    if "data/memory.json" in rule_text or "memory.json" in scope:
+    if (
+        "data/memory.json" in rule_text
+        or "memory.json" in scope
+        or "data/memory.sqlite3" in rule_text
+        or "memory.sqlite3" in scope
+    ):
      return False
     if scope in global_terms:
      return True

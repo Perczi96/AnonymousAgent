@@ -229,20 +229,14 @@ def _migrate_memory_entry(entry: dict) -> dict:
     return entry
 
 def _load_memory_with_migration(root: Path) -> list[dict]:
-    """Wczytuje pamięć z migracją starych wpisów."""
-    from app.storage_safety import safe_load_json
+    """Compatibility loader backed by SQLite MemoryStore (active, unexpired entries)."""
+    from app.memory_store import MemoryStore
 
-    p = root / "data" / "memory.json"
-    d = safe_load_json(p, list, validator=lambda x: isinstance(x, list))
-    if not isinstance(d, list):
-        return []
-    needs_save = any(isinstance(e, dict) and "category" not in e for e in d)
-    migrated = [_migrate_memory_entry(entry) for entry in d if isinstance(entry, dict)]
-    if needs_save:
-        _save_memory(root, migrated)
-    return migrated
+    return MemoryStore(root).list_entries(status="active", limit=500)
+
 
 def _save_memory(root: Path, rows: list[dict]) -> None:
+    """Legacy helper retained only for backwards compatibility; use MemoryStore directly."""
     from app.storage_safety import atomic_write_json
 
     p = root / "data" / "memory.json"
@@ -266,67 +260,85 @@ class MemoryTool(BaseTool):
         'required': ['action']
     }
     root: Path
-    
-    def _load(self):
-        return _load_memory_with_migration(self.root)
-    
-    def _save(self, rows):
-        _save_memory(self.root, rows)
-    
+
+    def _store(self):
+        from app.memory_store import MemoryStore
+
+        return MemoryStore(self.root)
+
     async def execute(self, action='list', text='', tags=None, id='', limit=20, category='', project='', **_):
-        rows = self._load()
-        
-        if action == 'save':
-            if not text.strip():
-                return ToolResult.fail('Podaj treść pamięci.')
-            if len(text.strip()) > 1000:
-                return ToolResult.fail(f"Pojedynczy wpis pamięci może mieć maksymalnie 1000 znaków (otrzymano {len(text.strip())}). Dłuższe notatki i artefakty zadania zapisz narzędziem files.")
-            cat = category.strip().lower() if category else "knowledge"
-            if cat not in VALID_MEMORY_CATEGORIES:
-                cat = "knowledge"
-            rec = {
-                'id': uuid.uuid4().hex[:12],
-                'text': text.strip(),
-                'tags': [str(t)[:40] for t in (tags or [])[:20]],
-                'category': cat,
-                'project': project.strip() if project else "",
-                'created_at': time.time(),
-            }
-            rows.append(rec)
-            self._save(rows)
-            return ToolResult(output=f"Zapisano pamięć [{CATEGORY_LABELS.get(cat, cat)}] {rec['id']}")
-        
-        # Filtruj po kategorii jeśli podano
-        if category:
-            cat = category.strip().lower()
-            if cat in VALID_MEMORY_CATEGORIES:
-                rows = [r for r in rows if r.get("category") == cat]
-        
-        # Filtruj po projekcie jeśli podano
-        if project:
-            rows = [r for r in rows if r.get("project") == project.strip()]
-        
-        if action == 'list':
-            return ToolResult(output=json.dumps(rows[-max(1, min(int(limit), 100)):], ensure_ascii=False, indent=2))
-        
-        if action == 'search':
-            q = text.strip().lower()
-            if q:
-                res = [r for r in rows if q in r.get('text', '').lower() or any(q in t.lower() for t in r.get('tags', []))]
-            else:
-                res = rows
-            return ToolResult(output=json.dumps(res[-max(1, min(int(limit), 100)):], ensure_ascii=False, indent=2))
-        
-        if action == 'delete':
-            if not id:
-                return ToolResult.fail('delete wymaga id.')
-            new = [r for r in rows if r.get('id') != id]
-            if len(new) == len(rows):
-                return ToolResult.fail('Nie znaleziono id.')
-            self._save(new)
-            return ToolResult(output='Usunięto rekord pamięci ' + id)
-        
-        return ToolResult.fail('Nieznana akcja.')
+        from app.memory_store import (
+            MAX_TOOL_TAG_LEN,
+            MAX_TOOL_TAGS,
+            MAX_TOOL_TEXT_LEN,
+            MemoryStoreError,
+            normalize_category_lossy,
+        )
+
+        store = self._store()
+        try:
+            if action == 'save':
+                cleaned = str(text or '').strip()
+                if not cleaned:
+                    return ToolResult.fail('Podaj treść pamięci.')
+                if len(cleaned) > MAX_TOOL_TEXT_LEN:
+                    return ToolResult.fail(
+                        f"Pojedynczy wpis pamięci może mieć maksymalnie 1000 znaków (otrzymano {len(cleaned)}). Dłuższe notatki i artefakty zadania zapisz narzędziem files."
+                    )
+                cat = normalize_category_lossy(category)
+                rec = store.add_entry(
+                    text=cleaned,
+                    category=cat,
+                    project=str(project or '').strip(),
+                    tags=tags or [],
+                    source='tool_memory',
+                    max_text_len=MAX_TOOL_TEXT_LEN,
+                    max_tags=MAX_TOOL_TAGS,
+                    max_tag_len=MAX_TOOL_TAG_LEN,
+                )
+                return ToolResult(output=f"Zapisano pamięć [{CATEGORY_LABELS.get(cat, cat)}] {rec['id']}")
+
+            cat_filter = None
+            if category:
+                raw_cat = str(category).strip().lower()
+                if raw_cat in VALID_MEMORY_CATEGORIES:
+                    cat_filter = raw_cat
+            proj_filter = str(project).strip() if project else None
+            try:
+                cap = max(1, min(int(limit), 100))
+            except (TypeError, ValueError):
+                cap = 20
+
+            if action == 'list':
+                rows = store.list_entries(
+                    status='active',
+                    category=cat_filter,
+                    project=proj_filter,
+                    limit=cap,
+                )
+                return ToolResult(output=json.dumps(rows, ensure_ascii=False, indent=2))
+
+            if action == 'search':
+                rows = store.search_entries(
+                    str(text or ''),
+                    status='active',
+                    category=cat_filter,
+                    project=proj_filter,
+                    limit=cap,
+                )
+                return ToolResult(output=json.dumps(rows, ensure_ascii=False, indent=2))
+
+            if action == 'delete':
+                if not id:
+                    return ToolResult.fail('delete wymaga id.')
+                deleted = store.delete_entry(str(id))
+                if not deleted:
+                    return ToolResult.fail('Nie znaleziono id.')
+                return ToolResult(output='Usunięto rekord pamięci ' + str(id))
+
+            return ToolResult.fail('Nieznana akcja.')
+        except MemoryStoreError as exc:
+            return ToolResult.fail(f'memory ({exc.code}): {exc}')
 
 class DownloadFileTool(BaseTool):
     name: str = 'download_file'
