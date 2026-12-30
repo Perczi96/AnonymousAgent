@@ -150,6 +150,9 @@ _PRESERVED_STRUCTURAL_KEYS = frozenset(
         "last_session_id",
         "parent_session_id",
         "source_session_id",
+        "supersedes_id",
+        "superseded_by_id",
+        "source",
         "last_analyzed_session_ids",
         "approved_from_proposal_id",
         "approved_rule_id",
@@ -773,7 +776,6 @@ def export_profile_zip(root: Path | str, *, include_sessions: bool = True) -> tu
     # 2. Other profile JSON files (redacted content).
     for filename, allowed_types in (
         ("learned_rules.json", (dict,)),
-        ("memory.json", (list,)),
         ("presets.json", (list, dict)),
         ("automations.json", (dict,)),
     ):
@@ -783,6 +785,36 @@ def export_profile_zip(root: Path | str, *, include_sessions: bool = True) -> tu
             if parsed is not None and isinstance(parsed, allowed_types):
                 redacted = _redact_content_tree(parsed)
                 payloads[filename] = json.dumps(redacted, ensure_ascii=False, indent=2).encode("utf-8")
+
+    # 2b. Memory source of truth is SQLite (data/memory.sqlite3); serialize into memory.json in ZIP.
+    from app.memory_store import DB_FILENAME as MEMORY_DB_FILENAME, MemoryStore, MemoryStoreError
+
+    mem_db_path = data_dir / MEMORY_DB_FILENAME
+    mem_legacy_path = data_dir / "memory.json"
+    if mem_db_path.is_file() and not mem_db_path.is_symlink():
+        try:
+            mem_records = MemoryStore(root_path).export_all()
+        except MemoryStoreError as exc:
+            raise BackupExportSecurityError(
+                f"Export aborted: memory database is unavailable or corrupt ({exc.code})."
+            ) from exc
+        redacted_mem = _redact_content_tree(mem_records)
+        payloads["memory.json"] = json.dumps(redacted_mem, ensure_ascii=False, indent=2).encode("utf-8")
+    elif mem_legacy_path.is_file() and not mem_legacy_path.is_symlink():
+        mem_store = MemoryStore(root_path)
+        try:
+            mem_records = mem_store.export_all()
+        except MemoryStoreError as exc:
+            raise BackupExportSecurityError(
+                f"Export aborted: failed to migrate legacy memory.json ({exc.code})."
+            ) from exc
+        mig_state = str((mem_store.migration_status or {}).get("state") or "")
+        if mig_state in {"legacy_parse_error", "legacy_invalid_format"}:
+            raise BackupExportSecurityError(
+                f"Export aborted: legacy memory.json is invalid ({mig_state})."
+            )
+        redacted_mem = _redact_content_tree(mem_records)
+        payloads["memory.json"] = json.dumps(redacted_mem, ensure_ascii=False, indent=2).encode("utf-8")
 
     # 3. Optional sessions_index.json + sessions/*.json (redacted content).
     if include_sessions:
@@ -1066,11 +1098,25 @@ def _count_local_items(root: Path) -> dict[str, int]:
         if isinstance(lr, dict) and isinstance(lr.get("rules"), list):
             rules = len(lr["rules"])
     memories = 0
-    mp = data_dir / "memory.json"
-    if mp.is_file():
-        mem = safe_load_json(mp, list, validator=lambda d: isinstance(d, list))
-        if isinstance(mem, list):
-            memories = len(mem)
+    mem_db = data_dir / "memory.sqlite3"
+    if mem_db.is_file() and not mem_db.is_symlink():
+        try:
+            from app.memory_store import MemoryStore, MemoryStoreError
+            try:
+                memories = len(MemoryStore(root).export_all())
+            except MemoryStoreError:
+                memories = 0
+        except Exception:
+            memories = 0
+    else:
+        mp = data_dir / "memory.json"
+        if mp.is_file() and not mp.is_symlink():
+            try:
+                mem = json.loads(mp.read_text(encoding="utf-8"))
+                if isinstance(mem, list):
+                    memories = len([x for x in mem if isinstance(x, dict) and str(x.get("text") or "").strip()])
+            except Exception:
+                memories = 0
     presets = 0
     pp = data_dir / "presets.json"
     if pp.is_file():
@@ -1111,6 +1157,15 @@ def preview_profile_restore(zip_bytes_or_file: bytes | Path | str, root: Path | 
     zip_sha256 = _sha256_bytes(zip_bytes)
     preview_id = secrets.token_urlsafe(24)
 
+    memory_restore_report: dict[str, Any] | None = None
+    if "memory.json" in payloads:
+        from app.memory_store import MemoryValidationError, validate_and_normalize_restore_records
+        try:
+            mem_raw = json.loads(payloads["memory.json"].decode("utf-8"))
+            _, memory_restore_report = validate_and_normalize_restore_records(mem_raw)
+        except (UnicodeDecodeError, json.JSONDecodeError, MemoryValidationError) as exc:
+            raise BackupValidationError("Nieprawidłowy plik memory.json w archiwum backupu.") from exc
+
     staging_dir = _preview_staging_dir(root_path)
     staged_path = staging_dir / f"{preview_id}.zip"
     atomic_write_bytes(staged_path, zip_bytes, mode=0o600, keep_backup=False, fsync_dir=True)
@@ -1129,13 +1184,19 @@ def preview_profile_restore(zip_bytes_or_file: bytes | Path | str, root: Path | 
     to_add: list[str] = []
     to_overwrite: list[str] = []
     for arc_name in sorted(payloads.keys()):
+        if arc_name == "memory.json":
+            if (data_dir / "memory.sqlite3").exists() or (data_dir / "memory.json").exists():
+                to_overwrite.append(arc_name)
+            else:
+                to_add.append(arc_name)
+            continue
         target = data_dir / arc_name
         if target.exists():
             to_overwrite.append(arc_name)
         else:
             to_add.append(arc_name)
 
-    return {
+    resp: dict[str, Any] = {
         "ok": True,
         "preview_id": preview_id,
         "zip_sha256": zip_sha256,
@@ -1162,10 +1223,13 @@ def preview_profile_restore(zip_bytes_or_file: bytes | Path | str, root: Path | 
         "local_secrets_preserved": True,
         "notice": "Lokalne klucze API, tokeny MCP i kod LAN PIN zostaną zachowane podczas przywracania.",
     }
+    if memory_restore_report is not None:
+        resp["memory_restore_report"] = memory_restore_report
+    return resp
 
 
 def _create_internal_pre_restore_backup(root: Path) -> Path:
-    """Create a private 0o600 internal pre-restore snapshot preserving ALL local secrets & PIN."""
+    """Create a private 0o600 internal pre-restore snapshot preserving ALL local secrets, PIN & SQLite memory."""
     bdir = _backups_dir(root)
     stamp = _utc_stamp()
     candidate: Path | None = None
@@ -1184,6 +1248,26 @@ def _create_internal_pre_restore_backup(root: Path) -> Path:
         p = data_dir / fname
         if p.is_file() and not p.is_symlink():
             raw_files[fname] = p.read_bytes()
+
+    # Transactionally consistent snapshot of data/memory.sqlite3 via SQLite online backup API.
+    mem_db = data_dir / "memory.sqlite3"
+    if mem_db.is_file() and not mem_db.is_symlink():
+        from app.memory_store import MemoryStore, MemoryStoreError, cleanup_sqlite_companions
+        tmp_snap = bdir / f".mem-snap-{os.getpid()}-{secrets.token_hex(6)}.sqlite3.tmp"
+        try:
+            MemoryStore(root).create_snapshot_file(tmp_snap)
+            raw_files["memory.sqlite3"] = tmp_snap.read_bytes()
+        except MemoryStoreError:
+            # Fallback to raw bytes only if existing DB is unreadable/corrupt so rollback restores exact prior state.
+            raw_files["memory.sqlite3"] = mem_db.read_bytes()
+        finally:
+            try:
+                if tmp_snap.exists():
+                    tmp_snap.unlink()
+            except OSError:
+                pass
+            cleanup_sqlite_companions(tmp_snap)
+
     for sfile in _safe_session_files(root):
         raw_files[f"sessions/{sfile.name}"] = sfile.read_bytes()
 
@@ -1219,16 +1303,35 @@ def _rotate_internal_pre_restore_backups(backups_dir: Path, keep: int = PRE_REST
 
 def _restore_from_internal_snapshot(root: Path, snapshot_path: Path, written_paths: set[str]) -> None:
     """Restore disk strictly to the pre-restore internal snapshot, removing newly created files."""
+    from app.memory_store import cleanup_sqlite_companions, invalidate_verified_cache
+
     data_dir = root / "data"
     with zipfile.ZipFile(snapshot_path, mode="r") as zf:
         meta = json.loads(zf.read("__internal_manifest__.json").decode("utf-8"))
         original_files = set(meta.get("files") or [])
         for rel in sorted(original_files):
+            if rel == "memory.sqlite3":
+                raw = zf.read(rel)
+                target_db = data_dir / "memory.sqlite3"
+                atomic_write_bytes(target_db, raw, mode=0o600, keep_backup=False, fsync_dir=True)
+                cleanup_sqlite_companions(target_db)
+                invalidate_verified_cache(target_db)
+                continue
             if not _is_safe_archive_path(rel) or rel == "manifest.json":
                 continue
             raw = zf.read(rel)
             atomic_write_bytes(data_dir / rel, raw, mode=0o600, keep_backup=False, fsync_dir=True)
         for rel in sorted(written_paths - original_files):
+            if rel == "memory.sqlite3":
+                target_db = data_dir / "memory.sqlite3"
+                try:
+                    if target_db.exists():
+                        target_db.unlink()
+                except OSError:
+                    pass
+                cleanup_sqlite_companions(target_db)
+                invalidate_verified_cache(target_db)
+                continue
             if not _is_safe_archive_path(rel) or rel == "manifest.json":
                 continue
             target = data_dir / rel
@@ -1463,10 +1566,20 @@ def apply_profile_restore(
 
                 # Step 3: Write all files atomically; rollback disk + RAM on any error.
                 written_paths: set[str] = set()
+                memory_restore_report: dict[str, Any] | None = None
                 try:
                     for arc_name in sorted(parsed_payloads.keys()):
-                        target = data_dir / arc_name
                         obj = parsed_payloads[arc_name]
+                        if arc_name == "memory.json":
+                            from app.memory_store import MemoryStore
+
+                            target_db = data_dir / "memory.sqlite3"
+                            written_paths.add("memory.sqlite3")
+                            if write_file_hook is not None:
+                                write_file_hook(arc_name, target_db, obj)
+                            memory_restore_report = MemoryStore(root_path).rebuild_from_records(obj)
+                            continue
+                        target = data_dir / arc_name
                         written_paths.add(arc_name)
                         if write_file_hook is not None:
                             write_file_hook(arc_name, target, obj)
@@ -1502,7 +1615,7 @@ def apply_profile_restore(
                 if l_lock is not None:
                     l_lock.release()
 
-        return {
+        result: dict[str, Any] = {
             "ok": True,
             "restored_files": len(payloads),
             "counts": _count_items(payloads),
@@ -1510,6 +1623,9 @@ def apply_profile_restore(
             "local_secrets_preserved": True,
             "manifest_created_at": manifest.get("created_at"),
         }
+        if memory_restore_report is not None:
+            result["memory_restore_report"] = memory_restore_report
+        return result
     finally:
         try:
             if staged_path.exists():

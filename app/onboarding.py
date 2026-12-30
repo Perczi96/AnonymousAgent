@@ -520,6 +520,28 @@ def detect_needs_onboarding(root: Path, settings_data: dict[str, Any], settings_
             return False
     except OSError:
         pass
+    # Check SQLite memory store read-only: non-empty or corrupt DB suppresses onboarding;
+    # an empty DB created by app startup does not.
+    mem_db = data_dir / "memory.sqlite3"
+    if mem_db.is_file() and not mem_db.is_symlink():
+        import sqlite3
+        conn = None
+        try:
+            uri = mem_db.resolve().as_uri() + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+            row = conn.execute("SELECT COUNT(*) FROM memories").fetchone()
+            if row and int(row[0]) > 0:
+                return False
+        except Exception:
+            # Treat corrupt/incomplete/unreadable DB cautiously as existing user data.
+            return False
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
     for fname in ("sessions_index.json", "learned_rules.json", "memory.json", "automations.json"):
         fp = data_dir / fname
         if fp.is_file():

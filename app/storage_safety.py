@@ -18,6 +18,21 @@ _LOGGER = logging.getLogger("nemo.storage_safety")
 _HEALTH_LOCK = threading.Lock()
 _RECOVERED_COUNT = 0
 _WARNING_COUNT = 0
+_MEMORY_STORE_STATE = "ok"
+_MEMORY_QUARANTINE_COUNT = 0
+_MEMORY_LAST_REASON: str | None = None
+_MEMORY_SEEN_WARNING_KEYS: set[str] = set()
+
+_VALID_MEMORY_STORE_STATES = frozenset({"ok", "corrupt", "quarantined", "schema_incomplete"})
+_SAFE_MEMORY_REASONS = frozenset({
+    "corrupt_db",
+    "schema_incomplete",
+    "unsupported_schema_version",
+    "quarantine_failed",
+    "legacy_skipped_nonempty_db",
+    "legacy_parse_error",
+    "legacy_invalid_format",
+})
 
 ValidatorFn = Callable[[Any], bool]
 
@@ -38,12 +53,54 @@ def _record_warning() -> None:
         _WARNING_COUNT += 1
 
 
+def record_memory_store_health(
+    state: str,
+    *,
+    reason: str | None = None,
+    quarantined: bool = False,
+    warning: bool = True,
+    dedup_key: str | None = None,
+) -> None:
+    """Record safe, path-free health state for the SQLite memory store."""
+    global _MEMORY_STORE_STATE, _MEMORY_QUARANTINE_COUNT, _MEMORY_LAST_REASON, _WARNING_COUNT
+    safe_state = state if state in _VALID_MEMORY_STORE_STATES else "corrupt"
+    safe_reason = reason if (reason is not None and reason in _SAFE_MEMORY_REASONS) else (
+        None if safe_state == "ok" else "corrupt_db"
+    )
+    with _HEALTH_LOCK:
+        _MEMORY_STORE_STATE = safe_state
+        if quarantined:
+            _MEMORY_QUARANTINE_COUNT += 1
+        if safe_reason is not None:
+            _MEMORY_LAST_REASON = safe_reason
+        if warning and safe_state != "ok":
+            if dedup_key is not None:
+                if dedup_key in _MEMORY_SEEN_WARNING_KEYS:
+                    return
+                _MEMORY_SEEN_WARNING_KEYS.add(dedup_key)
+            _WARNING_COUNT += 1
+
+
+def get_memory_storage_health() -> dict[str, Any]:
+    """Return path-free SQLite memory store health summary."""
+    with _HEALTH_LOCK:
+        return {
+            "memory_store": _MEMORY_STORE_STATE,
+            "quarantine_count": int(_MEMORY_QUARANTINE_COUNT),
+            "last_reason": _MEMORY_LAST_REASON,
+        }
+
+
 def reset_storage_health() -> None:
     """Reset aggregated in-memory storage health counters (intended for tests)."""
-    global _RECOVERED_COUNT, _WARNING_COUNT
+    global _RECOVERED_COUNT, _WARNING_COUNT, _MEMORY_STORE_STATE, _MEMORY_QUARANTINE_COUNT, _MEMORY_LAST_REASON
     with _HEALTH_LOCK:
         _RECOVERED_COUNT = 0
         _WARNING_COUNT = 0
+        _MEMORY_STORE_STATE = "ok"
+        _MEMORY_QUARANTINE_COUNT = 0
+        _MEMORY_LAST_REASON = None
+        _MEMORY_SEEN_WARNING_KEYS.clear()
 
 
 def get_storage_health() -> dict[str, Any]:
@@ -51,17 +108,25 @@ def get_storage_health() -> dict[str, Any]:
     with _HEALTH_LOCK:
         recovered = int(_RECOVERED_COUNT)
         warnings = int(_WARNING_COUNT)
-    if warnings > 0:
+        mem_state = _MEMORY_STORE_STATE
+        mem_q_count = int(_MEMORY_QUARANTINE_COUNT)
+        mem_reason = _MEMORY_LAST_REASON
+    if warnings > 0 or mem_state != "ok":
         status = "storage_warning"
     elif recovered > 0:
         status = "storage_recovered"
     else:
         status = "storage_ok"
-    return {
+    summary: dict[str, Any] = {
         "status": status,
         "recovered_count": recovered,
         "warning_count": warnings,
     }
+    if mem_state != "ok" or mem_q_count > 0 or mem_reason is not None:
+        summary["memory_store"] = mem_state
+        summary["memory_quarantine_count"] = mem_q_count
+        summary["memory_last_reason"] = mem_reason
+    return summary
 
 
 def backup_path_for(path: Path | str) -> Path:
