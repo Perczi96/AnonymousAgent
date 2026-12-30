@@ -361,10 +361,10 @@ def test_onboarding_ui_accessibility_i18n_and_key_safety():
     sw = (root / "app/static/nemo-sw.js").read_text(encoding="utf-8")
     pal = (root / "app/static/nemo_command_palette.js").read_text(encoding="utf-8")
 
-    # Active SW cache bumped to r55.
-    assert "const CACHE='nemo-shell-v1.5.2-r55';" in sw
+    # Active SW cache bumped to r56.
+    assert "const CACHE='nemo-shell-v1.5.2-r56';" in sw
     assert "nemo-shell-v1.5.2-r53" in sw  # retained previous-active cache marker
-    assert "20261230-v1.5.2-r55" in html and "20261230-v1.5.2-r55" in sw
+    assert "20261230-v1.5.2-r56" in html and "20261230-v1.5.2-r56" in sw
 
     # Accessible modal structure + restart button + command palette entry.
     assert 'id="nemoOnboardingModal"' in html

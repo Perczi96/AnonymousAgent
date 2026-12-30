@@ -91,14 +91,14 @@ def test_frontend_dynamic_selectors_and_i18n_are_present_and_not_hard_reset():
         assert i18n.count(key + ":") == 2
 
 
-def test_service_worker_cache_r55_and_version_unchanged():
+def test_service_worker_cache_r56_and_version_unchanged():
     root = Path(__file__).resolve().parents[1]
     cache = (root / "app/static/nemo-sw.js").read_text(encoding="utf-8")
     ui = (root / "app/ui.html").read_text(encoding="utf-8")
-    assert "const CACHE='nemo-shell-v1.5.2-r55'" in cache
-    for revision in range(41, 54):
+    assert "const CACHE='nemo-shell-v1.5.2-r56'" in cache
+    for revision in range(41, 56):
         assert f"r{revision}" in cache
-    assert "20261230-v1.5.2-r55" in ui
+    assert "20261230-v1.5.2-r56" in ui
     assert (root / "VERSION").read_text().strip() == "1.5.2"
 
 
