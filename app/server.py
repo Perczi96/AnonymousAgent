@@ -1675,69 +1675,260 @@ def create_app() -> FastAPI:
         return {"ok": True, "settings": out, "thinking_level": thinking_result["effective_level"], "thinking_capabilities": thinking_caps, "thinking_level_coerced": thinking_result["coerced"]}
 
     @app.get("/api/memory")
-    async def memory_list(q: str | None = None, category: str | None = None):
-        from app.storage_safety import safe_load_json
+    async def memory_list(
+        q: str | None = None,
+        category: str | None = None,
+        status: str | None = None,
+        source: str | None = None,
+        project: str | None = None,
+        limit: int = 200,
+    ):
+        from app.memory_store import (
+            MemoryCorruptionError,
+            MemoryStore,
+            MemoryValidationError,
+        )
 
-        path=ROOT / "data" / "memory.json"
-        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
-        if not isinstance(items,list):items=[]
-        query=(q or "").strip().lower()
-        cat = (category or "").strip().lower()
-        valid_cats = {"user", "project", "episodic", "knowledge"}
-        if cat and cat in valid_cats:
-            items=[x for x in items if (x.get("category") or "knowledge") == cat]
-        if query:
-            items=[x for x in items if query in str(x.get("text","")).lower() or any(query in str(t).lower() for t in (x.get("tags") or []) or query in str(x.get("project") or "").lower())]
-        return {"items":items[-200:]}
+        store = MemoryStore(ROOT)
+        st = (status or "active").strip().lower()
+        cat_arg = (category or "").strip().lower() or None
+        src_arg = (source or "").strip().lower() or None
+        proj_arg = (project or "").strip() or None
+        try:
+            cap = max(1, min(int(limit), 500))
+        except (TypeError, ValueError):
+            cap = 200
+        try:
+            query = (q or "").strip()
+            if query:
+                items = store.search_entries(
+                    query,
+                    status=st,
+                    source=src_arg,
+                    category=cat_arg,
+                    project=proj_arg,
+                    limit=cap,
+                )
+            else:
+                items = store.list_entries(
+                    status=st,
+                    source=src_arg,
+                    category=cat_arg,
+                    project=proj_arg,
+                    limit=cap,
+                )
+            return {"items": items}
+        except MemoryValidationError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=400)
+        except MemoryCorruptionError:
+            return JSONResponse({"ok": False, "error": "memory_store_corrupt"}, status_code=503)
 
     @app.post("/api/memory")
     async def memory_save(req: Request):
-        from app.storage_safety import atomic_write_json, safe_load_json
+        if _is_restore_in_progress():
+            return _restore_busy_response()
+        from app.memory_store import (
+            MAX_API_TAG_LEN,
+            MAX_API_TAGS,
+            MAX_API_TEXT_LEN,
+            PUBLIC_API_MEMORY_SOURCES,
+            MemoryConflictError,
+            MemoryCorruptionError,
+            MemoryNotFoundError,
+            MemoryStore,
+            MemoryValidationError,
+            normalize_category_lossy,
+        )
 
-        body=await req.json();text=(body.get("text") or "").strip()
-        if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
-        if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
-        path=ROOT / "data" / "memory.json";path.parent.mkdir(parents=True,exist_ok=True)
-        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
-        if not isinstance(items,list):items=[]
-        import uuid,time
-        cat = (body.get("category") or "knowledge").strip().lower()
-        if cat not in {"user", "project", "episodic", "knowledge"}:
-            cat = "knowledge"
-        project = (body.get("project") or "").strip()
-        rec={"id":uuid.uuid4().hex[:12],"text":text[:100000],"tags":[str(t)[:60] for t in (body.get("tags") or [])[:30]],"category":cat,"project":project,"created_at":time.time()}
-        items.append(rec)
-        atomic_write_json(path, items, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
-        return {"ok":True,"item":rec}
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+
+        raw_text = body.get("text") if body.get("text") is not None else body.get("content")
+        text = str(raw_text or "").strip()
+        if not text:
+            return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
+        if len(text) > MAX_API_TEXT_LEN:
+            return JSONResponse({"ok": False, "error": "limit_exceeded", "limit": MAX_API_TEXT_LEN}, status_code=413)
+
+        cat = normalize_category_lossy(body.get("category") or "knowledge")
+        project = str(body.get("project") or "").strip()
+        if "source" not in body or body.get("source") is None:
+            source = "user_explicit"
+        elif isinstance(body.get("source"), str) and body["source"].strip().lower() in PUBLIC_API_MEMORY_SOURCES:
+            source = body["source"].strip().lower()
+        else:
+            return JSONResponse({"ok": False, "error": "invalid_source"}, status_code=400)
+
+        kwargs: dict[str, Any] = {
+            "text": text,
+            "category": cat,
+            "project": project,
+            "tags": body.get("tags") if "tags" in body else [],
+            "source": source,
+            "source_session_id": body.get("source_session_id"),
+            "supersedes_id": body.get("supersedes_id"),
+            "pinned": bool(body.get("pinned", False)) if isinstance(body.get("pinned", False), bool) else body.get("pinned"),
+            "max_text_len": MAX_API_TEXT_LEN,
+            "max_tags": MAX_API_TAGS,
+            "max_tag_len": MAX_API_TAG_LEN,
+        }
+        if "confidence" in body:
+            kwargs["confidence"] = body.get("confidence")
+        if "expires_at" in body:
+            kwargs["expires_at"] = body.get("expires_at")
+        if "ttl_hours" in body:
+            kwargs["ttl_hours"] = body.get("ttl_hours")
+
+        store = MemoryStore(ROOT)
+        try:
+            rec = store.add_entry(**kwargs)
+            return {"ok": True, "item": rec}
+        except MemoryValidationError as exc:
+            status_code = 413 if exc.code == "limit_exceeded" else 400
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=status_code)
+        except MemoryNotFoundError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=404)
+        except MemoryConflictError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=409)
+        except MemoryCorruptionError:
+            return JSONResponse({"ok": False, "error": "memory_store_corrupt"}, status_code=503)
 
     @app.put("/api/memory/{memory_id}")
     async def memory_update(memory_id: str, req: Request):
-        from app.storage_safety import atomic_write_json, safe_load_json
+        if _is_restore_in_progress():
+            return _restore_busy_response()
+        from app.memory_store import (
+            MAX_API_TEXT_LEN,
+            MemoryConflictError,
+            MemoryCorruptionError,
+            MemoryNotFoundError,
+            MemoryStore,
+            MemoryValidationError,
+        )
 
-        body=await req.json();text=(body.get("text") or "").strip()
-        if not text:return JSONResponse({"ok":False,"error":"empty"},status_code=400)
-        if len(text)>100000:return JSONResponse({"ok":False,"error":"limit_exceeded","limit":100000},status_code=413)
-        path=ROOT / "data" / "memory.json"
-        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
-        if not isinstance(items,list):items=[]
-        import time
-        rec=next((x for x in items if str(x.get("id"))==memory_id),None)
-        if rec is None:return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-        rec["text"]=text;rec["updated_at"]=time.time()
-        atomic_write_json(path, items, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
-        return {"ok":True,"item":rec}
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+
+        raw_text = body.get("text") if body.get("text") is not None else body.get("content")
+        text = str(raw_text or "").strip()
+        if not text:
+            return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
+        if len(text) > MAX_API_TEXT_LEN:
+            return JSONResponse({"ok": False, "error": "limit_exceeded", "limit": MAX_API_TEXT_LEN}, status_code=413)
+
+        store = MemoryStore(ROOT)
+        try:
+            rec = store.update_entry(memory_id, text=text, max_text_len=MAX_API_TEXT_LEN)
+            return {"ok": True, "item": rec}
+        except MemoryNotFoundError:
+            return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+        except MemoryConflictError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=409)
+        except MemoryValidationError as exc:
+            status_code = 413 if exc.code == "limit_exceeded" else 400
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=status_code)
+        except MemoryCorruptionError:
+            return JSONResponse({"ok": False, "error": "memory_store_corrupt"}, status_code=503)
+
+    @app.patch("/api/memory/{memory_id}")
+    async def memory_patch(memory_id: str, req: Request):
+        if _is_restore_in_progress():
+            return _restore_busy_response()
+        from app.memory_store import (
+            MAX_API_TAG_LEN,
+            MAX_API_TAGS,
+            MAX_API_TEXT_LEN,
+            PUBLIC_API_MEMORY_SOURCES,
+            MemoryConflictError,
+            MemoryCorruptionError,
+            MemoryNotFoundError,
+            MemoryStore,
+            MemoryValidationError,
+            normalize_category_lossy,
+        )
+
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_json"}, status_code=400)
+
+        updates: dict[str, Any] = {}
+        if "text" in body or "content" in body:
+            raw_text = body.get("text") if "text" in body else body.get("content")
+            text = str(raw_text or "").strip()
+            if not text:
+                return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
+            if len(text) > MAX_API_TEXT_LEN:
+                return JSONResponse({"ok": False, "error": "limit_exceeded", "limit": MAX_API_TEXT_LEN}, status_code=413)
+            updates["text"] = text
+        if "category" in body:
+            updates["category"] = normalize_category_lossy(body.get("category"))
+        if "project" in body:
+            updates["project"] = str(body.get("project") or "").strip()
+        if "tags" in body:
+            updates["tags"] = body.get("tags")
+        if "source" in body:
+            raw_src = body.get("source")
+            if isinstance(raw_src, str) and raw_src.strip().lower() in PUBLIC_API_MEMORY_SOURCES:
+                updates["source"] = raw_src.strip().lower()
+            else:
+                return JSONResponse({"ok": False, "error": "invalid_source"}, status_code=400)
+        if "source_session_id" in body:
+            updates["source_session_id"] = body.get("source_session_id")
+        if "confidence" in body:
+            updates["confidence"] = body.get("confidence")
+        if "expires_at" in body:
+            updates["expires_at"] = body.get("expires_at")
+        if "ttl_hours" in body:
+            updates["ttl_hours"] = body.get("ttl_hours")
+        if "supersedes_id" in body:
+            updates["supersedes_id"] = body.get("supersedes_id")
+        if "pinned" in body:
+            updates["pinned"] = body.get("pinned")
+
+        store = MemoryStore(ROOT)
+        try:
+            rec = store.update_entry(
+                memory_id,
+                max_text_len=MAX_API_TEXT_LEN,
+                max_tags=MAX_API_TAGS,
+                max_tag_len=MAX_API_TAG_LEN,
+                **updates,
+            )
+            return {"ok": True, "item": rec}
+        except MemoryNotFoundError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=404)
+        except MemoryConflictError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=409)
+        except MemoryValidationError as exc:
+            status_code = 413 if exc.code == "limit_exceeded" else 400
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=status_code)
+        except MemoryCorruptionError:
+            return JSONResponse({"ok": False, "error": "memory_store_corrupt"}, status_code=503)
 
     @app.delete("/api/memory/{memory_id}")
     async def memory_delete(memory_id: str):
-        from app.storage_safety import atomic_write_json, safe_load_json
+        if _is_restore_in_progress():
+            return _restore_busy_response()
+        from app.memory_store import MemoryCorruptionError, MemoryStore
 
-        path=ROOT / "data" / "memory.json"
-        items=safe_load_json(path, list, validator=lambda d: isinstance(d, list))
-        if not isinstance(items,list):items=[]
-        new=[x for x in items if str(x.get("id"))!=memory_id]
-        if len(new)==len(items):return JSONResponse({"ok":False,"error":"not_found"},status_code=404)
-        atomic_write_json(path, new, mode=0o600, keep_backup=True, fsync_dir=True, validator=lambda d: isinstance(d, list))
-        return {"ok":True}
+        store = MemoryStore(ROOT)
+        try:
+            if not store.delete_entry(memory_id):
+                return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+            return {"ok": True}
+        except MemoryCorruptionError:
+            return JSONResponse({"ok": False, "error": "memory_store_corrupt"}, status_code=503)
 
     @app.get("/api/learning")
     async def get_learning():
@@ -1980,6 +2171,18 @@ def create_app() -> FastAPI:
         _, sess = get_or_create_session(session_id)
         return {"ok": True, "active_skills": copy.deepcopy(getattr(sess, "active_skills", []) or []),
                 "warnings": list(getattr(sess, "skill_warnings", []) or [])}
+
+    @app.get("/api/sessions/{session_id}/memory-trace")
+    async def get_session_memory_trace(session_id: str):
+        with SESSION_LOCK:
+            sess = SESSIONS.get(session_id)
+        if sess is None:
+            data = session_persist.load_session_data(ROOT, session_id)
+            if not data:
+                return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+            return {"ok": True, "session_id": session_id, "items": []}
+        trace = copy.deepcopy(getattr(sess, "last_memory_trace", []) or [])
+        return {"ok": True, "session_id": session_id, "items": trace}
 
     async def _disable_session_skills(session_id: str, names: list[str] | None = None):
         active = ACTIVE_CHATS.get(session_id)
