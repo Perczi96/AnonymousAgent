@@ -95,10 +95,10 @@ def test_service_worker_cache_r56_and_version_unchanged():
     root = Path(__file__).resolve().parents[1]
     cache = (root / "app/static/nemo-sw.js").read_text(encoding="utf-8")
     ui = (root / "app/ui.html").read_text(encoding="utf-8")
-    assert "const CACHE='nemo-shell-v1.5.2-r56'" in cache
-    for revision in range(41, 56):
+    assert "const CACHE='nemo-shell-v1.5.2-r57'" in cache
+    for revision in range(41, 57):
         assert f"r{revision}" in cache
-    assert "20261230-v1.5.2-r56" in ui
+    assert "20261230-v1.5.2-r57" in ui
     assert (root / "VERSION").read_text().strip() == "1.5.2"
 
 

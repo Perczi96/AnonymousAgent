@@ -134,14 +134,15 @@ def test_memory_ui_cache_r56_version_and_kv_cache_frozen(tmp_path):
     assert version == "1.5.2"
 
     sw = (REPO_ROOT / "app" / "static" / "nemo-sw.js").read_text(encoding="utf-8")
-    assert "const CACHE='nemo-shell-v1.5.2-r56';" in sw
+    assert "const CACHE='nemo-shell-v1.5.2-r57';" in sw
+    assert "nemo-shell-v1.5.2-r56" in sw  # retained historical marker
     assert "nemo-shell-v1.5.2-r55" in sw  # retained historical marker
-    assert "?v=20261230-v1.5.2-r55" not in sw
-    assert sw.count("?v=20261230-v1.5.2-r56") == 8
+    assert "?v=20261230-v1.5.2-r56" not in sw
+    assert sw.count("?v=20261230-v1.5.2-r57") == 8
 
     ui = (REPO_ROOT / "app" / "ui.html").read_text(encoding="utf-8")
-    assert "?v=20261230-v1.5.2-r55" not in ui
-    assert ui.count("?v=20261230-v1.5.2-r56") == 8
+    assert "?v=20261230-v1.5.2-r56" not in ui
+    assert ui.count("?v=20261230-v1.5.2-r57") == 8
 
     # CSS stays theme-variable driven with zero backdrop-filter
     css = (REPO_ROOT / "app" / "static" / "nemo_addons.css").read_text(encoding="utf-8")
@@ -246,11 +247,11 @@ def test_memory_ui_api_contract_and_error_shapes(tmp_path, monkeypatch):
     assert len(r_tr_live.json()["items"]) == 1
     assert r_tr_live.json()["items"][0]["reason_code"] == "fts_exact"
 
-    # Ensure UI serves updated r56 html
+    # Ensure UI serves updated r57 html
     r_ui = client.get("/")
     assert r_ui.status_code == 200
     assert "memoryTraceSection" in r_ui.text
-    assert "?v=20261230-v1.5.2-r56" in r_ui.text
+    assert "?v=20261230-v1.5.2-r57" in r_ui.text
 
 
 # ---------------------------------------------------------------------------

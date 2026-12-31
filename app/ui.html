@@ -156,7 +156,7 @@
   <!-- legacy asset query: 20261212-r14 -->
   <!-- Legacy regression marker only: nemo_command_palette.js?v=20261215-spatial-command-palette-r26; active asset query is r33. -->
   <!-- Retired tested cache references (kept for compatibility audits): "/static/nemo_addons.css?v=20261220-nuclei-learning-r32" "/static/nemo_addons.js?v=20261220-nuclei-learning-r32" -->
-  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261230-v1.5.2-r56">
+  <link rel="stylesheet" href="/static/nemo_addons.css?v=20261230-v1.5.2-r57">
 </head>
 <body>
 <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop"></div>
@@ -341,7 +341,7 @@
       </div>
     </div>
     <div class="composer">
-      <div id="resumeBar" class="resume-bar" hidden style="display:none"><span id="resumeText" data-i18n="resume_interrupted">Zadanie przerwane</span><button id="resumeBtn" type="button" data-i18n="resume_continue">▶ Kontynuuj</button><button id="resumeHideBtn" type="button" aria-label="Ukryj" data-i18n-aria-label="resume_hide">×</button></div>
+      <div id="resumeBar" class="resume-bar" role="region" aria-label="Baner wznawiania przerwanego zadania" data-i18n-aria-label="resume_banner_aria" hidden style="display:none"><div class="resume-header"><div class="resume-title-wrap"><span id="resumeText" class="resume-title" data-i18n="resume_interrupted">Zadanie przerwane</span><span id="resumeMeta" class="resume-meta" hidden></span></div><button id="resumeHideBtn" class="resume-hide-btn" type="button" aria-label="Ukryj" data-i18n-aria-label="resume_hide">×</button></div><div id="resumeNotice" class="resume-notice" role="status" aria-live="polite" hidden></div><div id="resumeWarning" class="resume-unknown-warning" role="alert" hidden></div><div id="resumeSummaryRow" class="resume-summary-row" hidden><div id="resumeCounts" class="resume-counts"></div><button id="resumeStepsToggle" class="resume-steps-toggle" type="button" aria-expanded="false" aria-controls="resumeStepsList" hidden></button></div><div id="resumeStepsList" class="resume-steps-list" hidden></div><div class="resume-actions"><button id="resumeBtn" class="resume-btn-verify" type="button" data-i18n="resume_continue">▶ Kontynuuj</button><button id="resumeRepeatBtn" class="resume-btn-repeat" type="button" data-i18n="resume_repeat_btn" hidden>↻ Powtórz nieznane kroki</button><button id="resumeDiscardBtn" class="resume-btn-discard" type="button" data-i18n="resume_discard_btn" hidden>Odrzuć zadanie</button></div></div>
       <div id="backgroundProcessBar" class="background-process-bar" style="display:none"><button id="backgroundProcessToggle" type="button" class="small">Procesy w tle: 0</button><div id="backgroundProcessList" style="display:none"></div></div>
       <div id="queueBar" class="queue-bar" style="display:none"></div>
       <div id="nemoActiveSkills" class="nemo-active-skills" hidden aria-label="Aktywne skille" data-i18n-aria-label="active_skills_aria"></div>
@@ -359,8 +359,8 @@
   </main>
 </div>
 
-<script src="/static/nemo_i18n.js?v=20261230-v1.5.2-r56" defer></script>
-<script src="/static/nemo_spatial_layout.js?v=20261230-v1.5.2-r56" defer></script>
+<script src="/static/nemo_i18n.js?v=20261230-v1.5.2-r57" defer></script>
+<script src="/static/nemo_spatial_layout.js?v=20261230-v1.5.2-r57" defer></script>
 <script>let settings = null;
 let sessionId = null;
 let workspaceDirName = null;
@@ -517,6 +517,7 @@ function applyLang(){
   }
   const hs=document.getElementById('historySearch'); if(hs) hs.placeholder=nt('search_sessions','Szukaj w sesjach...');
   const pfh=document.getElementById('planFirstHint'); if(pfh) pfh.textContent=planFirstEnabled?nt('plan_hint_on','Wiadomość najpierw utworzy plan — bez narzędzi'):nt('plan_hint_off','Najpierw pokaż plan do zatwierdzenia');
+  if(typeof _renderResumeBar==='function'&&typeof resumeState==='object'&&resumeState&&resumeState.interrupted)_renderResumeBar();
   const am=document.getElementById('accessMode');
   if(am && am.options.length>=3){ am.options[0].text=nt('access_workspace','Tylko folder roboczy'); am.options[1].text=nt('access_local','Pełny dostęp do komputera'); am.options[2].text=nt('access_full','Pełny dostęp (bez ograniczeń)'); }
   const thOpts=[['auto','thinking_auto','Auto (domyślny dla modelu)'],['off','thinking_off','Wyłączone'],['low','thinking_low','Niskie'],['medium','thinking_medium','Średnie'],['high','thinking_high','Wysokie'],['max','thinking_max','Maksymalne']];
@@ -1124,11 +1125,13 @@ async function openSession(id){
   const previousSessionId=sessionId;
   if(previousSessionId&&previousSessionId!==id)await stopAndDetachActiveRun(previousSessionId);
   pendingAttachments=[];renderAttachmentChips();sessionId=id;resetThoughtsForSession(id);
+  updateResumeBar([],false);
   pendingMsgs.length=0;renderQueue();
   const [,sessionResult]=await Promise.allSettled([
     syncTakeoverState(id),
     fetch('/api/session/'+encodeURIComponent(id)).then(r=>r.json()),
   ]);
+  if(sessionId!==id) return;
   if(sessionResult.status!=='fulfilled') return;
   const d=sessionResult.value;
   if(!d||!d.ok) return;
@@ -1618,29 +1621,397 @@ async function refreshBackgroundProcesses(){
    });
  }catch{}
 }
-function updateResumeBar(plan,interrupted){
- const bar=document.getElementById("resumeBar");if(!bar)return;
- const steps=Array.isArray(plan)?plan:[];const unfinished=steps.filter(x=>!["done","skipped"].includes(String(x.status||"pending")));
- const should=!!interrupted && !!sessionId;
- bar.hidden=!should;bar.style.display=should?"flex":"none";
- const completed=steps.length-unfinished.length;
- const label=steps.length?nt('resume_interrupted_progress',{done:completed,total:steps.length},"Zadanie przerwane ("+completed+"/"+steps.length+")"):nt('resume_interrupted','Zadanie przerwane');
- document.getElementById("resumeText").textContent=label;
- bar.dataset.plan=JSON.stringify(steps);
- bar.dataset.interrupted=interrupted?"1":"0";
+const RESUME_AUTO_COLLAPSE_THRESHOLD=4;
+const RESUME_MAX_RENDERED_STEPS=25;
+const RESUME_MAX_ARG_PREVIEW_CHARS=160;
+const resumeState={epoch:0,sessionId:null,run:null,steps:[],stepCounts:null,plan:[],interrupted:false,fallback:false,expanded:false,hiddenLocally:false,unknownCount:0,loading:false,notice:'',noticeIsErr:false};
+function _resumeSafeText(val,maxLen){
+  const s=String(val==null?'':val);
+  if(maxLen&&s.length>maxLen)return s.slice(0,Math.max(1,maxLen-1))+'…';
+  return s;
 }
-async function continueTask(){
- if(!sessionId)return;
- let plan=[];try{plan=JSON.parse(document.getElementById("resumeBar").dataset.plan||"[]");}catch{}
- const summary=plan.length?nt('resume_plan_header','\nAktualny plan i statusy:\n')+plan.map((s,i)=>(i+1)+". ["+(s.status||"pending")+"] "+s.text).join("\n"):"";
- const prompt=nt('resume_prompt','Kontynuuj poprzednie zadanie od miejsca przerwania. Nie powtarzaj ukończonych kroków; najpierw sprawdź stan i wykonaj pozostałe. Jeśli plan wymaga aktualizacji, zaktualizuj checklistę.')+summary;
- document.getElementById("resumeBar").style.display="none";
- await _sendNow(prompt);
+function _formatResumeTimestamp(tsSec){
+  const n=Number(tsSec);
+  if(!isFinite(n)||n<=0)return '';
+  try{
+    const lang=(settings&&settings.ui_language)||(window.nemoGetLang?window.nemoGetLang():'pl');
+    return new Date(n*1000).toLocaleString(lang==='en'?'en-US':'pl-PL',{dateStyle:'short',timeStyle:'short'});
+  }catch(_e){return '';}
+}
+function _computeResumeCounts(run,steps){
+  let completed=0,unknown=0,other=0;
+  if(Array.isArray(steps)&&steps.length>0){
+    for(const st of steps){
+      const status=String(st?.status||'').toLowerCase();
+      if(status==='completed')completed++;
+      else if(status==='unknown')unknown++;
+      else other++;
+    }
+  }else if(run&&run.step_counts&&typeof run.step_counts==='object'){
+    for(const [k,v] of Object.entries(run.step_counts)){
+      const c=Math.max(0,Number(v)||0);
+      if(k==='completed')completed+=c;
+      else if(k==='unknown')unknown+=c;
+      else other+=c;
+    }
+  }
+  return {completed,unknown,other,total:completed+unknown+other};
+}
+function _pickResumeVisibleSteps(steps){
+  const list=Array.isArray(steps)?steps:[];
+  if(list.length<=RESUME_MAX_RENDERED_STEPS)return {visible:list,omitted:0};
+  const unknownSteps=[];
+  const otherSteps=[];
+  for(const st of list){
+    if(String(st?.status||'').toLowerCase()==='unknown')unknownSteps.push(st);
+    else otherSteps.push(st);
+  }
+  const picked=[];
+  for(const st of unknownSteps){
+    if(picked.length>=RESUME_MAX_RENDERED_STEPS)break;
+    picked.push(st);
+  }
+  const remaining=RESUME_MAX_RENDERED_STEPS-picked.length;
+  if(remaining>0){
+    picked.push(...otherSteps.slice(-remaining));
+  }
+  picked.sort((a,b)=>(Number(a?.seq)||0)-(Number(b?.seq)||0));
+  return {visible:picked,omitted:Math.max(0,list.length-picked.length)};
+}
+function _resumeStepStatusLabel(status){
+  const s=String(status||'').toLowerCase();
+  const map={
+    intended:['resume_step_status_intended','rozpoczęty'],
+    completed:['resume_step_status_completed','ukończony'],
+    failed:['resume_step_status_failed','błąd'],
+    blocked:['resume_step_status_blocked','zablokowany'],
+    rejected:['resume_step_status_rejected','odrzucony'],
+    unknown:['resume_step_status_unknown','nieznany'],
+    skipped:['resume_step_status_skipped','pominięty'],
+  };
+  const pair=map[s];
+  return pair?nt(pair[0],pair[1]):s;
+}
+function _resumeConflictMessage(errCode){
+  if(errCode==='run_already_resumed')return nt('resume_err_already_resumed','To zadanie zostało już wznowione. Odświeżono stan.');
+  if(errCode==='task_active')return nt('resume_err_task_active','W tej sesji trwa już aktywne zadanie. Odświeżono stan.');
+  if(errCode==='run_not_resumable')return nt('resume_err_not_resumable','Tego zadania nie można już wznowić. Odświeżono stan.');
+  return '';
+}
+function closeResumeRepeatModal(){
+  const m=document.getElementById('resumeRepeatModal');
+  if(!m)return;
+  m.classList.remove('open');
+  m.hidden=true;
+}
+function openResumeRepeatModal(){
+  if(busy||!sessionId||!resumeState.run||resumeState.unknownCount<=0)return;
+  const m=document.getElementById('resumeRepeatModal');
+  const body=document.getElementById('resumeRepeatModalBody');
+  if(!m||!body)return;
+  body.textContent=nt('resume_repeat_confirm_body',{n:resumeState.unknownCount},'Tryb repeat może ponownie wykonać kroki o nieznanym statusie ('+resumeState.unknownCount+'). Jeśli ich skutek uboczny już nastąpił, operacja może wykonać się podwójnie. Kontynuować?');
+  m.hidden=false;
+  m.classList.add('open');
+  document.getElementById('resumeRepeatCancelBtn')?.focus();
+}
+function _syncResumeBarBusy(){
+  const disabled=!!busy||!!resumeState.loading;
+  const resumeBtn=document.getElementById('resumeBtn');
+  const repeatBtn=document.getElementById('resumeRepeatBtn');
+  const discardBtn=document.getElementById('resumeDiscardBtn');
+  const toggleBtn=document.getElementById('resumeStepsToggle');
+  if(resumeBtn)resumeBtn.disabled=disabled;
+  if(repeatBtn)repeatBtn.disabled=disabled;
+  if(discardBtn)discardBtn.disabled=disabled;
+  if(toggleBtn)toggleBtn.disabled=!!resumeState.loading;
+}
+function _renderResumeBar(){
+  const bar=document.getElementById('resumeBar');if(!bar)return;
+  const should=!!resumeState.interrupted&&!!sessionId&&!resumeState.hiddenLocally;
+  bar.hidden=!should;bar.style.display=should?'flex':'none';
+  if(!should){bar.classList.remove('has-unknown');return;}
+  const steps=Array.isArray(resumeState.plan)?resumeState.plan:[];
+  const unfinished=steps.filter(x=>!['done','skipped'].includes(String(x?.status||'pending')));
+  const completedPlan=steps.length-unfinished.length;
+  const titleEl=document.getElementById('resumeText');
+  if(titleEl){
+    titleEl.textContent=steps.length
+      ?nt('resume_interrupted_progress',{done:completedPlan,total:steps.length},'Zadanie przerwane ('+completedPlan+'/'+steps.length+')')
+      :nt('resume_interrupted','Zadanie przerwane');
+  }
+  const metaEl=document.getElementById('resumeMeta');
+  if(metaEl){
+    const parts=[];
+    if(resumeState.run){
+      const st=String(resumeState.run.status||'');
+      if(st==='crashed')parts.push(nt('resume_status_crashed','po awarii'));
+      else if(st==='interrupted')parts.push(nt('resume_status_interrupted','przerwano'));
+      const ts=resumeState.run.finished_at||resumeState.run.heartbeat_at||resumeState.run.started_at;
+      const fmt=_formatResumeTimestamp(ts);
+      if(fmt)parts.push(fmt);
+    }else if(resumeState.loading){
+      parts.push(nt('resume_loading','Ładowanie kroków…'));
+    }
+    metaEl.textContent=parts.join(' · ');
+    metaEl.hidden=parts.length===0;
+  }
+  const noticeEl=document.getElementById('resumeNotice');
+  if(noticeEl){
+    let noticeText=resumeState.notice||'';
+    let noticeErr=!!resumeState.noticeIsErr;
+    if(!noticeText&&resumeState.fallback&&!resumeState.loading){
+      noticeText=nt('resume_fallback_hint','Brak dziennika kroków — użyj klasycznej kontynuacji.');
+      noticeErr=false;
+    }
+    noticeEl.textContent=noticeText;
+    noticeEl.hidden=!noticeText;
+    noticeEl.classList.toggle('is-err',noticeErr);
+  }
+  const warnEl=document.getElementById('resumeWarning');
+  const hasUnknown=!!resumeState.run&&resumeState.unknownCount>0;
+  bar.classList.toggle('has-unknown',hasUnknown);
+  if(warnEl){
+    if(hasUnknown){
+      warnEl.textContent=nt('resume_unknown_warning',{n:resumeState.unknownCount},'Uwaga: '+resumeState.unknownCount+' krok(ów) ma status nieznany — skutek uboczny mógł już nastąpić. Najpierw zweryfikuj stan.');
+      warnEl.hidden=false;
+    }else{
+      warnEl.textContent='';
+      warnEl.hidden=true;
+    }
+  }
+  const summaryRow=document.getElementById('resumeSummaryRow');
+  const countsEl=document.getElementById('resumeCounts');
+  const toggleBtn=document.getElementById('resumeStepsToggle');
+  const listEl=document.getElementById('resumeStepsList');
+  if(resumeState.run&&resumeState.stepCounts){
+    const sc=resumeState.stepCounts;
+    if(countsEl){
+      const pills=[];
+      const mkPill=(label,cls)=>{const sp=document.createElement('span');sp.className='resume-count-pill'+(cls?' '+cls:'');sp.textContent=label;return sp;};
+      pills.push(mkPill(nt('resume_counts_completed',{n:sc.completed},'ukończone: '+sc.completed),sc.completed>0?'is-completed':''));
+      if(sc.unknown>0)pills.push(mkPill(nt('resume_counts_unknown',{n:sc.unknown},'nieznane: '+sc.unknown),'is-unknown'));
+      if(sc.other>0)pills.push(mkPill(nt('resume_counts_other',{n:sc.other},'pozostałe: '+sc.other),''));
+      countsEl.replaceChildren(...pills);
+    }
+    if(summaryRow)summaryRow.hidden=false;
+    const totalSteps=Array.isArray(resumeState.steps)?resumeState.steps.length:sc.total;
+    if(toggleBtn){
+      toggleBtn.hidden=totalSteps===0;
+      toggleBtn.setAttribute('aria-expanded',resumeState.expanded?'true':'false');
+      toggleBtn.textContent=resumeState.expanded
+        ?nt('resume_steps_toggle_hide',{n:totalSteps},'Ukryj kroki ('+totalSteps+')')
+        :nt('resume_steps_toggle_show',{n:totalSteps},'Pokaż kroki ('+totalSteps+')');
+    }
+    if(listEl){
+      listEl.hidden=!(resumeState.expanded&&totalSteps>0);
+      if(!listEl.hidden){
+        const {visible,omitted}=_pickResumeVisibleSteps(resumeState.steps);
+        const frag=document.createDocumentFragment();
+        if(!visible.length){
+          const empty=document.createElement('div');
+          empty.className='resume-steps-empty';
+          empty.textContent=nt('resume_steps_empty','Brak zarejestrowanych kroków.');
+          frag.appendChild(empty);
+        }else{
+          for(const st of visible){
+            const item=document.createElement('div');
+            item.className='resume-step-item';
+            const head=document.createElement('div');
+            head.className='resume-step-head';
+            const toolEl=document.createElement('span');
+            toolEl.className='resume-step-tool';
+            const seqPrefix=(st&&st.seq!=null)?('#'+String(st.seq)+' '):'';
+            toolEl.textContent=seqPrefix+_resumeSafeText(st?.tool_name||'tool',80);
+            const rawStatus=String(st?.status||'').toLowerCase();
+            const badge=document.createElement('span');
+            badge.className='resume-step-status is-'+rawStatus;
+            badge.textContent=_resumeStepStatusLabel(rawStatus);
+            head.append(toolEl,badge);
+            item.appendChild(head);
+            if(rawStatus==='unknown'&&st?.args_redacted_json){
+              const argsEl=document.createElement('div');
+              argsEl.className='resume-step-args';
+              argsEl.textContent=nt('resume_step_args_label','arg:')+' '+_resumeSafeText(st.args_redacted_json,RESUME_MAX_ARG_PREVIEW_CHARS);
+              item.appendChild(argsEl);
+            }
+            frag.appendChild(item);
+          }
+          if(omitted>0){
+            const trunc=document.createElement('div');
+            trunc.className='resume-steps-truncated';
+            trunc.textContent=nt('resume_steps_truncated',{n:omitted},'… i '+omitted+' innych kroków pominięto w podglądzie');
+            frag.appendChild(trunc);
+          }
+        }
+        listEl.replaceChildren(frag);
+      }else{
+        listEl.replaceChildren();
+      }
+    }
+  }else{
+    if(summaryRow)summaryRow.hidden=true;
+    if(countsEl)countsEl.replaceChildren();
+    if(toggleBtn){toggleBtn.hidden=true;toggleBtn.setAttribute('aria-expanded','false');}
+    if(listEl){listEl.hidden=true;listEl.replaceChildren();}
+  }
+  const resumeBtn=document.getElementById('resumeBtn');
+  if(resumeBtn){
+    resumeBtn.textContent=resumeState.run
+      ?nt('resume_verify_btn','▶ Wznów (weryfikacja)')
+      :nt('resume_continue','▶ Kontynuuj');
+  }
+  const repeatBtn=document.getElementById('resumeRepeatBtn');
+  if(repeatBtn)repeatBtn.hidden=!hasUnknown;
+  const discardBtn=document.getElementById('resumeDiscardBtn');
+  if(discardBtn)discardBtn.hidden=!resumeState.run;
+  bar.dataset.plan=JSON.stringify(steps);
+  bar.dataset.interrupted=resumeState.interrupted?'1':'0';
+  bar.dataset.runId=resumeState.run?String(resumeState.run.run_id||''):'';
+  _syncResumeBarBusy();
+}
+function updateResumeBar(plan,interrupted,opts={}){
+  const bar=document.getElementById('resumeBar');if(!bar)return;
+  const steps=Array.isArray(plan)?plan:[];
+  const myEpoch=++resumeState.epoch;
+  const targetSid=sessionId;
+  if(!interrupted||!targetSid){
+    closeResumeRepeatModal();
+    Object.assign(resumeState,{sessionId:null,run:null,steps:[],stepCounts:null,plan:[],interrupted:false,fallback:false,expanded:false,hiddenLocally:false,unknownCount:0,loading:false,notice:'',noticeIsErr:false});
+    _renderResumeBar();
+    return;
+  }
+  Object.assign(resumeState,{
+    sessionId:targetSid,
+    run:null,
+    steps:[],
+    stepCounts:null,
+    plan:steps,
+    interrupted:true,
+    fallback:false,
+    expanded:false,
+    hiddenLocally:false,
+    unknownCount:0,
+    loading:true,
+    notice:opts&&opts.notice?String(opts.notice):'',
+    noticeIsErr:!!(opts&&opts.noticeIsErr),
+  });
+  _renderResumeBar();
+  (async()=>{
+    try{
+      const lr=await fetch('/api/sessions/'+encodeURIComponent(targetSid)+'/runs?limit=50',{cache:'no-store'});
+      if(myEpoch!==resumeState.epoch||targetSid!==sessionId)return;
+      if(!lr.ok)throw new Error('runs_http_'+lr.status);
+      const ld=await lr.json();
+      if(myEpoch!==resumeState.epoch||targetSid!==sessionId)return;
+      const runs=Array.isArray(ld?.runs)?ld.runs:[];
+      const latest=runs.find(r=>r&&(r.status==='crashed'||r.status==='interrupted'))||null;
+      if(!latest||!latest.run_id){
+        resumeState.loading=false;
+        resumeState.fallback=true;
+        _renderResumeBar();
+        return;
+      }
+      let runObj=latest;
+      let runSteps=[];
+      try{
+        const dr=await fetch('/api/sessions/'+encodeURIComponent(targetSid)+'/runs/'+encodeURIComponent(latest.run_id),{cache:'no-store'});
+        if(myEpoch!==resumeState.epoch||targetSid!==sessionId)return;
+        if(dr.ok){
+          const dd=await dr.json();
+          if(myEpoch!==resumeState.epoch||targetSid!==sessionId)return;
+          if(dd&&dd.run){runObj=dd.run;runSteps=Array.isArray(dd.run.steps)?dd.run.steps:[];}
+        }
+      }catch(_e){}
+      if(myEpoch!==resumeState.epoch||targetSid!==sessionId)return;
+      const counts=_computeResumeCounts(runObj,runSteps);
+      resumeState.run=runObj;
+      resumeState.steps=runSteps;
+      resumeState.stepCounts=counts;
+      resumeState.unknownCount=counts.unknown;
+      resumeState.expanded=runSteps.length>0&&runSteps.length<=RESUME_AUTO_COLLAPSE_THRESHOLD;
+      resumeState.fallback=false;
+      resumeState.loading=false;
+      _renderResumeBar();
+    }catch(_e){
+      if(myEpoch!==resumeState.epoch||targetSid!==sessionId)return;
+      resumeState.run=null;
+      resumeState.steps=[];
+      resumeState.stepCounts=null;
+      resumeState.unknownCount=0;
+      resumeState.fallback=true;
+      resumeState.loading=false;
+      _renderResumeBar();
+    }
+  })();
+}
+async function refreshResumeBarFromServer(targetSid,notice='',noticeIsErr=false){
+  if(!targetSid||targetSid!==sessionId)return;
+  try{
+    const r=await fetch('/api/session/'+encodeURIComponent(targetSid),{cache:'no-store'});
+    if(targetSid!==sessionId)return;
+    if(!r.ok){updateResumeBar([],false);return;}
+    const d=await r.json();
+    if(targetSid!==sessionId)return;
+    if(d&&d.interrupted){
+      updateResumeBar(d.plan||[],true,{notice,noticeIsErr});
+    }else{
+      updateResumeBar([],false);
+      if(notice)toast(notice,noticeIsErr?'err':'info');
+    }
+  }catch(_e){
+    if(targetSid===sessionId&&notice)toast(notice,noticeIsErr?'err':'info');
+  }
+}
+async function discardResumeRun(){
+  if(busy||!sessionId||!resumeState.run)return;
+  const targetSid=sessionId;
+  const targetRunId=resumeState.run.run_id;
+  try{
+    const r=await fetch('/api/sessions/'+encodeURIComponent(targetSid)+'/runs/'+encodeURIComponent(targetRunId)+'/discard',{method:'POST'});
+    if(targetSid!==sessionId)return;
+    const d=await r.json().catch(()=>({}));
+    if(r.ok){
+      closeResumeRepeatModal();
+      if(d&&d.interrupted){
+        await refreshResumeBarFromServer(targetSid);
+      }else{
+        updateResumeBar([],false);
+      }
+      return;
+    }
+    const conflictMsg=_resumeConflictMessage(d?.error)||nt('resume_discard_err',{err:d?.error||('HTTP '+r.status)},'Nie udało się odrzucić zadania: '+(d?.error||('HTTP '+r.status)));
+    toast(conflictMsg,'err');
+    await refreshResumeBarFromServer(targetSid,conflictMsg,true);
+  }catch(e){
+    if(targetSid!==sessionId)return;
+    const msg=nt('resume_discard_err',{err:sanitizeTaskError(e)},'Nie udało się odrzucić zadania: '+sanitizeTaskError(e));
+    resumeState.notice=msg;resumeState.noticeIsErr=true;_renderResumeBar();
+    toast(msg,'err');
+  }
+}
+async function continueTask(mode='verify'){
+  if(!sessionId||busy||resumeState.loading)return;
+  if(resumeState.run&&resumeState.run.run_id&&!resumeState.fallback){
+    const chosenMode=mode==='repeat'?'repeat':'verify';
+    const inputEl=document.getElementById('input');
+    const noteText=inputEl?inputEl.value.trim():'';
+    if(inputEl&&noteText)inputEl.value='';
+    const bar=document.getElementById('resumeBar');
+    if(bar){bar.hidden=true;bar.style.display='none';}
+    await _sendNow(noteText,[],{resumeRunId:resumeState.run.run_id,resumeMode:chosenMode,isResume:true,restoreInputText:noteText});
+    return;
+  }
+  let plan=[];try{plan=JSON.parse(document.getElementById('resumeBar').dataset.plan||'[]');}catch{}
+  const summary=plan.length?nt('resume_plan_header','\nAktualny plan i statusy:\n')+plan.map((s,i)=>(i+1)+'. ['+(s.status||'pending')+'] '+s.text).join('\n'):'';
+  const prompt=nt('resume_prompt','Kontynuuj poprzednie zadanie od miejsca przerwania. Nie powtarzaj ukończonych kroków; najpierw sprawdź stan i wykonaj pozostałe. Jeśli plan wymaga aktualizacji, zaktualizuj checklistę.')+summary;
+  const bar=document.getElementById('resumeBar');
+  if(bar){bar.hidden=true;bar.style.display='none';}
+  await _sendNow(prompt);
 }
 let taskTimerStartedAt=0, taskTimerInterval=null;
 const pendingLiveInjected=[];
 function updateTaskTimer(){const el=document.getElementById('taskTimer');if(!el)return;if(!taskTimerStartedAt){el.style.display='none';return;}const sec=Math.max(0,Math.floor((Date.now()-taskTimerStartedAt)/1000));el.textContent='⏱ '+String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');el.style.display='inline-flex';}
-function setBusy(v){busy=!!v;window.__nemoBusy=busy;const sb=document.getElementById('sendBtn'),stop=document.getElementById('stopBtn'),inner=document.querySelector('.composer-inner'),composer=document.querySelector('.composer'),status=document.getElementById('statusText');if(sb){sb.disabled=false;sb.style.display=busy?'none':'inline-flex';}if(stop){stop.disabled=!busy;stop.style.display=busy?'inline-flex':'none';}if(inner)inner.classList.toggle('busy',busy);if(composer)composer.classList.toggle('is-busy',busy);if(status){const dot=status.querySelector('.status-dot')||document.createElement('i');dot.className='status-dot';status.replaceChildren(dot,document.createTextNode(busy?'LIVE':nt('status_ready','Gotowy')));status.classList.toggle('is-busy',busy);status.setAttribute('aria-busy',busy?'true':'false');}if(window.NemoUx?.setBusy)window.NemoUx.setBusy(busy);const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn');if(take)take.style.display='inline-flex';if(inlineTake)inlineTake.style.display=busy?'inline-flex':'none';if(busy){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);}}
+function setBusy(v){busy=!!v;window.__nemoBusy=busy;const sb=document.getElementById('sendBtn'),stop=document.getElementById('stopBtn'),inner=document.querySelector('.composer-inner'),composer=document.querySelector('.composer'),status=document.getElementById('statusText');if(sb){sb.disabled=false;sb.style.display=busy?'none':'inline-flex';}if(stop){stop.disabled=!busy;stop.style.display=busy?'inline-flex':'none';}if(inner)inner.classList.toggle('busy',busy);if(composer)composer.classList.toggle('is-busy',busy);if(status){const dot=status.querySelector('.status-dot')||document.createElement('i');dot.className='status-dot';status.replaceChildren(dot,document.createTextNode(busy?'LIVE':nt('status_ready','Gotowy')));status.classList.toggle('is-busy',busy);status.setAttribute('aria-busy',busy?'true':'false');}if(window.NemoUx?.setBusy)window.NemoUx.setBusy(busy);const take=document.getElementById('takeoverBtn'),inlineTake=document.getElementById('takeoverInlineBtn');if(take)take.style.display='inline-flex';if(inlineTake)inlineTake.style.display=busy?'inline-flex':'none';if(busy){if(!taskTimerStartedAt)taskTimerStartedAt=Date.now();if(!taskTimerInterval)taskTimerInterval=setInterval(updateTaskTimer,1000);updateTaskTimer();}else{taskTimerStartedAt=0;if(taskTimerInterval){clearInterval(taskTimerInterval);taskTimerInterval=null;}updateTaskTimer();setTakeoverUi(false);}_syncResumeBarBusy();}
 async function injectQueuedMessage(i){
   const item = pendingMsgs[i];const msg=typeof item==='string'?item:item?.text;const attachments=typeof item==='object'?(item.attachments||[]):[];
   if(!msg || !sessionId) return;
@@ -1703,9 +2074,14 @@ async function stopAndDetachActiveRun(previousSessionId){
 async function _sendNow(text, attachments=[], options={}){
   chatPinnedUp = false;
   const w=document.getElementById('welcomeScreen'); if(w) w.style.display='none';
-  const umsg = appendMessage('user', text, null, attachments);
-  if(text.trim().startsWith('/') && window.NemoAddons){ try{ window.NemoAddons.onUserMsg(text, umsg); }catch(_e){} }
+  const isResume=!!(options&&options.resumeRunId);
+  const safeText=String(text||'');
+  if(!isResume||safeText.trim()){
+    const umsg = appendMessage('user', safeText, null, attachments);
+    if(safeText.trim().startsWith('/') && window.NemoAddons){ try{ window.NemoAddons.onUserMsg(safeText, umsg); }catch(_e){} }
+  }
   const resumeBarNow=document.getElementById('resumeBar');if(resumeBarNow){resumeBarNow.hidden=true;resumeBarNow.style.display='none';}
+  closeResumeRepeatModal();
   setBusy(true);
   beginTaskTitle();
   resetThoughtsForSession(sessionId);
@@ -1729,14 +2105,36 @@ async function _sendNow(text, attachments=[], options={}){
     maybeScrollChat();
   }
   function ensureAssistantContent(){if(!assistantDiv){assistantDiv=appendMessage('assistant','',null);activeAssistantBubble=assistantDiv;}contentEl=assistantDiv.querySelector('.content');return contentEl;}
-  let streamed=false, taskHadError=false, taskCompleted=false;
+  let streamed=false, taskHadError=false, taskCompleted=false, resumeConflictNotice='';
   let pendingTextDelta='';let pendingReasoningDelta='';let streamFrame=null;
   const flushStreamFrame=()=>{if(streamFrame!==null){cancelAnimationFrame(streamFrame);streamFrame=null;}if(pendingTextDelta){ensureAssistantContent().textContent+=pendingTextDelta;pendingTextDelta='';}if(pendingReasoningDelta&&runThinkFold){const b=runThinkFold.querySelector('.fold-body');if(b)b.textContent+=pendingReasoningDelta;pendingReasoningDelta='';}maybeScrollChat();};
   const queueStreamFrame=()=>{if(streamFrame===null)streamFrame=requestAnimationFrame(()=>{streamFrame=null;flushStreamFrame();});};
   currentChatAbort=runAbort;
   try{
-    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sessionId, text:text, access_mode:document.getElementById('accessMode').value, plan_first:planFirstEnabled, exact_mode:document.getElementById('exactMode')?.checked===true, skip_exact_plan:options.skipExactPlan===true, attachment_ids:attachments.map(a=>a.id)}), signal:runAbort.signal});
-    if(!r.ok){ const e=sanitizeTaskError(await r.text()||('HTTP '+r.status)); taskHadError=true;taskErrorText=e;ensureAssistantContent().textContent='Błąd: '+e;toast(e,'err');finishTaskNotice('error',e);setBusy(false); return; }
+    const reqBody={session_id:sessionId, text:safeText, access_mode:document.getElementById('accessMode').value, plan_first:planFirstEnabled, exact_mode:document.getElementById('exactMode')?.checked===true, skip_exact_plan:options.skipExactPlan===true, attachment_ids:attachments.map(a=>a.id)};
+    if(isResume){
+      reqBody.resume_run_id=String(options.resumeRunId);
+      reqBody.resume_mode=options.resumeMode==='repeat'?'repeat':'verify';
+    }
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(reqBody), signal:runAbort.signal});
+    if(!r.ok){
+      const rawErr=await r.text().catch(()=>'');
+      let errJson=null;try{errJson=rawErr?JSON.parse(rawErr):null;}catch(_e){}
+      const conflictMsg=(isResume&&r.status===409)?_resumeConflictMessage(errJson?.error):'';
+      if(conflictMsg){
+        if(options.restoreInputText){
+          const inputEl=document.getElementById('input');
+          if(inputEl&&!inputEl.value.trim())inputEl.value=options.restoreInputText;
+        }
+        taskHadError=true;taskErrorText=conflictMsg;
+        toast(conflictMsg,'err');
+        finishTaskNotice('error',conflictMsg);
+        setBusy(false);
+        await refreshResumeBarFromServer(sessionId,conflictMsg,true);
+        return;
+      }
+      const e=sanitizeTaskError(rawErr||('HTTP '+r.status)); taskHadError=true;taskErrorText=e;ensureAssistantContent().textContent='Błąd: '+e;toast(e,'err');finishTaskNotice('error',e);setBusy(false); return;
+    }
     const reader=r.body.getReader(); currentChatReader=reader;runReader=reader; const dec=new TextDecoder();
     let buf='';
     while(true){
@@ -1845,10 +2243,19 @@ async function _sendNow(text, attachments=[], options={}){
             }
           }
         } else if(ev==='error'){
-          taskHadError=true;const he=payload.human_error;const heMsg=(he&&typeof he==='object'&&(he.title||he.message))?((he.title?he.title+' — ':'')+(he.message||'')):'';taskErrorText=sanitizeTaskError(heMsg||payload.text||payload.message||nt('msg_unknown_error','Nieznana przyczyna błędu'));
-          flushStreamFrame();appendTool('⚠ '+taskErrorText);const errBubble=ensureAssistantContent();errBubble.textContent=(errBubble.textContent?errBubble.textContent+'\n\n':'')+'⚠️ '+taskErrorText;
-          sealAssistantRun(nt('msg_task_error','Błąd zadania'));toast(taskErrorText,'err');finishTaskNotice('error',taskErrorText);
-          setActivity(nt('status_error','Błąd'));
+          const sseConflict=isResume?_resumeConflictMessage(payload.error):'';
+          if(sseConflict){
+            resumeConflictNotice=sseConflict;
+            taskHadError=true;taskErrorText=sseConflict;
+            flushStreamFrame();sealAssistantRun(nt('msg_task_error','Błąd zadania'));
+            toast(sseConflict,'err');finishTaskNotice('error',sseConflict);
+            setActivity(nt('status_error','Błąd'));
+          }else{
+            taskHadError=true;const he=payload.human_error;const heMsg=(he&&typeof he==='object'&&(he.title||he.message))?((he.title?he.title+' — ':'')+(he.message||'')):'';taskErrorText=sanitizeTaskError(heMsg||payload.text||payload.message||nt('msg_unknown_error','Nieznana przyczyna błędu'));
+            flushStreamFrame();appendTool('⚠ '+taskErrorText);const errBubble=ensureAssistantContent();errBubble.textContent=(errBubble.textContent?errBubble.textContent+'\n\n':'')+'⚠️ '+taskErrorText;
+            sealAssistantRun(nt('msg_task_error','Błąd zadania'));toast(taskErrorText,'err');finishTaskNotice('error',taskErrorText);
+            setActivity(nt('status_error','Błąd'));
+          }
         } else if(ev==='done'){
           taskCompleted=true;
           finishTaskNotice(taskHadError?'error':'success');
@@ -1906,7 +2313,12 @@ async function _sendNow(text, attachments=[], options={}){
       else finishTaskNotice('interrupted');
       setActivity('');renderQueue();
       await loadSessions();
-      if(sessionId&&!runWasAborted&&taskCompleted){try{await openSession(sessionId);}catch{}}
+      if(sessionId&&!runWasAborted&&taskCompleted){
+        try{
+          if(resumeConflictNotice)await refreshResumeBarFromServer(sessionId,resumeConflictNotice,true);
+          else await openSession(sessionId);
+        }catch{}
+      }
       if(pendingMsgs.length&&!busy){const next=pendingMsgs.shift();renderQueue();setBusy(true);await _sendNow(typeof next==='string'?next:next.text,typeof next==='object'?(next.attachments||[]):[]);}
     }
   }
@@ -2532,8 +2944,16 @@ document.addEventListener('keydown',(e)=>{
 
 // nowy UI
 document.getElementById('settingsBtn').addEventListener('click', ()=>{closeMobileSidebar();openSettings('model');});
-document.getElementById('resumeBtn')?.addEventListener('click',continueTask);
-document.getElementById('resumeHideBtn')?.addEventListener('click',()=>{document.getElementById('resumeBar').style.display='none';});
+document.getElementById('resumeBtn')?.addEventListener('click',()=>continueTask('verify'));
+document.getElementById('resumeRepeatBtn')?.addEventListener('click',openResumeRepeatModal);
+document.getElementById('resumeDiscardBtn')?.addEventListener('click',discardResumeRun);
+document.getElementById('resumeStepsToggle')?.addEventListener('click',()=>{resumeState.expanded=!resumeState.expanded;_renderResumeBar();});
+document.getElementById('resumeHideBtn')?.addEventListener('click',()=>{resumeState.hiddenLocally=true;closeResumeRepeatModal();_renderResumeBar();});
+document.getElementById('resumeRepeatCancelBtn')?.addEventListener('click',closeResumeRepeatModal);
+document.getElementById('resumeRepeatModalClose')?.addEventListener('click',closeResumeRepeatModal);
+document.getElementById('resumeRepeatConfirmBtn')?.addEventListener('click',()=>{closeResumeRepeatModal();continueTask('repeat');});
+document.getElementById('resumeRepeatModal')?.addEventListener('click',(e)=>{if(e.target&&e.target.id==='resumeRepeatModal')closeResumeRepeatModal();});
+document.addEventListener('keydown',(e)=>{if(e.key==='Escape'){const m=document.getElementById('resumeRepeatModal');if(m&&!m.hidden)closeResumeRepeatModal();}});
 document.getElementById('mobileDrawerBackdrop')?.addEventListener('click',closeMobileSidebar);
 
 document.getElementById('networkRefreshBtn')?.addEventListener('click',refreshNetworkInfo);
@@ -3025,15 +3445,31 @@ init();
 });
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/static/nemo-sw.js').catch(()=>{}));}</script>
-<script src="/static/nemo_addons.js?v=20261230-v1.5.2-r56" defer></script>
-<script src="/static/nemo_virtual_desktop.js?v=20261230-v1.5.2-r56" defer></script>
+<script src="/static/nemo_addons.js?v=20261230-v1.5.2-r57" defer></script>
+<script src="/static/nemo_virtual_desktop.js?v=20261230-v1.5.2-r57" defer></script>
 <script>
 document.addEventListener("DOMContentLoaded",async()=>{const nt=(k,v,f)=>window.nemoT?window.nemoT(k,v,f):(typeof v==='string'?v:f||k);const enabled=document.getElementById("nemoNucleiEnabled"),path=document.getElementById("nemoNucleiBinaryPath"),status=document.getElementById("nemoNucleiStatus"),save=document.getElementById("nemoNucleiSave");if(!enabled||!path||!status||!save)return;try{const r=await fetch("/api/nuclei/settings",{cache:"no-store"}),d=await r.json();enabled.checked=!!d.enabled;path.value=d.binary_path||"";status.textContent=d.detected_binary?nt("nuclei_detected",{path:d.detected_binary},"Wykryto: "+d.detected_binary):nt("nuclei_missing","Nie znaleziono binarki — zainstaluj Nuclei lub podaj ścieżkę.");}catch(_e){status.textContent=nt("nuclei_read_err","Nie udało się odczytać ustawień Nuclei.");}save.addEventListener("click",async()=>{save.disabled=true;try{const r=await fetch("/api/nuclei/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:enabled.checked,binary_path:path.value.trim()})});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"HTTP "+r.status);status.textContent=enabled.checked?nt("nuclei_saved_on","Nuclei włączone — dostępne w kolejnych turach nowych zadań."):nt("nuclei_saved_off","Nuclei wyłączone.");}catch(e){status.textContent=e.message;}finally{save.disabled=false;}});});
 </script>
-<script src="/static/nemo_learning.js?v=20261230-v1.5.2-r56" defer></script>
-<script src="/static/nemo_automations.js?v=20261230-v1.5.2-r56" defer></script>
-<script src="/static/nemo_command_palette.js?v=20261230-v1.5.2-r56" defer></script>
+<script src="/static/nemo_learning.js?v=20261230-v1.5.2-r57" defer></script>
+<script src="/static/nemo_automations.js?v=20261230-v1.5.2-r57" defer></script>
+<script src="/static/nemo_command_palette.js?v=20261230-v1.5.2-r57" defer></script>
 
+
+<div class="modal-overlay" id="resumeRepeatModal" role="dialog" aria-modal="true" aria-labelledby="resumeRepeatModalTitle" hidden>
+  <div class="modal resume-confirm-modal">
+    <div class="modal-header">
+      <h2 id="resumeRepeatModalTitle" data-i18n="resume_repeat_confirm_title">Powtórzyć nieznane kroki?</h2>
+      <button class="modal-close" id="resumeRepeatModalClose" type="button" aria-label="Anuluj" data-i18n-aria-label="resume_repeat_confirm_cancel">&times;</button>
+    </div>
+    <div class="resume-confirm-body">
+      <p id="resumeRepeatModalBody"></p>
+      <div class="resume-confirm-actions">
+        <button id="resumeRepeatCancelBtn" type="button" data-i18n="resume_repeat_confirm_cancel">Anuluj</button>
+        <button id="resumeRepeatConfirmBtn" type="button" class="danger" data-i18n="resume_repeat_confirm_ok">Tak, powtórz</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <div class="modal-overlay" id="settingsModal">
   <div class="modal">

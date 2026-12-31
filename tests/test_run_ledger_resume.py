@@ -646,6 +646,7 @@ def test_pr2_kv_cache_and_version_invariants(tmp_path):
     assert (repo_root / "VERSION").read_text(encoding="utf-8").strip() == "1.5.2"
     sw_text = (repo_root / "app" / "static" / "nemo-sw.js").read_text(encoding="utf-8")
     assert "nemo-shell-v1.5.2-r56" in sw_text
+    assert "const CACHE='nemo-shell-v1.5.2-r57';" in sw_text
 
     sess = NemoSession(tmp_path, _settings(), "kv-pr2-check", "workspace", load_existing=False)
     tools = sess._get_kv_tool_params()
