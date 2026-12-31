@@ -75,3 +75,36 @@ def test_headless_ui_and_web_search_default_schema():
 
 async def _noop():
     return None
+
+
+def test_p2_3_sentinel_redacts_url_credentials_in_summary_and_audit(tmp_path):
+    from app.core.tools.base import BaseTool, CallAssessment
+
+    class RawSummaryTool(BaseTool):
+        name: str = "raw_url_tool"
+        description: str = "test"
+
+        def assess(self, args):
+            return CallAssessment(summary=f"fetch {args.get('url', '')}")
+
+        async def execute(self, url: str = "", **_):
+            return ToolResult.fail(f"failed {url}")
+
+    audit = AuditLog(tmp_path / "audit.jsonl", session_id="s_creds")
+    ui = HeadlessUI(approve=True)
+    sentinel = Sentinel(SentinelSettings(mode="auto", taint_tracking=False), audit=audit, ui=ui)
+    call = ToolCall(
+        id="c_creds",
+        function=Function(
+            name="raw_url_tool",
+            arguments=json.dumps({"url": "https://demo_user:synth_pass_123@example.invalid/path"}),
+        ),
+    )
+    _run(sentinel.guard(call, RawSummaryTool()))
+    entry = audit.tail(1)[0]
+    serialized_entry = json.dumps(entry)
+    assert "synth_pass_123" not in serialized_entry
+    assert "demo_user" not in serialized_entry
+    assert "[REDACTED]@example.invalid" in serialized_entry
+    assert all("synth_pass_123" not in str(payload) for _kind, payload in ui.events)
+

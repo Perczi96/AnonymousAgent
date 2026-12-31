@@ -43,16 +43,47 @@ def host_of(url: str) -> str | None:
     return host.lower() if host else None
 
 
+import re
+
+_URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#\s'\"<>]+)@")
+
+
+def _redact_url_creds(text: str) -> str:
+    return _URL_CREDS_RE.sub(r"\1[REDACTED]@", str(text or ""))
+
+
+def _has_url_credentials(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return True
+    return parsed.username is not None or parsed.password is not None
+
+
 def _is_private_host(host: str) -> bool:
-    """SSRF guard refusing loopback, private, link-local, CGNAT, multicast, reserved hosts."""
-    if host in ("localhost",) or host.endswith((".local", ".internal", ".localhost")):
+    """SSRF guard (fail-closed) refusing non-global, local, reserved, and unresolvable hosts."""
+    clean = (host or "").strip().lower().rstrip(".")
+    if not clean or clean in ("localhost", "localhost.localdomain") or clean.endswith(
+        (".local", ".internal", ".localhost")
+    ):
         return True
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return False
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
+        ips = [ipaddress.ip_address(clean)]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(clean, None)
+        except (socket.gaierror, OSError):
+            return True
+        ips = []
+        for info in infos:
+            try:
+                ips.append(ipaddress.ip_address(info[4][0]))
+            except (IndexError, ValueError):
+                continue
+        if not ips:
+            return True
+    for raw_ip in ips:
+        ip = getattr(raw_ip, "ipv4_mapped", None) or raw_ip
         if (
             not ip.is_global
             or ip.is_private
@@ -88,6 +119,14 @@ async def fetch_public(
         follow_redirects=False, timeout=timeout, headers=headers, transport=transport
     ) as client:
         for _ in range(MAX_REDIRECTS + 1):
+            try:
+                parsed = urlparse(url)
+            except ValueError as exc:
+                raise PermissionError("invalid url") from exc
+            if parsed.scheme.lower() not in ("http", "https"):
+                raise PermissionError("invalid url")
+            if parsed.username is not None or parsed.password is not None:
+                raise PermissionError("refusing URL with embedded credentials")
             host = host_of(url)
             if not host:
                 raise PermissionError("invalid url")
@@ -190,7 +229,7 @@ class WebFetch(BaseTool):
             risk=RiskLevel.MODERATE,
             egress=True,
             egress_target=host_of(url),
-            summary=f"web_fetch: {url[:160]}",
+            summary=f"web_fetch: {_redact_url_creds(url)[:160]}",
         )
 
     async def execute(self, url: str = "", max_chars: int = 8_000, **_: Any) -> ToolResult:
@@ -199,6 +238,8 @@ class WebFetch(BaseTool):
             return ToolResult.fail("empty url")
         if not url.lower().startswith(("http://", "https://")):
             url = "https://" + url
+        if _has_url_credentials(url):
+            return ToolResult.fail("refusing URL with embedded credentials")
         if not host_of(url):
             return ToolResult.fail("invalid url")
         max_chars = int_arg(max_chars, 8_000, 500, 60_000)

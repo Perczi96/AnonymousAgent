@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -195,6 +196,9 @@ class Sentinel:
         approved: bool | None = None
         scope: str | None = None
 
+        safe_summary = self._redact_text(assessment.summary)
+        safe_reasons = [self._redact_text(r) for r in reasons]
+
         if decision == Decision.ASK:
             grant = (
                 None
@@ -213,11 +217,11 @@ class Sentinel:
                 options = self.grant_options(assessment, target)
                 request = ApprovalRequest(
                     tool=tool.name,
-                    args=args,
-                    summary=assessment.summary,
+                    args=self._redact_obj(args),
+                    summary=safe_summary,
                     risk=assessment.risk,
-                    reasons=reasons,
-                    warnings=assessment.warnings,
+                    reasons=[self._redact_text(r) for r in reasons],
+                    warnings=[self._redact_text(w) for w in assessment.warnings],
                     egress_target=assessment.egress_target,
                     purpose=task.purpose if task else "",
                     target=target,
@@ -240,11 +244,13 @@ class Sentinel:
                         f"user declined{': ' + verdict.reason if verdict.reason else ''}"
                     )
 
-        self.ui.on_sentinel(decision.value, assessment.summary, reasons)
+        safe_summary = self._redact_text(assessment.summary)
+        safe_reasons = [self._redact_text(r) for r in reasons]
+        self.ui.on_sentinel(decision.value, safe_summary, safe_reasons)
         redacted_args = self._redact_obj(args)
 
         if decision == Decision.DENY:
-            why = "; ".join(reasons) or "policy"
+            why = "; ".join(safe_reasons) or "policy"
             result = ToolResult.fail(
                 f"Sentinel blocked '{tool.name}': {why}. Do not retry the same call; "
                 "explain the situation to the user or choose a different approach."
@@ -254,11 +260,11 @@ class Sentinel:
                 tool=tool.name,
                 channel=channel_of(tool.name),
                 args=redacted_args,
-                summary=assessment.summary,
+                summary=safe_summary,
                 risk=assessment.risk.value,
                 decision="deny",
                 approved=approved,
-                reasons=reasons,
+                reasons=safe_reasons,
                 tainted=self.tainted,
                 egress_target=assessment.egress_target,
                 grant_key=key,
@@ -288,7 +294,7 @@ class Sentinel:
                     tool=tool.name,
                     channel=channel_of(tool.name),
                     args=redacted_args,
-                    summary=assessment.summary,
+                    summary=safe_summary,
                     risk=assessment.risk.value,
                     decision="deny",
                     approved=approved,
@@ -306,10 +312,9 @@ class Sentinel:
         result = await safe_execute(tool, exec_args)
         duration_ms = int((time.perf_counter() - started) * 1000)
 
-        if self.vault is not None:
-            result.output = self.vault.redact(result.output)
-            if result.error:
-                result.error = self.vault.redact(result.error)
+        result.output = self._redact_text(result.output) if result.output else ""
+        if result.error:
+            result.error = self._redact_text(result.error)
 
         if assessment.reads_private_data and result.ok and self.settings.taint_tracking:
             self.taint()
@@ -319,12 +324,12 @@ class Sentinel:
             tool=tool.name,
             channel=channel_of(tool.name),
             args=redacted_args,
-            summary=assessment.summary,
+            summary=safe_summary,
             risk=assessment.risk.value,
             decision="allow",
             approved=approved,
             approval_scope=scope,
-            reasons=reasons,
+            reasons=safe_reasons,
             tainted=self.tainted,
             egress_target=assessment.egress_target,
             grant_key=key,
@@ -336,11 +341,17 @@ class Sentinel:
         )
         return result
 
-    def _redact_obj(self, value: Any) -> Any:
-        text = json.dumps(value, ensure_ascii=False, default=str)
+    _URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#\s'\"<>]+)@")
+
+    def _redact_text(self, text: str) -> str:
+        out = str(text or "")
         if self.vault is not None:
-            text = self.vault.redact(text)
-        text = PLACEHOLDER_RE.sub(lambda m: "{{vault:" + m.group(1) + "}}", text)
+            out = self.vault.redact(out)
+        out = self._URL_CREDS_RE.sub(r"\1[REDACTED]@", out)
+        return PLACEHOLDER_RE.sub(lambda m: "{{vault:" + m.group(1) + "}}", out)
+
+    def _redact_obj(self, value: Any) -> Any:
+        text = self._redact_text(json.dumps(value, ensure_ascii=False, default=str))
         try:
             return json.loads(text)
         except json.JSONDecodeError:

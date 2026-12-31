@@ -99,3 +99,22 @@ def test_safe_execute_handles_raw_json_and_exceptions():
     bad = _run(safe_execute(t, {"__raw__": "{broken"}))
     assert not bad.ok and "not valid JSON" in (bad.error or "")
     assert isinstance(t.assess({}), CallAssessment)
+
+
+def test_p2_3_ssrf_gaierror_fail_closed_and_url_credentials_blocked(monkeypatch):
+    import socket
+
+    def fail_dns(_host, _port):
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr("app.core.tools.web.socket.getaddrinfo", fail_dns)
+    assert _is_private_host("unresolvable.invalid") is True
+
+    wf = WebFetch()
+    r = _run(wf.execute(url="https://alice:topsecret@example.com/private"))
+    assert not r.ok and "credentials" in (r.error or "").lower()
+    assert "topsecret" not in wf.assess({"url": "https://alice:topsecret@example.com/private"}).summary
+
+    with pytest.raises(PermissionError, match="credentials"):
+        _run(fetch_public("https://alice:topsecret@example.com/", timeout=5.0))
+
