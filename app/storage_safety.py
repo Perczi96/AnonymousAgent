@@ -128,7 +128,10 @@ def record_run_ledger_health(
         None if safe_state == "ok" else "write_failed"
     )
     with _HEALTH_LOCK:
-        if safe_state != "ok" or _RUN_LEDGER_STATE == "ok":
+        if safe_state == "ok":
+            if _RUN_LEDGER_STATE == "degraded":
+                _RUN_LEDGER_STATE = "ok"
+        else:
             _RUN_LEDGER_STATE = safe_state
         if quarantined:
             _RUN_LEDGER_QUARANTINE_COUNT += 1

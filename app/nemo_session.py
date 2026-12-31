@@ -2900,7 +2900,7 @@ class NemoSession:
             lambda st: st.finish_run(
                 rid,
                 status,
-                plan_snapshot=(self.plan if self.plan else None),
+                plan_snapshot=(self.plan if self.plan else ...),
                 sensitive=self._is_run_ledger_sensitive(),
             ),
         )

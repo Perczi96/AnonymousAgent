@@ -27,9 +27,15 @@ from app.run_ledger import (
     TRUNCATION_MARKER,
     RunLedgerCorruptionError,
     RunLedgerStore,
+    RunLedgerValidationError,
     classify_tool_mutating,
 )
-from app.storage_safety import get_run_ledger_storage_health, get_storage_health, reset_storage_health
+from app.storage_safety import (
+    get_run_ledger_storage_health,
+    get_storage_health,
+    record_run_ledger_health,
+    reset_storage_health,
+)
 from app.version import APP_VERSION
 
 
@@ -835,3 +841,295 @@ def test_kv_cache_and_version_invariants_unchanged(tmp_path):
     tools = sess._get_kv_tool_params()
     assert len(tools) == 36
     assert sess._get_kv_prefix_bytes() == sess._get_kv_prefix_bytes()
+
+
+# ---------------------------------------------------------------------------
+# 17. PR #14 audit regressions (P1-1, P1-2, P2-1, P2-2)
+# ---------------------------------------------------------------------------
+
+def _parse_sse_events(body: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for line in body.splitlines():
+        if line.startswith("data: "):
+            events.append(json.loads(line[6:]))
+    return events
+
+
+def test_p1_1_finalized_steps_are_immutable_including_unknown(tmp_path):
+    store = RunLedgerStore(tmp_path)
+    t0 = 1_700_010_000.0
+    store.begin_run(run_id="run-imm", session_id="s-imm", now=t0)
+
+    # Create step 1 (finalized as unknown), step 2 (intended -> stays intended), step 3 (completed)
+    s1 = store.record_step_intended(run_id="run-imm", tool_name="shell", args={"command": "echo 1"}, now=t0 + 1)
+    assert store.record_step_result(run_id="run-imm", seq=s1, status="unknown", result_summary="unknown outcome", now=t0 + 2) is True
+
+    s2 = store.record_step_intended(run_id="run-imm", tool_name="web_search", args={"query": "keep"}, now=t0 + 3)
+    s3 = store.record_step_intended(run_id="run-imm", tool_name="web_fetch", args={"url": "https://example.com"}, now=t0 + 4)
+    assert store.record_step_result(run_id="run-imm", seq=s3, status="completed", result_summary="ok", now=t0 + 5) is True
+
+    # Attempt to overwrite unknown -> completed (must fail and leave everything untouched)
+    assert store.record_step_result(run_id="run-imm", seq=s1, status="completed", result_summary="fake overwrite", approval="allow", now=t0 + 50) is False
+    # Attempt to overwrite unknown with sensitive=True (must also fail without scrubbing args)
+    assert store.record_step_result(run_id="run-imm", seq=s1, status="failed", sensitive=True, now=t0 + 55) is False
+    # Attempt to overwrite completed -> failed
+    assert store.record_step_result(run_id="run-imm", seq=s3, status="failed", result_summary="late fail", now=t0 + 60) is False
+
+    run = store.get_run("run-imm")
+    assert run["heartbeat_at"] == t0 + 5
+    assert run["last_checkpoint_seq"] == 3
+    by_seq = {s["seq"]: s for s in run["steps"]}
+    assert by_seq[s1]["status"] == "unknown"
+    assert by_seq[s1]["result_summary"] == "unknown outcome"
+    assert by_seq[s1]["approval"] is None
+    assert by_seq[s1]["args_redacted_json"] is not None
+    assert by_seq[s1]["finished_at"] == t0 + 2
+    assert by_seq[s2]["status"] == "intended"
+    assert by_seq[s3]["status"] == "completed"
+    assert by_seq[s3]["result_summary"] == "ok"
+
+
+def test_p1_1_record_step_intended_rejects_missing_or_finished_run(tmp_path):
+    store = RunLedgerStore(tmp_path)
+    store.begin_run(run_id="run-open", session_id="s-append", now=100.0)
+    store.finish_run("run-open", "completed", now=105.0)
+
+    with pytest.raises(RunLedgerValidationError) as exc_missing:
+        store.record_step_intended(run_id="does-not-exist", tool_name="shell", args={"command": "ls"})
+    assert exc_missing.value.code == "run_not_found"
+
+    with pytest.raises(RunLedgerValidationError) as exc_done:
+        store.record_step_intended(run_id="run-open", tool_name="shell", args={"command": "ls"})
+    assert exc_done.value.code == "run_not_running"
+
+    assert store.get_run("run-open")["steps"] == []
+
+    # Also rejected on crashed / interrupted runs
+    store.begin_run(run_id="run-int", session_id="s-append", now=110.0)
+    store.finish_run("run-int", "interrupted", now=111.0)
+    with pytest.raises(RunLedgerValidationError) as exc_int:
+        store.record_step_intended(run_id="run-int", tool_name="web_search", args={"query": "late"})
+    assert exc_int.value.code == "run_not_running"
+    assert store.get_run("run-int")["steps"] == []
+
+
+def test_p1_2_begin_run_idempotency_and_conflicts(tmp_path):
+    store = RunLedgerStore(tmp_path)
+    t0 = 1_700_020_000.0
+    first = store.begin_run(
+        run_id="run-idem",
+        session_id="sess-idem",
+        plan_snapshot=[{"id": "1", "text": "initial", "status": "pending"}],
+        model="m1",
+        provider="p1",
+        now=t0,
+    )
+    seq = store.record_step_intended(run_id="run-idem", tool_name="web_search", args={"query": "q"}, now=t0 + 2)
+    store.record_step_result(run_id="run-idem", seq=seq, status="completed", result_summary="ok", now=t0 + 3)
+
+    # Repeating begin_run for same running run/session returns existing row without resetting state
+    second = store.begin_run(
+        run_id="run-idem",
+        session_id="sess-idem",
+        plan_snapshot=[{"id": "1", "text": "different", "status": "done"}],
+        now=t0 - 100,
+    )
+    assert second == first or (
+        second["run_id"] == "run-idem"
+        and second["started_at"] == t0
+        and second["heartbeat_at"] == t0 + 3
+        and second["last_checkpoint_seq"] == 1
+        and "initial" in second["plan_snapshot_json"]
+    )
+    assert second["started_at"] == t0
+    assert second["heartbeat_at"] == t0 + 3
+    assert second["last_checkpoint_seq"] == 1
+    assert len(store.get_run("run-idem")["steps"]) == 1
+
+    # Different session_id with same run_id -> controlled validation error
+    with pytest.raises(RunLedgerValidationError) as exc_mismatch:
+        store.begin_run(run_id="run-idem", session_id="other-sess", now=t0 + 10)
+    assert exc_mismatch.value.code == "run_session_mismatch"
+
+    # Already finished run_id -> controlled validation error
+    store.finish_run("run-idem", "completed", now=t0 + 20)
+    with pytest.raises(RunLedgerValidationError) as exc_finished:
+        store.begin_run(run_id="run-idem", session_id="sess-idem", now=t0 + 30)
+    assert exc_finished.value.code == "run_already_finished"
+
+
+def test_p1_2_exact_mode_creates_run_before_propose_plan_and_shares_single_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setenv("NEMO_SKIP_PROVIDER_WARMUP", "1")
+    monkeypatch.setenv("NEMO_DISABLE_AUTOMATION_SCHEDULER", "1")
+    server.SESSIONS.clear()
+    server.ACTIVE_CHATS.clear()
+    server.INTERRUPTED_SESSIONS.clear()
+
+    sess = NemoSession(tmp_path, _make_settings(), "exact-pre-sess", "workspace", load_existing=False)
+    sess.exact_mode = True
+    sess.plan_first = False
+    sess.sentinel = _AllowSentinel()
+    sess.refresh_mcp_tools = lambda force=False: asyncio.sleep(0)  # type: ignore[assignment]
+    sess.tools = ToolCollection(_DummyTool("web_search", lambda **kw: asyncio.sleep(0, result=ToolResult(output="search hit"))))
+    sess.llm = _ScriptedLLM([
+        _FakeResp(tool_calls=[_make_tool_call("ex1", "web_search", {"query": "exact"})]),
+        _FakeResp(content="exact mode done"),
+    ])
+    sess.save(touch=True)
+
+    seen_during_plan: dict[str, Any] = {}
+
+    async def fake_propose_plan(user_text, emit, image_paths=None, attachments=None):
+        runs_now = RunLedgerStore(tmp_path).list_runs("exact-pre-sess")
+        seen_during_plan["count"] = len(runs_now)
+        seen_during_plan["run_id"] = runs_now[0]["run_id"] if runs_now else None
+        seen_during_plan["status"] = runs_now[0]["status"] if runs_now else None
+        return {
+            "title": "Exact plan",
+            "steps": [{"id": "step-1", "text": "Run search", "status": "pending"}],
+        }
+
+    sess.propose_plan = fake_propose_plan  # type: ignore[assignment]
+    server.SESSIONS["exact-pre-sess"] = sess
+    try:
+        with TestClient(server.create_app()) as client:
+            resp = client.post("/api/chat", json={"session_id": "exact-pre-sess", "text": "do exact task"})
+            assert resp.status_code == 200
+            events = _parse_sse_events(resp.text)
+            meta = next(e for e in events if e.get("type") == "meta")
+            sse_run_id = meta["run_id"]
+    finally:
+        server.SESSIONS.pop("exact-pre-sess", None)
+
+    assert seen_during_plan["count"] == 1
+    assert seen_during_plan["run_id"] == sse_run_id
+    assert seen_during_plan["status"] == "running"
+
+    all_runs = RunLedgerStore(tmp_path).list_runs("exact-pre-sess")
+    assert len(all_runs) == 1
+    detail = RunLedgerStore(tmp_path).get_run(sse_run_id)
+    assert detail["status"] == "completed"
+    assert "Run search" in (detail["plan_snapshot_json"] or "")
+    assert len(detail["steps"]) == 1
+    assert detail["steps"][0]["tool_name"] == "web_search"
+    assert detail["steps"][0]["status"] == "completed"
+
+
+def test_p1_2_early_return_unknown_skill_closes_prestarted_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setenv("NEMO_SKIP_PROVIDER_WARMUP", "1")
+    monkeypatch.setenv("NEMO_DISABLE_AUTOMATION_SCHEDULER", "1")
+    server.SESSIONS.clear()
+    server.ACTIVE_CHATS.clear()
+    server.INTERRUPTED_SESSIONS.clear()
+
+    sess = NemoSession(tmp_path, _make_settings(), "skill-early-sess", "workspace", load_existing=False)
+    sess.save(touch=True)
+    server.SESSIONS["skill-early-sess"] = sess
+    try:
+        with TestClient(server.create_app()) as client:
+            resp = client.post("/api/chat", json={"session_id": "skill-early-sess", "text": "/no_such_skill_xyz hello"})
+            assert resp.status_code == 200
+            events = _parse_sse_events(resp.text)
+            sse_run_id = next(e for e in events if e.get("type") == "meta")["run_id"]
+    finally:
+        server.SESSIONS.pop("skill-early-sess", None)
+
+    run = RunLedgerStore(tmp_path).get_run(sse_run_id)
+    assert run is not None
+    assert run["status"] != "running"
+    assert run["status"] == "completed"
+    assert run["finished_at"] is not None
+
+
+def test_p1_2_prestart_ledger_failure_preserves_degraded_flag_and_chat_succeeds(tmp_path, monkeypatch):
+    reset_storage_health()
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setenv("NEMO_SKIP_PROVIDER_WARMUP", "1")
+    monkeypatch.setenv("NEMO_DISABLE_AUTOMATION_SCHEDULER", "1")
+    server.SESSIONS.clear()
+    server.ACTIVE_CHATS.clear()
+    server.INTERRUPTED_SESSIONS.clear()
+
+    sess = NemoSession(tmp_path, _make_settings(), "predeg-sess", "workspace", load_existing=False)
+    sess.llm = _ScriptedLLM([_FakeResp(content="pre-degraded ok")])
+    sess.save(touch=True)
+
+    def boom(self, **kwargs):
+        raise OSError("read-only fs")
+
+    monkeypatch.setattr(RunLedgerStore, "begin_run", boom)
+    server.SESSIONS["predeg-sess"] = sess
+    try:
+        with TestClient(server.create_app()) as client:
+            resp = client.post("/api/chat", json={"session_id": "predeg-sess", "text": "hello"})
+            assert resp.status_code == 200
+            assert "pre-degraded ok" in resp.text
+            st = client.get("/api/chat/status/predeg-sess").json()
+            assert st["run_ledger_degraded"] is True
+            assert st["run_ledger_error"] == "OSError"
+    finally:
+        server.SESSIONS.pop("predeg-sess", None)
+
+
+def test_p2_health_ok_clears_degraded_preserving_counters_and_not_quarantine(tmp_path):
+    reset_storage_health()
+    record_run_ledger_health("degraded", reason="write_failed", warning=True, write_error=True)
+    record_run_ledger_health("ok", reason="crash_recovered", warning=False, recovered_runs=2, recovered_unknown_steps=1)
+
+    rl = get_run_ledger_storage_health()
+    assert rl["run_ledger"] == "ok"
+    assert rl["write_error_count"] == 1
+    assert rl["recovered_runs"] == 2
+    assert rl["recovered_unknown_steps"] == 1
+
+    # Subsequent successful begin_run also clears degraded automatically
+    reset_storage_health()
+    record_run_ledger_health("degraded", reason="write_failed", warning=True, write_error=True)
+    store = RunLedgerStore(tmp_path)
+    store.begin_run(run_id="recover-health-1", session_id="s-h")
+    rl2 = get_run_ledger_storage_health()
+    assert rl2["run_ledger"] == "ok"
+    assert rl2["write_error_count"] == 1
+
+    # Quarantine state must NOT be masked by 'ok'
+    reset_storage_health()
+    record_run_ledger_health("quarantined", reason="corrupt_db", quarantined=True, warning=True)
+    record_run_ledger_health("ok", warning=False)
+    rl3 = get_run_ledger_storage_health()
+    assert rl3["run_ledger"] == "quarantined"
+    assert rl3["quarantine_count"] == 1
+
+
+def test_p2_finish_run_empty_plan_preserves_existing_snapshot(tmp_path):
+    store = RunLedgerStore(tmp_path)
+    initial_plan = [{"id": "1", "text": "Keep me", "status": "pending"}]
+    store.begin_run(run_id="run-keep-plan", session_id="s-plan", plan_snapshot=initial_plan)
+
+    assert store.finish_run("run-keep-plan", "completed", plan_snapshot=[]) is True
+    saved = store.get_run("run-keep-plan")
+    assert saved["plan_snapshot_json"] is not None
+    assert "Keep me" in saved["plan_snapshot_json"]
+
+    store.begin_run(run_id="run-keep-plan-none", session_id="s-plan", plan_snapshot=initial_plan)
+    assert store.finish_run("run-keep-plan-none", "interrupted", plan_snapshot=None) is True
+    saved2 = store.get_run("run-keep-plan-none")
+    assert saved2["plan_snapshot_json"] is not None
+    assert "Keep me" in saved2["plan_snapshot_json"]
+
+    # End-to-end via NemoSession when self.plan is cleared before chat exit
+    sess = NemoSession(tmp_path, _make_settings(), "s-plan-sess", "workspace", load_existing=False)
+    sess.plan = initial_plan
+
+    async def clear_plan_llm(messages, kw):
+        sess.plan = []
+        return _FakeResp(content="done without clearing ledger plan")
+
+    sess.llm = _ScriptedLLM([clear_plan_llm])
+    asyncio.run(sess.chat("check plan preserve", lambda ev: None, _run_id="run-keep-plan-sess"))
+    saved3 = store.get_run("run-keep-plan-sess")
+    assert saved3["status"] == "completed"
+    assert saved3["plan_snapshot_json"] is not None
+    assert "Keep me" in saved3["plan_snapshot_json"]
+

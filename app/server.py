@@ -2953,9 +2953,43 @@ def create_app() -> FastAPI:
         async def run_and_stream():
             from app.nemo_session import ChatEvent
             had_error=False
+            ledger_prestart_ok = False
+            ledger_prestart_degraded = False
             try:
                 async with chat_lock:
                     if cancel_event.is_set(): return
+                    # Start the run ledger entry BEFORE Vision analysis and exact-mode propose_plan
+                    # so a crash in the pre-chat phase still leaves a durable running record.
+                    if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") != "1" and not _is_restore_in_progress():
+                        try:
+                            from app.run_ledger import RunLedgerStore
+                            from app.version import APP_VERSION
+                            sess.run_ledger_degraded = False
+                            sess.run_ledger_error = None
+                            _pre_llm = dict(getattr(sess, "llm_config", None) or (getattr(sess, "app_settings", None) or {}).get("llm") or {})
+                            _pre_sens = bool(sess._is_run_ledger_sensitive()) if hasattr(sess, "_is_run_ledger_sensitive") else False
+                            _pre_row = await asyncio.to_thread(
+                                RunLedgerStore(ROOT).begin_run,
+                                run_id=run_id,
+                                session_id=sid,
+                                kind="chat",
+                                parent_run_id=None,
+                                plan_snapshot=(sess.plan if getattr(sess, "plan", None) else None),
+                                model=(str(_pre_llm.get("model") or "") or None),
+                                provider=(str(_pre_llm.get("provider") or "") or None),
+                                app_version=APP_VERSION,
+                                sensitive=_pre_sens,
+                            )
+                            if _pre_row is not None:
+                                ledger_prestart_ok = True
+                        except Exception as _ledger_exc:
+                            ledger_prestart_degraded = True
+                            if hasattr(sess, "_mark_run_ledger_degraded"):
+                                try:
+                                    sess._mark_run_ledger_degraded(_ledger_exc, "begin_run")
+                                except Exception:
+                                    pass
+                    _chat_run_id = None if ledger_prestart_degraded else run_id
                     task_text=base_text
                     # Local worker variable must exist even for text-only messages.
                     image_paths=[]
@@ -2971,11 +3005,29 @@ def create_app() -> FastAPI:
                         draft=await sess.propose_plan(text,lambda ev:None,image_paths=image_paths,attachments=attachments)
                         emit(ChatEvent("plan_draft",{"title":draft.get("title"),"steps":draft.get("steps"),"text":"## "+str(draft.get("title") or "Plan")+"\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(draft.get("steps") or []))+"\n\nTryb dokładny: plan wykonuję automatycznie, a na końcu weryfikuję wynik."}))
                         sess.plan=draft.get("steps") or [];sess._plan_title=draft.get("title") or "Plan";sess.pending_plan=None;sess._plan_execution_instruction="Realizuj plan po kolei i weryfikuj rezultaty. plan_update stosuj tylko przy istotnej zmianie statusu; łącz batch updates z narzędziami roboczymi i nie wykonuj pustej tury wyłącznie dla checklisty."
+                        if ledger_prestart_ok and os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") != "1" and not _is_restore_in_progress():
+                            try:
+                                from app.run_ledger import RunLedgerStore
+                                _plan_sens = bool(sess._is_run_ledger_sensitive()) if hasattr(sess, "_is_run_ledger_sensitive") else False
+                                await asyncio.to_thread(
+                                    RunLedgerStore(ROOT).update_plan_snapshot,
+                                    run_id,
+                                    sess.plan,
+                                    sensitive=_plan_sens,
+                                )
+                            except Exception as _plan_exc:
+                                ledger_prestart_degraded = True
+                                _chat_run_id = None
+                                if hasattr(sess, "_mark_run_ledger_degraded"):
+                                    try:
+                                        sess._mark_run_ledger_degraded(_plan_exc, "update_plan_snapshot")
+                                    except Exception:
+                                        pass
                         sess._emit_plan(sess._plan_title,sess.plan)
                         execute_text="Zrealizuj zadanie użytkownika: "+task_text+"\n\nPlan wykonania:\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(sess.plan))+"\nWykonaj plan, sprawdź rezultaty i podaj wynik. plan_update wywołuj tylko dla istotnych zmian statusu; nie rób osobnej tury wyłącznie dla checklisty."
-                        await sess.chat(execute_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths,_run_id=run_id,_restore_in_progress_fn=_is_restore_in_progress)
+                        await sess.chat(execute_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths,_run_id=_chat_run_id,_restore_in_progress_fn=_is_restore_in_progress)
                     else:
-                        await sess.chat(task_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths,_run_id=run_id,_restore_in_progress_fn=_is_restore_in_progress)
+                        await sess.chat(task_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths,_run_id=_chat_run_id,_restore_in_progress_fn=_is_restore_in_progress)
             except asyncio.CancelledError:
                 run_telemetry["last_state"] = "stopped"
                 try:await queue.put({"type":"status","state":"stopped","run_id":run_id})

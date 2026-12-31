@@ -807,6 +807,23 @@ class RunLedgerStore:
             with self._connect(readonly=False) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    existing = conn.execute(
+                        "SELECT * FROM runs WHERE run_id = ?",
+                        (clean_run_id,),
+                    ).fetchone()
+                    if existing is not None:
+                        if str(existing["session_id"]) != clean_session_id:
+                            raise RunLedgerValidationError(
+                                "run_session_mismatch",
+                                f"run_id already belongs to a different session: {clean_run_id}",
+                            )
+                        if str(existing["status"]) != "running":
+                            raise RunLedgerValidationError(
+                                "run_already_finished",
+                                f"run_id is already in status {existing['status']!r}",
+                            )
+                        conn.execute("COMMIT")
+                        return _run_row_to_dict(existing)
                     conn.execute(
                         """
                         INSERT INTO runs (
@@ -834,6 +851,7 @@ class RunLedgerStore:
                     conn.execute("ROLLBACK")
                     raise
             self._refresh_verified_sig()
+            record_run_ledger_health("ok", warning=False)
             return _run_row_to_dict(row) if row is not None else None
 
     def heartbeat(self, run_id: str, *, now: float | None = None) -> bool:
@@ -928,6 +946,20 @@ class RunLedgerStore:
             with self._connect(readonly=False) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    run_row = conn.execute(
+                        "SELECT status FROM runs WHERE run_id = ?",
+                        (clean_run_id,),
+                    ).fetchone()
+                    if run_row is None:
+                        raise RunLedgerValidationError(
+                            "run_not_found",
+                            f"run not found: {clean_run_id}",
+                        )
+                    if str(run_row["status"]) != "running":
+                        raise RunLedgerValidationError(
+                            "run_not_running",
+                            f"cannot append step to run in status {run_row['status']!r}",
+                        )
                     row = conn.execute(
                         "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM run_steps WHERE run_id = ?",
                         (clean_run_id,),
@@ -973,7 +1005,10 @@ class RunLedgerStore:
         sensitive: bool = False,
         now: float | None = None,
     ) -> bool:
-        """Finalize an intended step and advance runs.last_checkpoint_seq atomically."""
+        """Finalize an intended step and advance runs.last_checkpoint_seq atomically.
+
+        Already finalized steps (including 'unknown') are immutable and return False.
+        """
         if is_read_only_guard_active():
             return False
         clean_run_id = str(run_id or "").strip()
@@ -1002,7 +1037,7 @@ class RunLedgerStore:
                                 result_summary = NULL,
                                 approval = ?,
                                 finished_at = ?
-                            WHERE run_id = ? AND seq = ?
+                            WHERE run_id = ? AND seq = ? AND status = 'intended'
                             """,
                             (clean_status, clean_approval, ts, clean_run_id, int(seq)),
                         )
@@ -1014,7 +1049,7 @@ class RunLedgerStore:
                                 result_summary = ?,
                                 approval = ?,
                                 finished_at = ?
-                            WHERE run_id = ? AND seq = ?
+                            WHERE run_id = ? AND seq = ? AND status = 'intended'
                             """,
                             (clean_status, summary, clean_approval, ts, clean_run_id, int(seq)),
                         )
@@ -1048,7 +1083,10 @@ class RunLedgerStore:
         sensitive: bool = False,
         now: float | None = None,
     ) -> bool:
-        """Finalize a running run as completed/interrupted/crashed/discarded."""
+        """Finalize a running run as completed/interrupted/crashed/discarded.
+
+        Passing plan_snapshot=None or an empty plan preserves any existing plan_snapshot_json.
+        """
         if is_read_only_guard_active():
             return False
         clean_run_id = str(run_id or "").strip()
@@ -1066,12 +1104,14 @@ class RunLedgerStore:
             with self._connect(readonly=False) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    if plan_snapshot is not ...:
-                        plan_json = (
-                            None
-                            if (sensitive or plan_snapshot is None)
-                            else serialize_redacted_json(plan_snapshot, max_chars=MAX_PLAN_SNAPSHOT_CHARS)
-                        )
+                    has_nonempty_plan = (
+                        plan_snapshot is not ...
+                        and plan_snapshot is not None
+                        and not sensitive
+                        and bool(plan_snapshot)
+                    )
+                    if has_nonempty_plan:
+                        plan_json = serialize_redacted_json(plan_snapshot, max_chars=MAX_PLAN_SNAPSHOT_CHARS)
                         cur = conn.execute(
                             """
                             UPDATE runs
