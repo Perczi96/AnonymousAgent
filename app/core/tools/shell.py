@@ -20,10 +20,19 @@ from app.core.stdio import decode_output
 from app.core.tools.base import BaseTool, CallAssessment, number_arg
 
 _SECRET_ENV = re.compile(
-    r"(KEY|TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|_AUTH|AUTH_|COOKIE|SESSION)", re.IGNORECASE
+    r"(KEY|TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|_AUTH|AUTH_|COOKIE|SESSION|"
+    r"_PWD(?:_|$)|(?:^|_)DSN(?:_|$))",
+    re.IGNORECASE,
 )
 _SECRET_ENV_PREFIXES = ("NEMO_", "AWS_", "AZURE_", "GOOGLE_", "GH_", "GITHUB_", "NPM_")
 _ALWAYS_DROP = {"SSH_AUTH_SOCK", "GPG_AGENT_INFO"}
+_URL_WITH_CREDS_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#\s'\"<>]+@")
+
+
+def _value_has_url_credentials(name_upper: str, value: str) -> bool:
+    if not (name_upper.endswith(("_URL", "_URI")) or name_upper in ("URL", "URI") or "PROXY" in name_upper):
+        return False
+    return bool(_URL_WITH_CREDS_RE.search(str(value or "")))
 
 NETWORK_PROGRAMS = frozenset(
     {
@@ -81,6 +90,7 @@ def scrubbed_env(source: dict[str, str] | None = None) -> dict[str, str]:
             name in _ALWAYS_DROP
             or _SECRET_ENV.search(upper)
             or upper.startswith(_SECRET_ENV_PREFIXES)
+            or _value_has_url_credentials(upper, value)
         ):
             continue
         env[name] = value

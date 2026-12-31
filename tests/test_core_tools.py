@@ -118,3 +118,30 @@ def test_p2_3_ssrf_gaierror_fail_closed_and_url_credentials_blocked(monkeypatch)
     with pytest.raises(PermissionError, match="credentials"):
         _run(fetch_public("https://alice:topsecret@example.com/", timeout=5.0))
 
+
+def test_p2_4_scrubbed_env_filters_url_credentials_pwd_and_dsn():
+    env = scrubbed_env(
+        {
+            "PATH": "/usr/bin",
+            "HOME": "/home/demo",
+            "PWD": "/tmp/work",
+            "PUBLIC_URL": "https://example.com/api",
+            "HTTP_PROXY_SAFE": "http://proxy.local:8080",
+            "DATABASE_URL": "postgres://app:synth_db_pw@db.internal:5432/app",
+            "REDIS_URL": "redis://:synth_redis_pw@redis.internal:6379/0",
+            "MONGODB_URI": "mongodb+srv://u:synth_mongo_pw@cluster.example/db",
+            "HTTPS_PROXY": "http://px_user:synth_px_pw@proxy.internal:8080",
+            "MYSQL_PWD": "synth_mysql_pw",
+            "SENTRY_DSN": "https://synth_dsn@o1.ingest.sentry.io/1",
+            "MY_API_KEY": "synth_api_key",
+        }
+    )
+    assert env["PATH"] == "/usr/bin"
+    assert env["HOME"] == "/home/demo"
+    assert env["PWD"] == "/tmp/work"
+    assert env["PUBLIC_URL"] == "https://example.com/api"
+    assert env["HTTP_PROXY_SAFE"] == "http://proxy.local:8080"
+    for dropped in ("DATABASE_URL", "REDIS_URL", "MONGODB_URI", "HTTPS_PROXY", "MYSQL_PWD", "SENTRY_DSN", "MY_API_KEY"):
+        assert dropped not in env, f"{dropped} should have been stripped"
+
+
