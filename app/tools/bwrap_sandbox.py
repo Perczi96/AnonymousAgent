@@ -334,7 +334,7 @@ def localize_bwrap_status(status: dict[str, Any], lang: str = "pl") -> dict[str,
 
 
 class BwrapWorkspaceSandbox:
-    """Drop-in sandbox wrapper matching nanomuse's `.active` / `.wrap()` contract."""
+    """Drop-in sandbox wrapper matching app.core's `.active` / `.wrap()` contract."""
 
     blocks_network: bool = True
 

@@ -546,7 +546,7 @@ def _mechanical_summary(old: list[Any], lang='pl', limit_chars=5000, prior_state
 
 def inject_research_state_block(messages: list[Any], research_state: Any = None, plan: list[dict[str, Any]] | None = None) -> list[Any]:
     """Upsert one deterministic backend state block after the frozen system prefix."""
-    from nanomuse.schema import Message
+    from app.core.schema import Message
     from app.research_state import normalize_research_state
     state = normalize_research_state(research_state)
     prefix = "[RESEARCH STATE — BACKEND]"
@@ -589,7 +589,7 @@ def inject_research_state_block(messages: list[Any], research_state: Any = None,
 
 
 async def compress_history(llm: Any, messages: list[Any], lang: str='pl', keep_last: int=DEFAULT_KEEP_LAST, manual: bool=False, research_state: Any = None, plan: list[dict[str, Any]] | None = None) -> list[Any]:
-    from nanomuse.schema import Message
+    from app.core.schema import Message
     messages = sanitize_text_tree(messages or [])
     if not messages:
         return messages
@@ -724,7 +724,7 @@ def _manual_shrink_tool_results(messages: list[Any], limit: int = 700, preserve_
 async def compress_history_manual(llm: Any, messages: list[Any], lang: str = "pl",
                                   keep_turns: int = 2) -> tuple[list[Any], list[Any]]:
     """Aggressive user-requested compaction; returns compact messages and full archived prefix."""
-    from nanomuse.schema import Message
+    from app.core.schema import Message
     messages = sanitize_text_tree(messages or [])
     if not messages:
         return messages, []

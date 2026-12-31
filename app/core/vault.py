@@ -1,6 +1,6 @@
 """Encrypted credential vault (Fernet / AES-128-CBC + HMAC).
 
-Adapted in part from nanoMuse (GNU GPL-3.0-or-later); see NOTICE for attribution.
+See NOTICE for GNU GPL-3.0-or-later license and historical attribution.
 """
 
 from __future__ import annotations

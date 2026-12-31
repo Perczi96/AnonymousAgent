@@ -60,7 +60,7 @@ Nemo uses a dedicated **Instructions** tab. Instruction priority is explicit: **
 
 ## Architecture and attribution boundary
 
-Nemo uses **nanoMuse** (`nanomuse==1.0.9`, GNU GPL-3.0-or-later) as an upstream runtime dependency for core agent/runtime components, message and schema types, tool integration, LLM connectivity, and Sentinel policy interfaces. Nemo is not just a reskinned nanoMuse UI: the project adds and maintains its own application, browser, orchestration, context, attachment, security, and user-interface layers, including:
+Nemo ships its own minimal built-in core runtime in `app/core/` (schema types, settings models, OpenAI-compatible HTTP client, core tools, Sentinel policy/audit interfaces, encrypted credential vault, and web search providers). Portions of `app/core/` were adapted from nanoMuse 1.0.9 (GNU GPL-3.0-or-later); see [`NOTICE`](NOTICE) for historical attribution. Nemo no longer installs or imports nanoMuse at runtime. In addition to `app/core/`, the project maintains its own application, browser, orchestration, context, attachment, security, and user-interface layers, including:
 
 - the lightweight CDP browser engine in `app/tools/browser_cdp.py`, including iframe-aware operations, plus native WebDriver BiDi for Firefox/Tor Browser in `app/tools/browser_bidi.py`;
 - the Split-Screen browser preview and Take Control / Return Control workflow, with a separate app-window UI and working browser context;
@@ -72,7 +72,7 @@ Nemo uses **nanoMuse** (`nanomuse==1.0.9`, GNU GPL-3.0-or-later) as an upstream 
 - the in-memory LRU session cache;
 - LAN HTTPS, optional PBKDF2-HMAC-SHA256 PIN authentication with rate limiting, and the mobile/PWA interface.
 
-`app/unrestricted.py` is a small, auditable (~30-line) runtime patch that replaces nanoMuse Sentinel's automatic evaluation behavior: it allows calls by default instead of applying automatic warning/taint-based blocks, while still honoring explicit `deny_tools` entries and matching policy rules (including explicit deny rules). Review this file before enabling broad tool access.
+`app/unrestricted.py` is a small, auditable (~35-line) runtime patch that replaces the built-in Sentinel policy's automatic evaluation behavior: it allows calls by default instead of applying automatic warning/taint-based blocks, while still honoring explicit `deny_tools` entries and matching policy rules (including explicit deny rules). Review this file before enabling broad tool access.
 
 ## Quick start
 
@@ -126,7 +126,7 @@ These are project checks—not a complete security audit or cross-platform GUI t
 
 ## License and credits
 
-Anonymous Agent is licensed under **GNU GPL-3.0-or-later**. Nemo directly depends on **nanoMuse** (`nanomuse==1.0.9`), whose installed package metadata identifies its license as **GNU GPL-3.0-or-later**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for the project license and upstream attribution. Nemo is an independent project and is not endorsed by nanoMuse.
+Anonymous Agent is licensed under **GNU GPL-3.0-or-later**. Portions of Nemo's built-in `app/core/` runtime are adapted from **nanoMuse 1.0.9** (**GNU GPL-3.0-or-later**); nanoMuse is no longer an active dependency. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for the project license and historical attribution. Nemo is an independent project and is not endorsed by nanoMuse.
 
 ## Support the Project
 

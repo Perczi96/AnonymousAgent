@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, quote
 
-from nanomuse.schema import RiskLevel
-from nanomuse.tools.base import BaseTool, CallAssessment, ToolResult
+from app.core.schema import RiskLevel
+from app.core.tools.base import BaseTool, CallAssessment, ToolResult
 
 from app.tools.simple_cdp import CDPSession, http_json, CDPError
 from app.tools.browser_window_guard import (active_x11_window, guard_profile_windows, raise_profile_windows,

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Optional
 
-from nanomuse.tools.base import BaseTool, ToolResult, RiskLevel
+from app.core.tools.base import BaseTool, ToolResult, RiskLevel
 
 VALID_STATUSES = ("pending", "in_progress", "done", "retry", "failed", "skipped")
 STATUS_ALIASES = {"completed":"done", "complete":"done", "finished":"done", "running":"in_progress", "active":"in_progress", "error":"failed"}

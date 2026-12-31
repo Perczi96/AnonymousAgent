@@ -401,7 +401,7 @@ def test_subagent_model_can_use_another_configured_provider(tmp_path, monkeypatc
         "base_url":"https://openrouter.example/v1","api_key":"test-only-secret","max_tokens":2048,"timeout":90}}}
     session.subagent_semaphore=SubagentSemaphore(2);session.staging_manager=StagingManager(workspace,tmp_path/"staging")
     session.subagent_cards=[];session._current_emit=None
-    from nanomuse.config import LLMSettings
+    from app.core.config import LLMSettings
     session._llm_settings=lambda:LLMSettings(model="main-model",provider="openai",base_url="https://main.example/v1",
         api_key="main-test-key",max_tokens=4096,temperature=.2,timeout=180)
     session.save=lambda **_kwargs:True

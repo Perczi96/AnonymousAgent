@@ -37,11 +37,11 @@ def test_analyze_uses_reasoning_config_and_enough_output_tokens(tmp_path, monkey
     class FakeLLM:
         async def ask(self, messages, **kwargs):
             return FakeResponse()
-    import nanomuse.llm.factory
+    import app.core.llm.factory
     def create(cfg, **kwargs):
         captured["config"] = cfg
         return FakeLLM()
-    monkeypatch.setattr(nanomuse.llm.factory, "create_llm", create)
+    monkeypatch.setattr(app.core.llm.factory, "create_llm", create)
     response = _client(tmp_path, monkeypatch).post("/api/learning/analyze", json={"limit": 10})
     assert response.status_code == 200
     cfg = captured["config"]
@@ -58,8 +58,8 @@ def test_analyze_reports_empty_reasoning_content_clearly(tmp_path, monkeypatch):
     class FakeLLM:
         async def ask(self, messages, **kwargs):
             return FakeResponse()
-    import nanomuse.llm.factory
-    monkeypatch.setattr(nanomuse.llm.factory, "create_llm", lambda *a, **k: FakeLLM())
+    import app.core.llm.factory
+    monkeypatch.setattr(app.core.llm.factory, "create_llm", lambda *a, **k: FakeLLM())
     response = _client(tmp_path, monkeypatch).post("/api/learning/analyze", json={"limit": 10})
     assert response.status_code == 502
     assert "pusty content" in response.json()["message"]
@@ -71,8 +71,8 @@ def test_analyze_reports_timeout_in_polish(tmp_path, monkeypatch):
     class FakeLLM:
         async def ask(self, messages, **kwargs):
             raise asyncio.TimeoutError("provider deadline")
-    import nanomuse.llm.factory
-    monkeypatch.setattr(nanomuse.llm.factory, "create_llm", lambda *a, **k: FakeLLM())
+    import app.core.llm.factory
+    monkeypatch.setattr(app.core.llm.factory, "create_llm", lambda *a, **k: FakeLLM())
     response = _client(tmp_path, monkeypatch).post("/api/learning/analyze", json={"limit": 10})
     assert response.status_code == 502
     assert "Przekroczono limit czasu odpowiedzi modelu" in response.json()["message"]
@@ -85,8 +85,8 @@ def test_analyze_reports_http_429_in_polish(tmp_path, monkeypatch):
     class FakeLLM:
         async def ask(self, messages, **kwargs):
             raise ProviderError("Too many requests")
-    import nanomuse.llm.factory
-    monkeypatch.setattr(nanomuse.llm.factory, "create_llm", lambda *a, **k: FakeLLM())
+    import app.core.llm.factory
+    monkeypatch.setattr(app.core.llm.factory, "create_llm", lambda *a, **k: FakeLLM())
     response = _client(tmp_path, monkeypatch).post("/api/learning/analyze", json={"limit": 10})
     assert response.status_code == 502
     assert "HTTP 429" in response.json()["message"]

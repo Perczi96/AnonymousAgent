@@ -95,8 +95,8 @@ def test_api_full_cycle_with_mocked_llm_and_no_production_files(tmp_path,monkeyp
             captured["context"]=messages[-1].content
             captured["tools"]=kwargs.get("tools")
             return FakeResponse()
-    import nanomuse.llm.factory
-    monkeypatch.setattr(nanomuse.llm.factory,"create_llm",lambda *a,**k:FakeLLM())
+    import app.core.llm.factory
+    monkeypatch.setattr(app.core.llm.factory,"create_llm",lambda *a,**k:FakeLLM())
     client=TestClient(server.create_app())
     got=client.get("/api/learning");assert got.status_code==200 and got.json()["stats"]["pending_count"]==0
     analyzed=client.post("/api/learning/analyze",json={"limit":10})
@@ -144,7 +144,7 @@ def test_approved_context_is_bounded_and_does_not_change_frozen_36_tool_prefix(t
     session=NemoSession(tmp_path,{},"learning-kv-test","workspace",load_existing=False)
     params=session._get_kv_tool_params();prefix=session._get_kv_prefix_bytes()
     assert len(params)==36 and sum(x["function"]["name"]=="subagent_run" for x in params)==1
-    from nanomuse.schema import Message
+    from app.core.schema import Message
     session.messages.append(Message.system(context))
     assert session._get_kv_prefix_bytes()==prefix
 

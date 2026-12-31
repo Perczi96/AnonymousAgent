@@ -152,7 +152,7 @@ def test_length_truncation_raises_only_session_output_budget_and_keeps_reasoning
 
 
 def test_files_append_is_available_for_coherent_large_file_chunks(tmp_path):
-    from nanomuse.tools import Files
+    from app.core.tools import Files
 
     files = Files(workspace=tmp_path)
     first = asyncio.run(files.execute(action="write", path="index.html", content="<main>Start"))
@@ -246,14 +246,14 @@ def test_raw_sse_tool_call_fragments_refresh_idle_clock_before_sdk_assembles_cal
     asyncio.run(run())
 
 
-def test_raw_stream_wrapper_uses_nanomuse_httpx2_async_byte_stream_base():
-    import httpx2
+def test_raw_stream_wrapper_uses_httpx_async_byte_stream_base():
+    import httpx
     from app.nemo_session import _ActivityByteStream
     async def empty_stream():
         if False:
             yield b""
     wrapped = _ActivityByteStream(empty_stream(), asyncio.Event(), [0.0], asyncio.new_event_loop())
-    assert isinstance(wrapped, httpx2.AsyncByteStream)
+    assert isinstance(wrapped, httpx.AsyncByteStream)
 
 
 def test_nemo_files_write_plus_six_appends_preserves_python_and_avoids_healing_loop(tmp_path):

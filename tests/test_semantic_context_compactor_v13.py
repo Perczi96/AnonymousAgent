@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import asyncio
 
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 from app.context_compress import (
     compress_history, estimate_messages_tokens, has_compressible_content,

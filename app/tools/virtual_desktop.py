@@ -653,8 +653,8 @@ def get_virtual_desktop(): return _MANAGER
 
 # Opt-in tool: added to Nemo's tool collection only when data/virtual_desktop.json enables it.
 try:
-    from nanomuse.tools.base import BaseTool
-    from nanomuse.schema import RiskLevel, ToolResult
+    from app.core.tools.base import BaseTool
+    from app.core.schema import RiskLevel, ToolResult
     from typing import ClassVar
     class VirtualDesktopTool(BaseTool):
         name: str = 'virtual_desktop'

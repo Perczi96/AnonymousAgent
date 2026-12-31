@@ -4,7 +4,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-from nanomuse.schema import Message, ToolCall, Function, ToolResult
+from app.core.schema import Message, ToolCall, Function, ToolResult
 
 
 def test_sanitize_text_preserves_unicode_and_repairs_only_unpaired_surrogates():

@@ -13,7 +13,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
-from nanomuse.schema import Message, ToolCall, ToolResult
+from app.core.schema import Message, ToolCall, ToolResult
 
 from app import context_compress, nemo_session, redaction, session_persist, site_filter, updater
 from app.browser_recipes import BrowserEngineAdapter

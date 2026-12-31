@@ -14,8 +14,8 @@ from typing import ClassVar
 from urllib.parse import urlparse
 from urllib.request import Request
 
-from nanomuse.schema import RiskLevel, ToolResult
-from nanomuse.tools.base import BaseTool
+from app.core.schema import RiskLevel, ToolResult
+from app.core.tools.base import BaseTool
 
 
 def _inside(p:Path,root:Path)->bool:

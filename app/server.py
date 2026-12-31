@@ -2043,9 +2043,9 @@ def create_app() -> FastAPI:
                     else "Za mało historii do wiarygodnego rozpoznania powtarzalnych wzorców. Potrzebne są co najmniej 2 sesje albo wyraźna trwała instrukcja użytkownika."
                 )
                 return JSONResponse({"ok": True, "proposals": [], "message": too_few_msg})
-            from nanomuse.config import LLMSettings
-            from nanomuse.llm.factory import create_llm
-            from nanomuse.schema import Message
+            from app.core.config import LLMSettings
+            from app.core.llm.factory import create_llm
+            from app.core.schema import Message
             from app.reasoning_config import resolve_thinking, normalize_level
             from app.learning import build_learning_analysis_prompt
             cfg = dict(settings_store.data.get("llm") or {})
@@ -2374,7 +2374,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
         _, sess = get_or_create_session(session_id)
         removed = sess._deactivate_skills(names)
-        from nanomuse.schema import Message
+        from app.core.schema import Message
         for name in removed:
             sess.messages.append(Message.system(
                 f"[Skill /{name} wyłączony przez użytkownika — ignoruj wcześniejsze instrukcje tego skilla]"

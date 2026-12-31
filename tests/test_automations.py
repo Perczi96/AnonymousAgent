@@ -69,7 +69,7 @@ def test_schedule_interval_and_daily():
 
 @run_async
 async def test_web_monitor_baseline_no_change_then_diff(tmp_path, monkeypatch):
-    import nanomuse.tools.web as web
+    import app.core.tools.web as web
     payloads = ["<html><body><main>Alpha</main></body></html>",
                 "<html><body><main>Alpha</main></body></html>",
                 "<html><body><main>Beta</main></body></html>"]
@@ -93,7 +93,7 @@ async def test_web_monitor_baseline_no_change_then_diff(tmp_path, monkeypatch):
 
 @run_async
 async def test_web_monitor_selector_and_keyword_filter(tmp_path, monkeypatch):
-    import nanomuse.tools.web as web
+    import app.core.tools.web as web
     from bs4 import BeautifulSoup
     bodies = ["<html><body><aside>one</aside><main><p>alpha</p></main></body></html>",
               "<html><body><aside>two</aside><main><p>alpha</p></main></body></html>",

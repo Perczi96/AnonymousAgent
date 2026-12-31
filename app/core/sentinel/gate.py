@@ -1,6 +1,6 @@
 """Sentinel gate wrapping tool calls with policy, vault redaction, and audit logging.
 
-Adapted in part from nanoMuse (GNU GPL-3.0-or-later); see NOTICE for attribution.
+See NOTICE for GNU GPL-3.0-or-later license and historical attribution.
 """
 
 from __future__ import annotations

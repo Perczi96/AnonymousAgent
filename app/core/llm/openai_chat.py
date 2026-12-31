@@ -4,7 +4,7 @@ Supports streaming SSE, native tool calling, reasoning content/tags, HTTP error
 mapping, optional proxies, and round-trip preservation of provider tool-call
 metadata such as Google AI Studio's ``extra_content.google.thought_signature``.
 
-Adapted in part from nanoMuse (GNU GPL-3.0-or-later); see NOTICE for attribution.
+See NOTICE for GNU GPL-3.0-or-later license and historical attribution.
 """
 
 from __future__ import annotations

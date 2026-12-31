@@ -66,7 +66,7 @@ def test_guard_window_is_bounded():
     assert len(guard._buffers["reasoning"]) <= 1200
 
 def test_one_recovery_claim_and_temporary_temperature_do_not_mutate_base_settings():
-    from nanomuse.config import LLMSettings
+    from app.core.config import LLMSettings
     from app.loop_guard import LoopRecoveryBudget, build_recovery_settings
 
     budget = LoopRecoveryBudget()

@@ -10,8 +10,8 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-from nanomuse.schema import RiskLevel, ToolResult
-from nanomuse.tools.base import BaseTool, CallAssessment
+from app.core.schema import RiskLevel, ToolResult
+from app.core.tools.base import BaseTool, CallAssessment
 
 
 def _safe_name(text: str) -> str:
@@ -380,7 +380,7 @@ class MCPToolWrapper(BaseTool):
         )
 
     async def execute(self, **kwargs: Any) -> ToolResult:
-        # nanoMuse passes `step` for UI; don't forward to MCP server.
+        # Core tool schema includes `step` for UI; don't forward to MCP server.
         kwargs = dict(kwargs)
         kwargs.pop("step", None)
         try:

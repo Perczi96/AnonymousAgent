@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 import app.context_compress as cc
 import app.server as server

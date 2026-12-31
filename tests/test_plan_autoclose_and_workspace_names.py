@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 from app import session_persist
 from app.nemo_session import auto_complete_plan_on_clean_final
@@ -128,7 +128,7 @@ def test_workspace_resolver_rejects_path_traversal_and_nested_paths(tmp_path):
 
 def test_upload_files_tool_and_download_endpoint_use_timestamp_workspace(tmp_path, monkeypatch):
     from app.attachments import prepare_upload
-    from nanomuse.tools import Files
+    from app.core.tools import Files
     import app.server as server
 
     sid = "upload-session"
@@ -245,7 +245,7 @@ def test_new_session_api_returns_and_persists_timestamp_workspace_name(tmp_path,
 
 def test_ad_hoc_plan_created_with_plan_first_off_stays_open_without_step_evidence():
     from app.plan import PlanUpdateTool
-    from nanomuse.tools import Terminate
+    from app.core.tools import Terminate
 
     def new_ad_hoc_plan():
         current = []

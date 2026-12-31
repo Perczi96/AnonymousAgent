@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from PIL import Image
-from nanomuse.schema import Message, ToolResult
-from nanomuse.tools import Files
+from app.core.schema import Message, ToolResult
+from app.core.tools import Files
 
 
 def _png_bytes():
@@ -308,7 +308,7 @@ def test_global_settings_refresh_preserves_session_thinking_level(monkeypatch):
 def test_disabled_custom_prompt_keeps_minimal_agent_instructions_for_new_sessions():
     from types import SimpleNamespace
     from pathlib import Path
-    from nanomuse.schema import Role
+    from app.core.schema import Role
     from app.nemo_session import NemoSession, MINIMAL_AGENT_SYSTEM_PROMPT
     fresh = object.__new__(NemoSession)
     fresh.system_prompt_enabled = False
@@ -626,7 +626,7 @@ def test_stream_wait_does_not_sleep_idle_window_after_task_finishes_just_after_a
 
 def test_auto_continue_guard_completes_promised_file_write_without_fake_user_bubble(tmp_path):
     from app.nemo_session import should_auto_continue_after_tool_work, auto_continue_instruction
-    from nanomuse.schema import Message, Role
+    from app.core.schema import Message, Role
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()

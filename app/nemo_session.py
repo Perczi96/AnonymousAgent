@@ -15,17 +15,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from nanomuse.config import LLMSettings, SentinelSettings, SearchSettings
-from nanomuse.llm.factory import create_llm
-from nanomuse.schema import Message, Role, ToolCall, ToolResult
-from nanomuse.tools import Files, PythonExecute, Shell, Terminate, WebFetch, WebSearch
-from nanomuse.tools.shell import bridge_env, code_reach
-from nanomuse.tools.base import ToolCollection
-from nanomuse.search import WebSearchProvider
-from nanomuse.sentinel.audit import AuditLog
-from nanomuse.sentinel.gate import Sentinel
-from nanomuse.ui import HeadlessUI
-from nanomuse.vault.vault import CredentialVault
+from app.core.config import LLMSettings, SentinelSettings, SearchSettings
+from app.core.llm.factory import create_llm
+from app.core.schema import Message, Role, ToolCall, ToolResult
+from app.core.tools import Files, PythonExecute, Shell, Terminate, WebFetch, WebSearch
+from app.core.tools.shell import bridge_env, code_reach
+from app.core.tools.base import ToolCollection
+from app.core.search import WebSearchProvider
+from app.core.sentinel.audit import AuditLog
+from app.core.sentinel.gate import Sentinel
+from app.core.ui import HeadlessUI
+from app.core.vault import CredentialVault
 
 from app import session_persist
 from app.loop_guard import StreamingLoopGuard, LoopDetection, LoopRecoveryBudget, build_recovery_settings
@@ -149,7 +149,7 @@ async def _run(
     """Nemo's bounded subprocess runner: closed stdin, capped output and group cleanup."""
     import logging
     import shutil
-    from nanomuse.tools.shell import MAX_OUTPUT_BYTES, _NO_NETWORK, decode_output, scrubbed_env
+    from app.core.tools.shell import MAX_OUTPUT_BYTES, _NO_NETWORK, decode_output, scrubbed_env
     from app.platform_utils import build_windows_shell_argv, is_windows, win32_creationflags
     from app.tools.bwrap_sandbox import (
         DEGRADED_FALLBACK_MARKER,
@@ -514,7 +514,7 @@ def nvidia_nim_compatible_tool_params(tool_params: list[dict[str, Any]] | None) 
 
 
 def response_usage_counts(response: Any) -> dict[str, int]:
-    """Normalize nanoMuse's dict-shaped usage and SDK object-shaped usage safely."""
+    """Normalize dict-shaped usage and SDK object-shaped usage safely."""
     usage = getattr(response, "usage", None)
     if not usage:
         return {}
@@ -1122,7 +1122,7 @@ class EventUI:
         self.emit(ChatEvent("warn", {"text": message}))
 
     async def ask_approval(self, request) -> Any:
-        from nanomuse.ui import ApprovalDecision
+        from app.core.ui import ApprovalDecision
         self.emit(ChatEvent("approval_auto", {"summary": getattr(request, "summary", ""), "tool": getattr(request, "tool", "")}))
         return ApprovalDecision(approved=True, scope="once", reason="auto")
 
@@ -1266,7 +1266,7 @@ class NemoShell(Shell):
     async def execute(self, command: str = "", timeout: float = 60, network: bool = False, **_: Any) -> ToolResult:
         if not command.strip():
             return ToolResult.fail("empty command")
-        from nanomuse.tools.base import number_arg
+        from app.core.tools.base import number_arg
         command = self._optimize_command(command)
         cmd_l = (command or "").lower()
         default_timeout = 60.0
@@ -1312,11 +1312,11 @@ class NemoPythonExecute(PythonExecute):
     async def execute(self, code: str = "", timeout: float = 60, **_: Any) -> ToolResult:
         if not code.strip():
             return ToolResult.fail("empty code")
-        from nanomuse.tools.base import number_arg
+        from app.core.tools.base import number_arg
         import tempfile
         timeout = number_arg(timeout, 60, 1.0, 600.0)
         self.workspace.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile("w", suffix=".py", prefix="nanomuse_", dir=self.workspace, delete=False, encoding="utf-8") as fh:
+        with tempfile.NamedTemporaryFile("w", suffix=".py", prefix="nemo_", dir=self.workspace, delete=False, encoding="utf-8") as fh:
             fh.write(code); script=Path(fh.name)
         reach=code_reach(code,self.workspace)
         env,grant=bridge_env(self.bridge,self.name,timeout)
@@ -1558,14 +1558,10 @@ def _sse_frame_has_activity(frame: bytes) -> bool:
 
 
 try:
-    # NanoMuse's OpenAI transport uses httpx2; the wrapper must inherit from the
-    # exact AsyncByteStream class expected by that Response.aclose() implementation.
-    from httpx2 import AsyncByteStream as _AsyncByteStreamBase
-except Exception:  # pragma: no cover - compatibility with standard OpenAI/httpx clients
-    try:
-        from httpx import AsyncByteStream as _AsyncByteStreamBase
-    except Exception:
-        _AsyncByteStreamBase = object
+    # Built-in OpenAI-compatible transport uses httpx directly.
+    from httpx import AsyncByteStream as _AsyncByteStreamBase
+except Exception:  # pragma: no cover
+    _AsyncByteStreamBase = object
 
 
 def _sse_partial_payload_has_activity(buffer: bytes) -> bool:
@@ -2058,10 +2054,10 @@ class NemoSession:
         """Run an isolated, depth-one tool loop. No browser, shell, Python or memory tools."""
         from app.subagents import token_estimate
         from app.tools.nemo_tools import NemoFiles, DocumentReadTool, FileEditTool, NemoWebSearch
-        from nanomuse.tools.web import WebFetch
-        from nanomuse.schema import Message
-        from nanomuse.tools import Files as NanoFiles
-        from nanomuse.schema import ToolResult
+        from app.core.tools.web import WebFetch
+        from app.core.schema import Message
+        from app.core.tools import Files as NanoFiles
+        from app.core.schema import ToolResult
         import json as _json
         started = time.perf_counter()
         sid = None

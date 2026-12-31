@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 import app.context_compress as cc
 import app.server as server

@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from nanomuse.schema import Function, Message, ToolCall, ToolResult
-from nanomuse.tools.base import BaseTool, ToolCollection
+from app.core.schema import Function, Message, ToolCall, ToolResult
+from app.core.tools.base import BaseTool, ToolCollection
 
 import app.server as server
 from app.nemo_session import ChatEvent, NemoSession

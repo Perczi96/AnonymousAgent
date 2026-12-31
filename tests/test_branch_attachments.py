@@ -1,5 +1,5 @@
 from app.server import _rebind_branch_attachment_owners
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 
 def test_branch_rebinds_attachment_owner_without_moving_shared_file():

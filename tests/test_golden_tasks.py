@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 from fastapi.testclient import TestClient
-from nanomuse.schema import Function, Message, Role, ToolCall
+from app.core.schema import Function, Message, Role, ToolCall
 
 from app import nemo_session, self_healing, server
 from app.mcp_manager import _result_to_toolresult
@@ -237,7 +237,7 @@ def test_golden_4_site_filter_redirect_and_self_healing_loop_breaker(tmp_path, m
     cfg["site_filter"] = {"mode": "blacklist", "domains": ["blocked.example"]}
     atomic_write_json(data / "app_settings.json", cfg, mode=0o600, keep_backup=False)
 
-    monkeypatch.setattr("nanomuse.tools.web._is_private_host", lambda _host: False)
+    monkeypatch.setattr("app.core.tools.web._is_private_host", lambda _host: False)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "allowed.example":

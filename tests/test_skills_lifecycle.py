@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nanomuse.schema import Message, Role
+from app.core.schema import Message, Role
 
 from app.nemo_session import NemoSession
 from app.skills import get_skill, list_skills, parse_skill_commands, save_skill

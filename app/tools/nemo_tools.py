@@ -17,8 +17,8 @@ from typing import Any, ClassVar
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from nanomuse.tools import Files as NanoFiles
-from nanomuse.tools.files import shown_path
+from app.core.tools import Files as NanoFiles
+from app.core.tools.files import shown_path
 
 
 class NemoFiles(NanoFiles):
@@ -86,7 +86,7 @@ class NemoFiles(NanoFiles):
             try:
                 if content is None:
                     return ToolResult.fail("`content` is required")
-                from nanomuse.tools.files import unescape_flat
+                from app.core.tools.files import unescape_flat
                 content, fixed = unescape_flat(content)
                 target = self._resolve(path)
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -110,9 +110,9 @@ class NemoFiles(NanoFiles):
         return await super().execute(action=action, path=path, content=content, pattern=pattern, **kwargs)
 
 
-from nanomuse.schema import RiskLevel, ToolResult
-from nanomuse.tools.base import BaseTool
-from nanomuse.tools.web import WebSearch
+from app.core.schema import RiskLevel, ToolResult
+from app.core.tools.base import BaseTool
+from app.core.tools.web import WebSearch
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -962,8 +962,8 @@ class NemoWebFetch(BaseTool):
 
     async def execute(self, url: str = "", max_chars: int = 8_000, **_: Any) -> ToolResult:
         import httpx
-        from nanomuse.tools.base import int_arg
-        from nanomuse.tools.web import MAX_BODY_BYTES, MAX_REDIRECTS, USER_AGENT, _is_private_host, _to_text, host_of, read_capped
+        from app.core.tools.base import int_arg
+        from app.core.tools.web import MAX_BODY_BYTES, MAX_REDIRECTS, USER_AGENT, _is_private_host, _to_text, host_of, read_capped
         from app.site_filter import check_url_allowed
 
         cur_url = str(url or "").strip()
