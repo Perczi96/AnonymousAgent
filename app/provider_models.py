@@ -1,8 +1,20 @@
 import asyncio
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+
+
+def normalize_model_id(base_url: str, model: str) -> str:
+    value = str(model or "").strip()
+    try:
+        host = (urlsplit(str(base_url or "").strip()).hostname or "").lower()
+    except Exception:
+        host = ""
+    if host == "generativelanguage.googleapis.com" and value.startswith("models/"):
+        return value[len("models/"):]
+    return value
 
 
 async def fetch_provider_models(base_url: str, api_key: str = "") -> list[str]:
@@ -31,7 +43,7 @@ async def fetch_provider_models(base_url: str, api_key: str = "") -> list[str]:
                 elif isinstance(it, dict):
                     mid = it.get("id") or it.get("name") or it.get("model")
                     if isinstance(mid, str) and mid.strip():
-                        models.append(mid.strip())
+                        models.append(normalize_model_id(base, mid))
     elif isinstance(data, list):
         for it in data:
             if isinstance(it, str):
@@ -39,7 +51,7 @@ async def fetch_provider_models(base_url: str, api_key: str = "") -> list[str]:
             elif isinstance(it, dict):
                 mid = it.get("id") or it.get("name") or it.get("model")
                 if isinstance(mid, str) and mid.strip():
-                    models.append(mid.strip())
+                    models.append(normalize_model_id(base, mid))
     # de-dup preserve order
     seen = set()
     out = []

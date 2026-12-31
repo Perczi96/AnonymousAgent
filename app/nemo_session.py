@@ -1919,7 +1919,7 @@ class NemoSession:
             max_tokens = 4096
         try:
             import logging
-            resolution = resolve_thinking_with_metadata(level, model, provider, max_tokens=max_tokens)
+            resolution = resolve_thinking_with_metadata(level, model, provider, max_tokens=max_tokens, base_url=str(llm.get("base_url") or ""))
             logging.getLogger(__name__).debug("Reasoning level requested=%s effective=%s family=%s", resolution["requested"], resolution["effective"], resolution["family"])
             return resolution["extra_body"]
         except Exception:
@@ -2646,7 +2646,7 @@ class NemoSession:
                     continue
                 seen_fallbacks.add(fb_key)
                 try:
-                    extra = resolve_thinking(level, fb["model"], fb["provider"], max_tokens=max_tokens)
+                    extra = resolve_thinking(level, fb["model"], fb["provider"], max_tokens=max_tokens, base_url=str(fb.get("base_url") or base.base_url or ""))
                 except Exception:
                     extra = {}
                 # Use fallback-specific params if provided

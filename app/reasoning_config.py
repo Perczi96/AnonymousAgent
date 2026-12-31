@@ -112,15 +112,15 @@ def effective_thinking_level(level: Any, model: str, provider: str = "") -> str:
     return requested
 
 
-def resolve_thinking_with_metadata(level: Any, model: str, provider: str = "", max_tokens: int = 4096) -> dict[str, Any]:
+def resolve_thinking_with_metadata(level: Any, model: str, provider: str = "", max_tokens: int = 4096, base_url: str = "") -> dict[str, Any]:
     requested = normalize_level(level)
     effective = effective_thinking_level(requested, model, provider)
     return {"requested": requested, "effective": effective,
             "family": model_family(model, provider),
-            "extra_body": resolve_thinking(effective, model, provider, max_tokens=max_tokens)}
+            "extra_body": resolve_thinking(effective, model, provider, max_tokens=max_tokens, base_url=base_url)}
 
 
-def resolve_thinking(level: Any, model: str, provider: str = "", max_tokens: int = 4096) -> dict[str, Any]:
+def resolve_thinking(level: Any, model: str, provider: str = "", max_tokens: int = 4096, base_url: str = "") -> dict[str, Any]:
     """Zwraca extra_body do wstrzyknięcia w request LLM dla danego poziomu+modelu.
 
     Dla poziomu 'auto' oraz modeli bez wsparcia reasoning zwraca {} (NIE wysyłamy
@@ -139,6 +139,12 @@ def resolve_thinking(level: Any, model: str, provider: str = "", max_tokens: int
             budget = max(1024, int(max_tokens * 0.75))
         return {"thinking": {"type": "budget", "budget_tokens": budget}}
     if fam == "gemini":
+        # Google's OpenAI-compatible endpoint rejects native thinkingConfig
+        # with HTTP 400; it accepts reasoning_effort instead.
+        endpoint = str(base_url or "").lower()
+        if "generativelanguage.googleapis.com" in endpoint and "/openai" in endpoint:
+            effort = {"low": "low", "medium": "medium", "high": "high", "max": "high"}.get(lv)
+            return {"reasoning_effort": effort} if effort else {}
         m = (model or "").lower()
         if "gemini-3" in m:
             # gemini-3: thinkingLevel zamiast budżetu (unika 400)
