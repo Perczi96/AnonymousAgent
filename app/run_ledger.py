@@ -828,6 +828,40 @@ class RunLedgerStore:
                             )
                         conn.execute("COMMIT")
                         return _run_row_to_dict(existing)
+                    if clean_parent is not None:
+                        parent_row = conn.execute(
+                            "SELECT run_id, session_id, status FROM runs WHERE run_id = ?",
+                            (clean_parent,),
+                        ).fetchone()
+                        if parent_row is None:
+                            raise RunLedgerValidationError(
+                                "run_not_found",
+                                f"parent run not found: {clean_parent}",
+                            )
+                        if str(parent_row["session_id"]) != clean_session_id:
+                            raise RunLedgerValidationError(
+                                "run_session_mismatch",
+                                f"parent run belongs to a different session: {clean_parent}",
+                            )
+                        if str(parent_row["status"]) not in VALID_RESUMABLE_STATUSES:
+                            raise RunLedgerValidationError(
+                                "run_not_resumable",
+                                f"parent run is in status {parent_row['status']!r}",
+                            )
+                        child_row = conn.execute(
+                            """
+                            SELECT run_id FROM runs
+                            WHERE parent_run_id = ? AND status != 'discarded'
+                            ORDER BY started_at DESC, rowid DESC
+                            LIMIT 1
+                            """,
+                            (clean_parent,),
+                        ).fetchone()
+                        if child_row is not None:
+                            raise RunLedgerValidationError(
+                                "run_already_resumed",
+                                f"parent run {clean_parent} was already resumed by {child_row['run_id']}",
+                            )
                     conn.execute(
                         """
                         INSERT INTO runs (
@@ -1314,6 +1348,28 @@ class RunLedgerStore:
                 if row is None:
                     return None
                 return _run_row_to_dict(row, include_plan=True)
+
+    def find_active_child_run(self, parent_run_id: str) -> dict[str, Any] | None:
+        """Return the newest non-discarded child run claiming parent_run_id, if any."""
+        clean_parent = str(parent_run_id or "").strip()
+        if not clean_parent or not self.db_path.is_file():
+            return None
+        with self._init_lock:
+            if not is_read_only_guard_active():
+                self.initialize()
+            with self._connect(readonly=True) as conn:
+                row = conn.execute(
+                    """
+                    SELECT * FROM runs
+                    WHERE parent_run_id = ? AND status != 'discarded'
+                    ORDER BY started_at DESC, rowid DESC
+                    LIMIT 1
+                    """,
+                    (clean_parent,),
+                ).fetchone()
+                if row is None:
+                    return None
+                return _run_row_to_dict(row, include_plan=False)
 
     def prune(
         self,

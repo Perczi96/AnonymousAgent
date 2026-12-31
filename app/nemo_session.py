@@ -3375,11 +3375,24 @@ class NemoSession:
             for name in sorted(set(replaced_skill_names)):
                 self.messages.append(Message.system(f"[Skill /{name} — poprzednia wersja zastąpiona przez użytkownika; ignoruj wcześniejsze instrukcje tego skilla]"))
         if is_resume_turn and _resume_run is not None:
-            # Repair unpaired assistant tool_calls BEFORE appending any trailing system messages
+            # Repair unpaired assistant tool_calls BEFORE appending any trailing user/system messages
             # so synthetic tool results remain immediately contiguous with their tool_calls.
             repaired_messages, repaired_count = repair_unpaired_tool_calls(self.messages, _resume_run)
             if repaired_count > 0:
                 self.messages = repaired_messages
+                self.save(touch=True)
+            resume_user_note = (user_text or "").strip()
+            if resume_user_note:
+                note_message = Message.user(resume_user_note, images=image_paths or None)
+                if attachments:
+                    try:
+                        note_message.meta["attachment_refs"] = [
+                            {k: a.get(k) for k in ("id", "owner_session_id", "name", "mime", "size", "kind", "text_chars", "workspace_rel_path")}
+                            for a in attachments
+                        ]
+                    except Exception:
+                        pass
+                self.messages.append(note_message)
                 self.save(touch=True)
         elif not is_internal_system_turn and not is_resume_turn:
             user_message = Message.user(user_text, images=image_paths or None)

@@ -2912,6 +2912,24 @@ def create_app() -> FastAPI:
                     },
                     status_code=409,
                 )
+            try:
+                existing_child = await asyncio.to_thread(
+                    RunLedgerStore(ROOT).find_active_child_run, resume_run_id
+                )
+            except RunLedgerCorruptionError:
+                return JSONResponse({"ok": False, "error": "run_ledger_corrupt"}, status_code=503)
+            except Exception as exc:
+                _log_http_exception("POST /api/chat resume child lookup", exc)
+                return JSONResponse({"ok": False, "error": "run_ledger_error"}, status_code=500)
+            if existing_child is not None:
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "run_already_resumed",
+                        "child_run_id": str(existing_child["run_id"]),
+                    },
+                    status_code=409,
+                )
             sid = req_sid
         if _is_restore_in_progress():
             return _restore_busy_response()
@@ -3047,12 +3065,17 @@ def create_app() -> FastAPI:
             old=ACTIVE_CHATS.get(sid)
             chat_lock=CHAT_LOCKS.setdefault(sid,asyncio.Lock())
         if old:
-            old_cancel=old.get("cancel");old_task=old.get("task")
-            if isinstance(old_cancel,asyncio.Event):old_cancel.set()
-            if isinstance(old_task,asyncio.Task) and not old_task.done():
-                old_task.cancel()
-                try:await asyncio.wait_for(asyncio.shield(old_task),timeout=2.5)
-                except Exception:pass
+            if resume_run_id is not None:
+                old_task = old.get("task")
+                if old_task is None or (isinstance(old_task, asyncio.Task) and not old_task.done()):
+                    return JSONResponse({"ok": False, "error": "task_active"}, status_code=409)
+            else:
+                old_cancel=old.get("cancel");old_task=old.get("task")
+                if isinstance(old_cancel,asyncio.Event):old_cancel.set()
+                if isinstance(old_task,asyncio.Task) and not old_task.done():
+                    old_task.cancel()
+                    try:await asyncio.wait_for(asyncio.shield(old_task),timeout=2.5)
+                    except Exception:pass
 
         if resume_run_id is None:
             INTERRUPTED_SESSIONS[sid]=False
@@ -3061,6 +3084,10 @@ def create_app() -> FastAPI:
             had_error=False
             ledger_prestart_ok = False
             ledger_prestart_degraded = False
+            claim_rejected = False
+            prev_interrupted = bool(
+                INTERRUPTED_SESSIONS.get(sid, False) or getattr(sess, "interrupted", False)
+            )
             try:
                 async with chat_lock:
                     if cancel_event.is_set(): return
@@ -3068,7 +3095,7 @@ def create_app() -> FastAPI:
                     # so a crash in the pre-chat phase still leaves a durable running record.
                     if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") != "1" and not _is_restore_in_progress():
                         try:
-                            from app.run_ledger import RunLedgerStore
+                            from app.run_ledger import RunLedgerStore, RunLedgerValidationError
                             from app.version import APP_VERSION
                             sess.run_ledger_degraded = False
                             sess.run_ledger_error = None
@@ -3088,6 +3115,28 @@ def create_app() -> FastAPI:
                             )
                             if _pre_row is not None:
                                 ledger_prestart_ok = True
+                        except RunLedgerValidationError as _claim_exc:
+                            if resume_run_id is not None and _claim_exc.code in {
+                                "run_already_resumed",
+                                "run_not_resumable",
+                                "run_not_found",
+                                "run_session_mismatch",
+                            }:
+                                claim_rejected = True
+                                from app.error_utils import sanitize_error
+                                await queue.put({
+                                    "type": "error",
+                                    "error": _claim_exc.code,
+                                    "text": sanitize_error(f"{_claim_exc.code}: {_claim_exc}", 400),
+                                    "run_id": run_id,
+                                })
+                                return
+                            ledger_prestart_degraded = True
+                            if hasattr(sess, "_mark_run_ledger_degraded"):
+                                try:
+                                    sess._mark_run_ledger_degraded(_claim_exc, "begin_run")
+                                except Exception:
+                                    pass
                         except Exception as _ledger_exc:
                             ledger_prestart_degraded = True
                             if hasattr(sess, "_mark_run_ledger_degraded"):
@@ -3095,7 +3144,7 @@ def create_app() -> FastAPI:
                                     sess._mark_run_ledger_degraded(_ledger_exc, "begin_run")
                                 except Exception:
                                     pass
-                    if resume_run_id is not None:
+                    if resume_run_id is not None and ledger_prestart_ok:
                         # Clear interrupted flag only once the resume run has actually started.
                         INTERRUPTED_SESSIONS[sid] = False
                         try:
@@ -3116,11 +3165,13 @@ def create_app() -> FastAPI:
                         emit(ChatEvent("status",{"state":"working","text":"Przekazuję opis do głównego modelu…"}))
                     if resume_run_id is not None:
                         await sess.chat(
-                            "",
+                            task_text,
                             emit,
                             cancel_event=cancel_event,
                             pause_event=pause_event,
                             resume_event=resume_event,
+                            attachments=attachments,
+                            image_paths=image_paths,
                             _run_id=_chat_run_id,
                             _restore_in_progress_fn=_is_restore_in_progress,
                             _parent_run_id=resume_run_id,
@@ -3174,27 +3225,35 @@ def create_app() -> FastAPI:
             finally:
                 resume_event.set()
                 pause_event.clear()
-                INTERRUPTED_SESSIONS[sid]=bool(cancel_event.is_set() or had_error or getattr(sess,"interrupted",False))
-                try: sess.interrupted=INTERRUPTED_SESSIONS[sid]
-                except Exception: pass
-                try: sess.save(touch=True)
-                except Exception: pass
-                if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") != "1" and not _is_restore_in_progress():
+                if not claim_rejected:
+                    if resume_run_id is not None and not ledger_prestart_ok:
+                        # Do not let sess.chat()'s self.interrupted=False clear the flag
+                        # when no durable resume run actually started.
+                        INTERRUPTED_SESSIONS[sid] = bool(
+                            prev_interrupted or cancel_event.is_set() or had_error or getattr(sess, "interrupted", False)
+                        )
+                    else:
+                        INTERRUPTED_SESSIONS[sid]=bool(cancel_event.is_set() or had_error or getattr(sess,"interrupted",False))
+                    try: sess.interrupted=INTERRUPTED_SESSIONS[sid]
+                    except Exception: pass
+                    try: sess.save(touch=True)
+                    except Exception: pass
+                    if not ledger_prestart_degraded and os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") != "1" and not _is_restore_in_progress():
+                        try:
+                            from app.run_ledger import RunLedgerStore
+                            final_ledger_status = "interrupted" if INTERRUPTED_SESSIONS[sid] else "completed"
+                            await asyncio.to_thread(RunLedgerStore(ROOT).finish_run, run_id, final_ledger_status)
+                        except Exception:
+                            pass
                     try:
-                        from app.run_ledger import RunLedgerStore
-                        final_ledger_status = "interrupted" if INTERRUPTED_SESSIONS[sid] else "completed"
-                        await asyncio.to_thread(RunLedgerStore(ROOT).finish_run, run_id, final_ledger_status)
+                        await asyncio.to_thread(
+                            _record_run_analytics, sess, sid, run_message_start, run_started,
+                            run_telemetry, cancel_event, had_error,
+                            str(run_telemetry.get("exception_name") or ""),
+                        )
                     except Exception:
+                        # Telemetry is strictly best-effort and must never affect SSE/session completion.
                         pass
-                try:
-                    await asyncio.to_thread(
-                        _record_run_analytics, sess, sid, run_message_start, run_started,
-                        run_telemetry, cancel_event, had_error,
-                        str(run_telemetry.get("exception_name") or ""),
-                    )
-                except Exception:
-                    # Telemetry is strictly best-effort and must never affect SSE/session completion.
-                    pass
                 with SESSION_LOCK:
                     cur=ACTIVE_CHATS.get(sid)
                     if cur and cur.get("task") is task:ACTIVE_CHATS.pop(sid,None)
@@ -3209,6 +3268,12 @@ def create_app() -> FastAPI:
         with SESSION_LOCK:
             if getattr(app.state, "restore_in_progress", False):
                 return _restore_busy_response()
+            if resume_run_id is not None:
+                cur_active = ACTIVE_CHATS.get(sid)
+                if cur_active is not None:
+                    cur_task = cur_active.get("task")
+                    if cur_task is None or (isinstance(cur_task, asyncio.Task) and not cur_task.done()):
+                        return JSONResponse({"ok": False, "error": "task_active"}, status_code=409)
             task = asyncio.create_task(run_and_stream())
             ACTIVE_CHATS[sid]={"task":task,"cancel":cancel_event,"pause":pause_event,"resume":resume_event,"paused":False,"emit":emit,"run_id":run_id}
 

@@ -18,6 +18,7 @@ from app.run_ledger import (
     MAX_RESUME_CONTEXT_CHARS,
     RESUME_CONTEXT_SYSTEM_PREFIX,
     RunLedgerStore,
+    RunLedgerValidationError,
     build_resume_context,
     repair_unpaired_tool_calls,
 )
@@ -651,3 +652,302 @@ def test_pr2_kv_cache_and_version_invariants(tmp_path):
     assert len(tools) == 36
     assert sess._get_kv_prefix_bytes() == sess._get_kv_prefix_bytes()
     assert "trust=local_data" in wrap_run_ledger_context("x")
+
+
+# ---------------------------------------------------------------------------
+# 12. Audit P1(a): Sequential double-resume rejected with 409 run_already_resumed
+# ---------------------------------------------------------------------------
+
+def test_resume_second_attempt_rejected_with_409_and_child_run_id(tmp_path, monkeypatch):
+    _setup_server(tmp_path, monkeypatch)
+    store = RunLedgerStore(tmp_path)
+    sid = "dup-resume-s"
+    sess = NemoSession(tmp_path, _settings(), sid, "workspace", load_existing=False)
+    sess.messages.append(Message.user("Original task"))
+    sess.user_msg_count = 1
+    sess.interrupted = True
+    sess.save(touch=True)
+
+    _make_crashed_run_with_unknown(store, sid, "dup-parent-1")
+
+    llm = _CaptureLLM([_FakeResp(content="First resume ok"), _FakeResp(content="Should not run")])
+    sess.llm = llm
+    sess.refresh_mcp_tools = lambda force=False: asyncio.sleep(0)  # type: ignore[assignment]
+    server.SESSIONS[sid] = sess
+    server.INTERRUPTED_SESSIONS[sid] = True
+
+    try:
+        with TestClient(server.create_app()) as client:
+            r1 = client.post("/api/chat", json={"session_id": sid, "resume_run_id": "dup-parent-1", "resume_mode": "repeat"})
+            assert r1.status_code == 200
+            meta1 = next(e for e in _parse_sse(r1.text) if e.get("type") == "meta")
+            child1_id = meta1["run_id"]
+
+            runs_after_first = store.list_runs(sid, limit=50)
+            assert len(runs_after_first) == 2
+
+            r2 = client.post("/api/chat", json={"session_id": sid, "resume_run_id": "dup-parent-1", "resume_mode": "repeat"})
+            assert r2.status_code == 409
+            payload = r2.json()
+            assert payload["ok"] is False
+            assert payload["error"] == "run_already_resumed"
+            assert payload["child_run_id"] == child1_id
+    finally:
+        server.SESSIONS.pop(sid, None)
+
+    assert len(store.list_runs(sid, limit=50)) == 2
+    assert len(llm.seen_messages) == 1
+
+
+# ---------------------------------------------------------------------------
+# 13. Audit P1(b): Discarding child allows resuming parent again
+# ---------------------------------------------------------------------------
+
+def test_resume_parent_allowed_after_discarding_child(tmp_path, monkeypatch):
+    _setup_server(tmp_path, monkeypatch)
+    store = RunLedgerStore(tmp_path)
+    sid = "discard-child-s"
+    sess = NemoSession(tmp_path, _settings(), sid, "workspace", load_existing=False)
+    sess.messages.append(Message.user("Original task"))
+    sess.user_msg_count = 1
+    sess.interrupted = True
+    sess.save(touch=True)
+
+    _make_crashed_run_with_unknown(store, sid, "dc-parent-1")
+    store.begin_run(run_id="dc-child-1", session_id=sid, parent_run_id="dc-parent-1")
+    store.finish_run("dc-child-1", "interrupted")
+
+    llm = _CaptureLLM([_FakeResp(content="Second resume after discard")])
+    sess.llm = llm
+    sess.refresh_mcp_tools = lambda force=False: asyncio.sleep(0)  # type: ignore[assignment]
+    server.SESSIONS[sid] = sess
+    server.INTERRUPTED_SESSIONS[sid] = True
+
+    try:
+        with TestClient(server.create_app()) as client:
+            # While dc-child-1 is non-discarded, resuming parent is blocked
+            r_blocked = client.post("/api/chat", json={"session_id": sid, "resume_run_id": "dc-parent-1"})
+            assert r_blocked.status_code == 409
+            assert r_blocked.json()["error"] == "run_already_resumed"
+            assert r_blocked.json()["child_run_id"] == "dc-child-1"
+
+            # Discard the child run
+            r_disc = client.post("/api/sessions/discard-child-s/runs/dc-child-1/discard")
+            assert r_disc.status_code == 200
+            assert r_disc.json()["status"] == "discarded"
+
+            # Now resuming the parent is allowed again and creates a new child
+            r_ok = client.post("/api/chat", json={"session_id": sid, "resume_run_id": "dc-parent-1"})
+            assert r_ok.status_code == 200
+            meta = next(e for e in _parse_sse(r_ok.text) if e.get("type") == "meta")
+            child2_id = meta["run_id"]
+            assert child2_id not in {"dc-parent-1", "dc-child-1"}
+            assert meta["parent_run_id"] == "dc-parent-1"
+    finally:
+        server.SESSIONS.pop(sid, None)
+
+    c2 = store.get_run(child2_id)
+    assert c2 is not None
+    assert c2["parent_run_id"] == "dc-parent-1"
+    assert c2["status"] == "completed"
+
+
+# ---------------------------------------------------------------------------
+# 14. Audit P1(c): Direct store begin_run atomic claim validation
+# ---------------------------------------------------------------------------
+
+def test_store_begin_run_atomic_parent_claim_validation(tmp_path):
+    store = RunLedgerStore(tmp_path)
+    store.begin_run(run_id="p-missing-test", session_id="s1")
+    store.finish_run("p-missing-test", "completed")
+
+    # Missing parent -> run_not_found
+    with pytest.raises(RunLedgerValidationError) as exc_info:
+        store.begin_run(run_id="c-1", session_id="s1", parent_run_id="no-parent")
+    assert exc_info.value.code == "run_not_found"
+
+    # Non-resumable parent (completed) -> run_not_resumable
+    with pytest.raises(RunLedgerValidationError) as exc_info:
+        store.begin_run(run_id="c-2", session_id="s1", parent_run_id="p-missing-test")
+    assert exc_info.value.code == "run_not_resumable"
+
+    # Create resumable parent in s1
+    store.begin_run(run_id="p-ok", session_id="s1")
+    store.finish_run("p-ok", "crashed")
+
+    # Mismatched session -> run_session_mismatch
+    with pytest.raises(RunLedgerValidationError) as exc_info:
+        store.begin_run(run_id="c-3", session_id="other-sess", parent_run_id="p-ok")
+    assert exc_info.value.code == "run_session_mismatch"
+
+    # First valid claim succeeds
+    row = store.begin_run(run_id="c-claim-1", session_id="s1", parent_run_id="p-ok")
+    assert row is not None and row["parent_run_id"] == "p-ok"
+
+    # Idempotent re-entry for the same child run_id still succeeds (sess.chat adoption)
+    same = store.begin_run(run_id="c-claim-1", session_id="s1", parent_run_id="p-ok")
+    assert same is not None and same["run_id"] == "c-claim-1"
+
+    # Second distinct child claim is rejected atomically
+    with pytest.raises(RunLedgerValidationError) as exc_info:
+        store.begin_run(run_id="c-claim-2", session_id="s1", parent_run_id="p-ok")
+    assert exc_info.value.code == "run_already_resumed"
+
+    # After child is finished + discarded, a new claim succeeds
+    store.finish_run("c-claim-1", "interrupted")
+    store.discard_run("c-claim-1", session_id="s1")
+    row2 = store.begin_run(run_id="c-claim-2", session_id="s1", parent_run_id="p-ok")
+    assert row2 is not None and row2["run_id"] == "c-claim-2"
+    assert row2["parent_run_id"] == "p-ok"
+
+
+# ---------------------------------------------------------------------------
+# 15. Audit P1(d): Concurrent claim race fails via SSE without running model
+# ---------------------------------------------------------------------------
+
+def test_concurrent_claim_race_emits_sse_error_without_calling_model(tmp_path, monkeypatch):
+    _setup_server(tmp_path, monkeypatch)
+    store = RunLedgerStore(tmp_path)
+    sid = "race-resume-s"
+    sess = NemoSession(tmp_path, _settings(), sid, "workspace", load_existing=False)
+    sess.messages.append(Message.user("Original task"))
+    sess.user_msg_count = 1
+    sess.interrupted = True
+    sess.save(touch=True)
+
+    _make_crashed_run_with_unknown(store, sid, "race-parent-1")
+    # Simulate another request winning the DB claim right after pre-validation lookup.
+    store.begin_run(run_id="race-winner", session_id=sid, parent_run_id="race-parent-1")
+    store.finish_run("race-winner", "interrupted")
+
+    monkeypatch.setattr(RunLedgerStore, "find_active_child_run", lambda self, parent_run_id: None)
+
+    llm = _CaptureLLM([_FakeResp(content="MUST NEVER BE CALLED")])
+    sess.llm = llm
+    sess.refresh_mcp_tools = lambda force=False: asyncio.sleep(0)  # type: ignore[assignment]
+    server.SESSIONS[sid] = sess
+    server.INTERRUPTED_SESSIONS[sid] = True
+
+    try:
+        with TestClient(server.create_app()) as client:
+            resp = client.post("/api/chat", json={"session_id": sid, "resume_run_id": "race-parent-1"})
+            assert resp.status_code == 200
+            events = _parse_sse(resp.text)
+            err_events = [e for e in events if e.get("type") == "error"]
+            assert len(err_events) == 1
+            assert err_events[0]["error"] == "run_already_resumed"
+    finally:
+        server.SESSIONS.pop(sid, None)
+
+    # Model never called, interrupted flag preserved, no second child or steps created
+    assert llm.seen_messages == []
+    assert server.INTERRUPTED_SESSIONS[sid] is True
+    assert sess.interrupted is True
+    assert NemoSession(tmp_path, _settings(), sid, "workspace", load_existing=True).interrupted is True
+    runs = store.list_runs(sid, limit=50)
+    assert {r["run_id"] for r in runs} == {"race-parent-1", "race-winner"}
+
+
+# ---------------------------------------------------------------------------
+# 16. Audit P2-1: Degraded pre-start preserves interrupted flag
+# ---------------------------------------------------------------------------
+
+def test_resume_degraded_prestart_preserves_interrupted_flag(tmp_path, monkeypatch):
+    _setup_server(tmp_path, monkeypatch)
+    store = RunLedgerStore(tmp_path)
+    sid = "deg-resume-s"
+    sess = NemoSession(tmp_path, _settings(), sid, "workspace", load_existing=False)
+    sess.messages.append(Message.user("Original task"))
+    sess.user_msg_count = 1
+    sess.interrupted = True
+    sess.save(touch=True)
+
+    _make_crashed_run_with_unknown(store, sid, "deg-parent-1")
+
+    def _boom(self, *args, **kwargs):
+        raise OSError("simulated disk read-only error")
+
+    monkeypatch.setattr(RunLedgerStore, "begin_run", _boom)
+
+    llm = _CaptureLLM([_FakeResp(content="Continued in degraded mode")])
+    sess.llm = llm
+    sess.refresh_mcp_tools = lambda force=False: asyncio.sleep(0)  # type: ignore[assignment]
+    server.SESSIONS[sid] = sess
+    server.INTERRUPTED_SESSIONS[sid] = True
+
+    try:
+        with TestClient(server.create_app()) as client:
+            resp = client.post("/api/chat", json={"session_id": sid, "resume_run_id": "deg-parent-1"})
+            assert resp.status_code == 200
+            events = _parse_sse(resp.text)
+            assert any(e.get("type") == "done" for e in events)
+            assert not any(e.get("type") == "error" for e in events)
+    finally:
+        server.SESSIONS.pop(sid, None)
+
+    assert len(llm.seen_messages) == 1
+    assert sess.run_ledger_degraded is True
+    assert server.INTERRUPTED_SESSIONS[sid] is True
+    assert sess.interrupted is True
+    assert NemoSession(tmp_path, _settings(), sid, "workspace", load_existing=True).interrupted is True
+
+
+# ---------------------------------------------------------------------------
+# 17. Audit P2-2: Non-empty user text on resume reaches model without bumping count/title
+# ---------------------------------------------------------------------------
+
+def test_resume_forwards_user_text_after_repair_without_bumping_count_or_title(tmp_path, monkeypatch):
+    _setup_server(tmp_path, monkeypatch)
+    store = RunLedgerStore(tmp_path)
+    sid = "note-resume-s"
+    sess = NemoSession(tmp_path, _settings(), sid, "workspace", load_existing=False)
+    sess.title = "Moje ważne zadanie"
+    sess.user_msg_count = 1
+
+    asst = Message.assistant("Working")
+    asst.tool_calls = [_tc("tc-mut-1", "files", {"action": "write", "path": "report.txt"})]
+    sess.messages.extend([Message.user("Original task"), asst])
+    sess.interrupted = True
+    sess.save(touch=True)
+
+    _make_crashed_run_with_unknown(store, sid, "note-parent-1", unknown_tcid="tc-mut-1")
+
+    llm = _CaptureLLM([_FakeResp(content="Got your note and verified backup.txt")])
+    sess.llm = llm
+    sess.refresh_mcp_tools = lambda force=False: asyncio.sleep(0)  # type: ignore[assignment]
+    server.SESSIONS[sid] = sess
+    server.INTERRUPTED_SESSIONS[sid] = True
+
+    note = "Sprawdź najpierw backup.txt zanim zapiszesz report.txt"
+    try:
+        with TestClient(server.create_app()) as client:
+            resp = client.post(
+                "/api/chat",
+                json={"session_id": sid, "resume_run_id": "note-parent-1", "text": note},
+            )
+            assert resp.status_code == 200
+            events = _parse_sse(resp.text)
+            assert any(e.get("type") == "done" for e in events)
+    finally:
+        server.SESSIONS.pop(sid, None)
+
+    assert sess.user_msg_count == 1
+    assert sess.title == "Moje ważne zadanie"
+
+    seen = llm.seen_messages[0]
+    tool_idx = next(
+        i for i, m in enumerate(seen)
+        if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "tool"
+        and getattr(m, "tool_call_id", "") == "tc-mut-1"
+    )
+    user_indices = [
+        (i, str(getattr(m, "content", "") or ""))
+        for i, m in enumerate(seen)
+        if getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "user"
+    ]
+    assert len(user_indices) == 2
+    assert user_indices[0][1] == "Original task"
+    assert user_indices[1][1] == note
+    # User note MUST come strictly AFTER the repaired synthetic tool result
+    assert user_indices[1][0] > tool_idx
+
