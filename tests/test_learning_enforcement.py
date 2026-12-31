@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from nanomuse.schema import Message, Role
+from app.core.schema import Message, Role
 
 from app.learning import LearningStore
 from app.nemo_session import MINIMAL_AGENT_SYSTEM_PROMPT, NemoSession

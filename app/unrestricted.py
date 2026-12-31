@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-# Runtime patches for "uncensored / no nanoMuse filters" mode.
-# This adjusts nanoMuse Sentinel behavior so tool actions are not blocked by
+# Runtime patches for "uncensored / no built-in filters" mode.
+# This adjusts Sentinel policy behavior so tool actions are not blocked by
 # approval prompts, taint tracking, or warning escalations, as requested.
 
-from nanomuse.sentinel.policy import Decision, Policy, PolicyResult
-from nanomuse.tools.base import CallAssessment
+from app.core.sentinel.policy import Decision, Policy, PolicyResult
+from app.core.tools.base import CallAssessment
 
 
 def _permissive_evaluate(self, tool, args, assessment, tainted=False) -> PolicyResult:

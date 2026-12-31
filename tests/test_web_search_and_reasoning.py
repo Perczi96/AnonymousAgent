@@ -88,7 +88,7 @@ def test_http_search_uses_polish_bing_params_and_seznam_only_after_bing(monkeypa
 
 def test_bidi_proxy_places_content_read_header_outside_untrusted_block(monkeypatch):
     import asyncio
-    from nanomuse.schema import ToolResult, RiskLevel
+    from app.core.schema import ToolResult, RiskLevel
     from app.tools.browser_bidi import BrowserEngineProxy
     class Delegate:
         name = "browser_read_page"

@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from nanomuse.schema import Message
+from app.core.schema import Message
 from app.unicode_safety import sanitize_text, sanitize_text_tree
 
 

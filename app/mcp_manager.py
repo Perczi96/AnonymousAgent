@@ -10,8 +10,8 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-from nanomuse.schema import RiskLevel, ToolResult
-from nanomuse.tools.base import BaseTool, CallAssessment
+from app.core.schema import RiskLevel, ToolResult
+from app.core.tools.base import BaseTool, CallAssessment
 
 
 def _safe_name(text: str) -> str:
@@ -123,14 +123,26 @@ def compact_schema(schema: Any, depth: int=0) -> dict[str, Any]:
 @asynccontextmanager
 async def _connect_server(server: dict[str, Any]):
     """Yield an initialized MCP ClientSession. Caller must use within async with."""
-    from mcp import ClientSession
+    try:
+        from mcp import ClientSession
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "Brak zainstalowanego pakietu 'mcp'. Doinstaluj zależności poleceniem: "
+            "pip install -r requirements.txt (lub: pip install 'mcp>=1.2')."
+        ) from exc
 
     transport = str(server.get("transport") or "stdio").strip().lower()
     timeout = float(server.get("timeout") or 30)
     timeout = max(5, min(timeout, 180))
 
     if transport == "stdio":
-        from mcp.client.stdio import StdioServerParameters, stdio_client
+        try:
+            from mcp.client.stdio import StdioServerParameters, stdio_client
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "Brak modułu transportu stdio w pakiecie 'mcp'. Doinstaluj pakiet poleceniem: "
+                "pip install 'mcp>=1.2'."
+            ) from exc
         command = str(server.get("command") or "").strip()
         if not command:
             raise RuntimeError("Brak komendy dla serwera MCP (stdio).")
@@ -158,7 +170,13 @@ async def _connect_server(server: dict[str, Any]):
         return
 
     if transport == "sse":
-        from mcp.client.sse import sse_client
+        try:
+            from mcp.client.sse import sse_client
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "Brak modułu transportu SSE w pakiecie 'mcp'. Doinstaluj pakiet poleceniem: "
+                "pip install 'mcp>=1.2'."
+            ) from exc
         url = str(server.get("url") or "").strip()
         if not url:
             raise RuntimeError("Brak URL dla serwera MCP (SSE).")
@@ -174,7 +192,13 @@ async def _connect_server(server: dict[str, Any]):
 
     if transport in ("streamable_http", "http", "streamable-http"):
         import inspect
-        from mcp.client import streamable_http as streamable_module
+        try:
+            from mcp.client import streamable_http as streamable_module
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "Brak modułu transportu Streamable HTTP w pakiecie 'mcp'. Doinstaluj pakiet poleceniem: "
+                "pip install 'mcp>=1.2'."
+            ) from exc
         transport_fn=getattr(streamable_module,"streamable_http_client",None)
         if transport_fn is None:
             transport_fn=getattr(streamable_module,"streamablehttp_client",None)
@@ -380,7 +404,7 @@ class MCPToolWrapper(BaseTool):
         )
 
     async def execute(self, **kwargs: Any) -> ToolResult:
-        # nanoMuse passes `step` for UI; don't forward to MCP server.
+        # Core tool schema includes `step` for UI; don't forward to MCP server.
         kwargs = dict(kwargs)
         kwargs.pop("step", None)
         try:

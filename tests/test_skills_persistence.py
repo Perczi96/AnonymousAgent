@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 from app.nemo_session import NemoSession
 from app.session_persist import load_session_data, save_session

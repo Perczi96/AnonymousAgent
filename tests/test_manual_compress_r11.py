@@ -5,7 +5,7 @@ import time
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 import app.server as server
 

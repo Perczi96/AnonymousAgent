@@ -156,8 +156,8 @@ def parse_findings(raw):
     return sorted(result,key=lambda x:(ORDER.get(x["severity"],9),x["template"],x["matched_at"]))
 
 try:
-    from nanomuse.tools.base import BaseTool
-    from nanomuse.schema import RiskLevel, ToolResult
+    from app.core.tools.base import BaseTool
+    from app.core.schema import RiskLevel, ToolResult
     class NucleiTool(BaseTool):
         name: str = "nuclei"
         description: str = ("Opcjonalny skaner Nuclei dla celów, do których użytkownik ma uprawnienia. "

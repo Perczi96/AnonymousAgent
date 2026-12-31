@@ -29,7 +29,7 @@ else
     "$PYTHON" -m venv .venv
   fi
 fi
-if ! "$VENV_PY" -c 'import uvicorn, fastapi, cryptography, qrcode' >/dev/null 2>&1; then
+if ! "$VENV_PY" -c 'import uvicorn, fastapi, httpx, pydantic, cryptography, qrcode, yaml, multipart' >/dev/null 2>&1; then
   echo "Brak wymaganych bibliotek — instaluję requirements.txt..."
   "$VENV_PY" -m pip install -r requirements.txt || { echo "Instalacja zależności nie powiodła się."; exit 1; }
 else

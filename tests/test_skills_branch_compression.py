@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 from app.branching import branch_messages
 from app.nemo_session import MINIMAL_AGENT_SYSTEM_PROMPT, NemoSession

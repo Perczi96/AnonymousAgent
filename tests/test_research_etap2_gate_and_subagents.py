@@ -20,7 +20,7 @@ from app.skills import _skill_record, validate_skill_input
 from app.plan import PlanUpdateTool
 from app.verification import verify_tool_results_for_task
 from app.context_compress import inject_research_state_block
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 
 def test_polish_publication_dates_are_normalized():
@@ -288,7 +288,7 @@ from app.skills import _skill_record, validate_skill_input
 from app.plan import PlanUpdateTool
 from app.verification import verify_tool_results_for_task
 from app.context_compress import inject_research_state_block
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 
 def test_polish_publication_dates_are_normalized():
@@ -777,7 +777,7 @@ def _make_research_chat_session(tmp_path, monkeypatch, fake_llm, session_id):
 
 
 def _scripted_response(content, tool_calls=None, finish_reason="stop", reasoning=None):
-    from nanomuse.schema import Message, Role
+    from app.core.schema import Message, Role
     class Response:
         usage = {"total_tokens": 8}
         model = "test-model"
@@ -846,7 +846,7 @@ def test_research_gate_caps_two_corrections_and_never_emits_rejected_assistant_b
 def test_terminate_path_replaces_model_audit_once_and_defers_the_final_stream(tmp_path, monkeypatch):
     import asyncio
     import app.nemo_session as nemo_session
-    from nanomuse.schema import Function, ToolCall
+    from app.core.schema import Function, ToolCall
     call = ToolCall(function=Function(
         name="terminate",
         arguments='{"status":"success","summary":"Raport gotowy."}',
@@ -902,7 +902,7 @@ def test_terminate_path_replaces_model_audit_once_and_defers_the_final_stream(tm
 def test_normal_chat_without_research_skill_or_research_tools_has_no_audit_and_keeps_streaming(tmp_path, monkeypatch):
     import asyncio
     import app.nemo_session as nemo_session
-    from nanomuse.schema import Message, Role
+    from app.core.schema import Message, Role
     class Response:
         usage = {"total_tokens": 2}
         finish_reason = "stop"

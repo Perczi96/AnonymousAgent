@@ -4,7 +4,7 @@ import sys
 import tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from nanomuse.schema import Message
+from app.core.schema import Message
 from app.context_compress import should_compress, compress_history, messages_to_archive, estimate_messages_tokens
 
 ROOT=Path(__file__).resolve().parents[1]

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 
 def test_terminate_research_audit_uses_current_phase_delta_and_keeps_reasoning():
@@ -180,7 +180,7 @@ def test_full_chat_ordinary_session_with_search_and_read_has_no_audit_in_sse_or_
     import asyncio
     import app.nemo_session as nemo_session
     from app.research_state import empty_research_state
-    from nanomuse.schema import Message, Role
+    from app.core.schema import Message, Role
 
     class Response:
         usage = {"total_tokens": 2}
@@ -223,7 +223,7 @@ def test_full_research_turn_gate_correction_then_terminate_appends_single_audit_
     import asyncio
     import app.nemo_session as nemo_session
     from app.skills import _skill_record
-    from nanomuse.schema import Function, Message, Role, ToolCall
+    from app.core.schema import Function, Message, Role, ToolCall
 
     skill_dir = tmp_path / "data" / "skills"
     skill_dir.mkdir(parents=True, exist_ok=True)
@@ -287,7 +287,7 @@ def test_full_chat_clean_followup_zero_zero_has_no_audit_and_preserves_reasoning
     import asyncio
     import app.nemo_session as nemo_session
     from app.skills import _skill_record
-    from nanomuse.schema import Message, Role
+    from app.core.schema import Message, Role
 
     skill_dir = tmp_path / "data" / "skills"; skill_dir.mkdir(parents=True, exist_ok=True)
     skill_text = "---\nkind: research\nrequires_tools: true\nmin_search_calls: 4\nmin_sources_opened: 3\n---\nResearch fixture."
@@ -319,7 +319,7 @@ def test_full_chat_research_final_without_terminate_appends_single_audit(tmp_pat
     import asyncio
     import app.nemo_session as nemo_session
     from app.skills import _skill_record
-    from nanomuse.schema import Message, Role
+    from app.core.schema import Message, Role
 
     skill_dir = tmp_path / "data" / "skills"; skill_dir.mkdir(parents=True, exist_ok=True)
     skill_text = "---\nkind: research\nrequires_tools: true\nmin_search_calls: 4\nmin_sources_opened: 3\n---\nResearch fixture."

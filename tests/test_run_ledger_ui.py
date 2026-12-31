@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from nanomuse.schema import Message
+from app.core.schema import Message
 
 from app import server
 from app.nemo_session import NemoSession

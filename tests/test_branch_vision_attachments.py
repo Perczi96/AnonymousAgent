@@ -2,7 +2,7 @@ import asyncio, tempfile, unittest, io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from nanomuse.schema import Message
+from app.core.schema import Message
 from app.branching import branch_messages
 from app.attachments import prepare_upload, analyze_images
 
@@ -53,7 +53,7 @@ class AttachmentTests(unittest.TestCase):
                     if self.model=='first':raise RuntimeError('429 rate limit')
                     return SimpleNamespace(content='OCR: TEST; scena: pixel',to_message=lambda:SimpleNamespace(content='OCR: TEST; scena: pixel'))
             def factory(cfg,**kw):calls.append(cfg.model);return Fake(cfg.model)
-            with patch('nanomuse.llm.create_llm',factory):
+            with patch('app.core.llm.create_llm',factory):
                 result,paths,label=asyncio.run(analyze_images(Path(td),settings,{'model':'text-main','provider':'openai'},attachments,'read it',mode='dedicated'))
             self.assertEqual(calls,['first','second']);self.assertEqual(label,'openrouter / second');self.assertIn('OCR: TEST',result);self.assertEqual(paths,[])
 

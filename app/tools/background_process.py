@@ -9,8 +9,8 @@ import uuid
 from pathlib import Path
 from typing import Any, ClassVar
 
-from nanomuse.schema import RiskLevel, ToolResult
-from nanomuse.tools.base import BaseTool
+from app.core.schema import RiskLevel, ToolResult
+from app.core.tools.base import BaseTool
 
 from app.nemo_session import _venv_env
 from app.redaction import scrub_env

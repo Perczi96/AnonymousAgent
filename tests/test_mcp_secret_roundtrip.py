@@ -84,3 +84,29 @@ def test_taskgroup_leaf_includes_actionable_mcp_error_not_taskgroup_wrapper():
         message=mcp_manager._friendly_mcp_error(group,{})
     assert 'MCP -32603' in message
     assert 'TaskGroup' not in message
+
+
+def test_p2_2_missing_mcp_raises_polish_runtime_error(monkeypatch):
+    import asyncio
+    import builtins
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "mcp" or name.startswith("mcp."):
+            raise ModuleNotFoundError("No module named 'mcp'", name="mcp")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    async def go():
+        async with mcp_manager._connect_server({"transport": "stdio", "command": "echo"}):
+            pass
+
+    try:
+        asyncio.run(go())
+        assert False, "Expected RuntimeError when mcp is missing"
+    except RuntimeError as exc:
+        msg = str(exc)
+        assert "Brak zainstalowanego pakietu 'mcp'" in msg
+        assert "pip install" in msg
+

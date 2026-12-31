@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from nanomuse.tools.base import BaseTool
-from nanomuse.schema import ToolResult
+from app.core.tools.base import BaseTool
+from app.core.schema import ToolResult
 
 _SECRET_KEY = re.compile(r"(?:password|passwd|secret|api[_-]?key|(?:access|refresh)?[_-]?token|auth(?:orization)?|cookie|set-cookie|csrf|xsrf|session)", re.I)
 _SECRET_QUERY = re.compile(r"^(?:token|auth|session|key|password|passwd|secret|access_token|refresh_token|code|signature|sig)$", re.I)

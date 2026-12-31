@@ -1,6 +1,6 @@
 from collections import OrderedDict
 from pathlib import Path
-from nanomuse.schema import Message
+from app.core.schema import Message
 import app.server as server
 
 

@@ -61,7 +61,9 @@ async def fetch_provider_models(base_url: str, api_key: str = "") -> list[str]:
     if key:
         headers["Authorization"] = f"Bearer {key}"
     try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        from app.core.http import create_async_http_client
+
+        async with create_async_http_client(timeout=20.0, follow_redirects=True) as client:
             resp = await client.get(url, headers=headers)
             resp.raise_for_status()
             data = resp.json()

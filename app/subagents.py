@@ -17,8 +17,8 @@ import uuid
 from pathlib import Path
 from typing import Any, ClassVar
 
-from nanomuse.schema import RiskLevel, ToolResult
-from nanomuse.tools.base import BaseTool
+from app.core.schema import RiskLevel, ToolResult
+from app.core.tools.base import BaseTool
 
 EXCLUDED = {".venv", ".venv_linux", ".git", "node_modules", "__pycache__", ".pytest_cache", "data"}
 MAX_BYTES = 50 * 1024 * 1024

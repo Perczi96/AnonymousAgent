@@ -29,7 +29,7 @@ else
   PY="$DIR/.venv/bin/python"
 fi
 
-if ! "$PY" -c 'import uvicorn, fastapi, cryptography, qrcode' >/dev/null 2>&1; then
+if ! "$PY" -c 'import uvicorn, fastapi, httpx, pydantic, cryptography, qrcode, yaml, multipart' >/dev/null 2>&1; then
   "$PY" -m pip install -r "$DIR/requirements.txt" || {
     notify-send "Nemo" "Instalacja zależności nie powiodła się." 2>/dev/null || true
     exit 1

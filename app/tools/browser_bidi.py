@@ -18,8 +18,8 @@ from urllib.parse import urlparse
 
 import websockets
 from app.tools.browser_window_guard import active_x11_window, guard_profile_windows, raise_profile_windows
-from nanomuse.schema import RiskLevel
-from nanomuse.tools.base import BaseTool, ToolResult
+from app.core.schema import RiskLevel
+from app.core.tools.base import BaseTool, ToolResult
 from pydantic import PrivateAttr
 
 PORT = 9223

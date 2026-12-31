@@ -315,7 +315,7 @@ class AutomationRunner:
         return True
 
     async def _web_monitor(self, rec: dict[str, Any], cancel: asyncio.Event):
-        from nanomuse.tools.web import WebFetch, fetch_public
+        from app.core.tools.web import WebFetch, fetch_public
         from bs4 import BeautifulSoup
         cfg = rec["config"]; url = cfg["url"]
         if cancel.is_set(): raise asyncio.CancelledError

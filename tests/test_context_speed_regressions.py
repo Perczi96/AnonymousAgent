@@ -4,7 +4,7 @@ import json
 import time
 from types import SimpleNamespace
 
-from nanomuse.schema import Message
+from app.core.schema import Message
 from app.context_compress import (
     normalize_system_messages,
     message_payload,

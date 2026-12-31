@@ -34,7 +34,7 @@ from app.tools.browser_cdp import (
 )
 from app.tools.bwrap_sandbox import DEGRADED_FALLBACK_MARKER
 from app.tools.nemo_tools import BrowserEvalJSTool
-from nanomuse.schema import Message, ToolCall
+from app.core.schema import Message, ToolCall
 
 
 def _run(coro):

@@ -195,7 +195,7 @@ def test_site_filter_enforced_in_cdp_bidi_and_webfetch_redirects(tmp_path, monke
     assert not r_b_nav.ok and "site_filter_blocked" in (r_b_nav.error or "")
 
     # web_fetch blocks initial URL and redirect hops
-    import nanomuse.tools.web as web_mod
+    import app.core.tools.web as web_mod
     monkeypatch.setattr(web_mod, "_is_private_host", lambda host: False)
 
     def handler(request: httpx.Request) -> httpx.Response:

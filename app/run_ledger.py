@@ -1614,7 +1614,7 @@ def repair_unpaired_tool_calls(
     """
     if not messages:
         return list(messages or []), 0
-    from nanomuse.schema import Message
+    from app.core.schema import Message
 
     steps = list((resume_run or {}).get("steps") or [])
     steps_by_tcid: dict[str, dict[str, Any]] = {}

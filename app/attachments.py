@@ -272,9 +272,9 @@ async def analyze_images(root: Path, settings: dict, main_config: dict, attachme
     candidates=[x for x in (settings.get('vision_models') or []) if isinstance(x,dict) and x.get('enabled',True) and x.get('model',x.get('model_id'))]
     if mode=='auto' and not candidates: return '',[str(a.get('vision_path') or a.get('preview_path') or a['path']) for a in images],main_model
     if not candidates: raise RuntimeError('Brak skonfigurowanych modeli Vision; dodaj modele lub wybierz tryb bezpośredni.')
-    from nanomuse.config import LLMSettings
-    from nanomuse.llm import create_llm
-    from nanomuse.schema import Message
+    from app.core.config import LLMSettings
+    from app.core.llm import create_llm
+    from app.core.schema import Message
     prompt=('Przeanalizuj dokładnie załączony obraz. Zwróć: pełny opis sceny, cały czytelny tekst (OCR), '
             'elementy UI/kod/błędy jeśli są, istotne szczegóły i niepewności. Odpowiedz po polsku, konkretnie. '
             'Uwzględnij pytanie użytkownika: '+(question or 'Opisz obraz.') )
