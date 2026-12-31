@@ -92,7 +92,7 @@ def build_recovery_settings(settings, thinking_level: str, model: str, provider:
     if lower:
         try:
             from app.reasoning_config import resolve_thinking
-            extra = resolve_thinking(lower, model, provider, max_tokens=max_tokens)
+            extra = resolve_thinking(lower, model, provider, max_tokens=max_tokens, base_url=str(getattr(settings, "base_url", "") or ""))
         except Exception:
             # Unsupported provider/model: keep the original valid reasoning config.
             extra = dict(getattr(settings, "extra_body", None) or {})

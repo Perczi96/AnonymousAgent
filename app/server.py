@@ -1677,7 +1677,7 @@ def create_app() -> FastAPI:
             try: timeout = min(3600.0, max(10.0, float(cfg.get("timeout") or 180)))
             except (TypeError, ValueError): timeout = 180.0
             level = settings_store.data.get("default_thinking_level") or "off"
-            extra = resolve_thinking(level, model, provider, max_tokens=max_tokens)
+            extra = resolve_thinking(level, model, provider, max_tokens=max_tokens, base_url=str(cfg.get("base_url") or ""))
             pass_reasoning = bool(extra) and normalize_level(level) not in ("auto", "off")
             model_cfg = LLMSettings(
                 provider=provider, model=model,
