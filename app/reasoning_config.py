@@ -549,6 +549,11 @@ def resolve_thinking(level: Any, model: str, provider: str = "", max_tokens: int
         if budget >= max_tokens: budget = max(1024, int(max_tokens * 0.75))
         return filter_rejected_reasoning_payload(base_url, model, {"thinking": {"type": "budget", "budget_tokens": budget}})
     if fam == "gemini":
+        # Google's OpenAI-compatible endpoint rejects native thinkingConfig
+        # with HTTP 400; it accepts reasoning_effort instead.
+        if "generativelanguage.googleapis.com" in endpoint and "/openai" in endpoint:
+            effort = {"low": "low", "medium": "medium", "high": "high", "max": "high"}.get(lv)
+            return filter_rejected_reasoning_payload(base_url, model, {"reasoning_effort": effort}) if effort else {}
         m = (model or "").lower()
         if "gemini-3" in m:
             return filter_rejected_reasoning_payload(base_url, model, {"thinkingConfig": {"includeThoughts": True, "thinkingLevel": GEMINI_LEVEL_MAP.get(lv, "HIGH")}})

@@ -27,6 +27,17 @@ def _normalize_endpoint(base_url: str) -> str:
     except Exception:
         return str(base_url or "").strip().rstrip("/")
 
+def normalize_model_id(base_url: str, model: str) -> str:
+    value = str(model or "").strip()
+    try:
+        host = (urlsplit(str(base_url or "").strip()).hostname or "").lower()
+    except Exception:
+        host = ""
+    if host == "generativelanguage.googleapis.com" and value.startswith("models/"):
+        return value[len("models/"):]
+    return value
+
+
 def _safe_model_capability_metadata(item: dict[str, Any]) -> dict[str, Any]:
     allowed = ("supported_parameters", "supported_reasoning_levels", "reasoning_levels", "thinking_levels", "allowed_levels", "default_reasoning_level", "default_level", "supports_reasoning", "reasoning_supported", "supports_thinking", "reasoning_parameter", "thinking_parameter", "modalities", "input_modalities", "output_modalities", "model_type", "type", "supports_tools")
     out = {k: item[k] for k in allowed if k in item}
@@ -66,21 +77,21 @@ async def fetch_provider_models(base_url: str, api_key: str = "") -> list[str]:
         if isinstance(items, list):
             for it in items:
                 if isinstance(it, str):
-                    models.append(it)
+                    models.append(normalize_model_id(base, it))
                 elif isinstance(it, dict):
                     mid = it.get("id") or it.get("name") or it.get("model")
                     if isinstance(mid, str) and mid.strip():
-                        model_id = mid.strip()
+                        model_id = normalize_model_id(base, mid)
                         models.append(model_id)
                         metadata[model_id] = _safe_model_capability_metadata(it)
     elif isinstance(data, list):
         for it in data:
             if isinstance(it, str):
-                models.append(it)
+                models.append(normalize_model_id(base, it))
             elif isinstance(it, dict):
                 mid = it.get("id") or it.get("name") or it.get("model")
                 if isinstance(mid, str) and mid.strip():
-                    model_id = mid.strip()
+                    model_id = normalize_model_id(base, mid)
                     models.append(model_id)
                     metadata[model_id] = _safe_model_capability_metadata(it)
     _MODEL_METADATA_CACHE[cache_key] = metadata
