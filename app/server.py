@@ -184,6 +184,70 @@ def _runtime_local_app_port() -> int | None:
         return None
 
 
+def _mark_sessions_interrupted(session_ids: list[str] | set[str]) -> None:
+    """Set interrupted=True in memory and on disk for sessions with crashed runs."""
+    if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") == "1":
+        return
+    for raw_sid in session_ids:
+        sid = str(raw_sid or "").strip()
+        if not sid:
+            continue
+        INTERRUPTED_SESSIONS[sid] = True
+        with SESSION_LOCK:
+            sess = SESSIONS.get(sid)
+            if sess is not None:
+                try:
+                    sess.interrupted = True
+                except Exception:
+                    pass
+        try:
+            path = session_persist.session_path(ROOT, sid)
+            if path.is_file():
+                data = session_persist.load_session_data(ROOT, sid)
+                if isinstance(data, dict) and not data.get("interrupted"):
+                    data["interrupted"] = True
+                    session_persist._robust_write_json(path, data)
+                    try:
+                        session_persist._update_index_entry(ROOT, path, data)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+
+def _startup_run_ledger_maintenance(*, is_restore_in_progress: bool = False) -> None:
+    """Initialize run ledger, recover crashed runs, mark sessions interrupted, and prune retention."""
+    if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") == "1" or is_restore_in_progress:
+        return
+    from app.run_ledger import RunLedgerStore, _safe_log_app
+    from app.storage_safety import record_run_ledger_health
+
+    try:
+        store = RunLedgerStore(ROOT)
+        store.initialize(auto_quarantine=True)
+        with SESSION_LOCK:
+            active_run_ids = {
+                str(entry.get("run_id") or "")
+                for entry in ACTIVE_CHATS.values()
+                if isinstance(entry, dict) and entry.get("run_id")
+            }
+        recovered = store.recover_crashed_runs(active_run_ids=active_run_ids)
+        if recovered:
+            _mark_sessions_interrupted({str(r.get("session_id") or "") for r in recovered})
+        pruned = store.prune()
+        if pruned.get("total_deleted", 0) > 0:
+            _safe_log_app(
+                ROOT,
+                "startup prune "
+                f"old_completed={pruned['deleted_old_completed']} "
+                f"excess_unknown={pruned['deleted_excess_unknown']} "
+                f"excess_runs={pruned['deleted_excess_runs']}",
+            )
+    except Exception as exc:
+        record_run_ledger_health("corrupt", reason="startup_failed", warning=True)
+        _safe_log_app(ROOT, f"startup maintenance failed: {type(exc).__name__}")
+
+
 async def _graceful_cleanup() -> None:
     """Przed zamknięciem: anuluj aktywne czaty (zamyka to też podprocesy MCP
     przez async-with w mcp_manager), zapisz sesje, zamknij WebSocket-y CDP
@@ -214,6 +278,19 @@ async def _graceful_cleanup() -> None:
                     await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
                 except Exception:
                     pass
+        if not skip_session_shutdown_save and os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") != "1":
+            try:
+                from app.run_ledger import RunLedgerStore
+                _shutdown_ledger = RunLedgerStore(ROOT)
+                for c in chats:
+                    rid = str(c.get("run_id") or "").strip() if isinstance(c, dict) else ""
+                    if rid:
+                        try:
+                            _shutdown_ledger.finish_run(rid, "interrupted")
+                        except Exception:
+                            pass
+            except Exception:
+                pass
         skip_settings_shutdown_save = os.environ.get("NEMO_SKIP_SETTINGS_SHUTDOWN_SAVE") == "1"
         # Maintenance restart may need to keep forensic/user sessions strictly read-only.
         # The flag also blocks saves from active chat finally blocks during cancellation.
@@ -1216,6 +1293,13 @@ def create_app() -> FastAPI:
             except Exception:
                 return
 
+        try:
+            await asyncio.to_thread(
+                _startup_run_ledger_maintenance,
+                is_restore_in_progress=bool(getattr(_app.state, "restore_in_progress", False)),
+            )
+        except Exception:
+            pass
         if os.environ.get("NEMO_SKIP_PROVIDER_WARMUP") != "1":
             asyncio.create_task(_refresh_models())
         scheduler = getattr(_app.state, "automation_scheduler", None)
@@ -2161,6 +2245,12 @@ def create_app() -> FastAPI:
             "branch_meta": getattr(sess, "branch_meta", None),
             "workspace_dir_name": getattr(sess, "workspace_dir_name", sid),
             "interrupted": bool(INTERRUPTED_SESSIONS.get(sid) or getattr(sess, "interrupted", False)),
+            "run_ledger_degraded": bool(getattr(sess, "run_ledger_degraded", False)),
+            **(
+                {"run_ledger_error": str(getattr(sess, "run_ledger_error"))}
+                if getattr(sess, "run_ledger_degraded", False) and getattr(sess, "run_ledger_error", None)
+                else {}
+            ),
         }
 
     @app.get("/api/sessions/{session_id}/skills")
@@ -2183,6 +2273,43 @@ def create_app() -> FastAPI:
             return {"ok": True, "session_id": session_id, "items": []}
         trace = copy.deepcopy(getattr(sess, "last_memory_trace", []) or [])
         return {"ok": True, "session_id": session_id, "items": trace}
+
+    @app.get("/api/sessions/{session_id}/runs")
+    async def list_session_runs(session_id: str, limit: int = 50):
+        data = session_persist.load_session_data(ROOT, session_id)
+        with SESSION_LOCK:
+            in_ram = session_id in SESSIONS
+        if not data and not in_ram:
+            return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+        from app.run_ledger import RunLedgerCorruptionError, RunLedgerStore
+        try:
+            safe_limit = max(1, min(200, int(limit or 50)))
+            runs = await asyncio.to_thread(RunLedgerStore(ROOT).list_runs, session_id, safe_limit)
+        except RunLedgerCorruptionError:
+            return JSONResponse({"ok": False, "error": "run_ledger_corrupt"}, status_code=503)
+        except Exception as exc:
+            _log_http_exception("GET /api/sessions/{session_id}/runs", exc)
+            return JSONResponse({"ok": False, "error": "run_ledger_error"}, status_code=500)
+        return {"ok": True, "session_id": session_id, "runs": runs}
+
+    @app.get("/api/sessions/{session_id}/runs/{run_id}")
+    async def get_session_run_detail(session_id: str, run_id: str):
+        data = session_persist.load_session_data(ROOT, session_id)
+        with SESSION_LOCK:
+            in_ram = session_id in SESSIONS
+        if not data and not in_ram:
+            return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+        from app.run_ledger import RunLedgerCorruptionError, RunLedgerStore
+        try:
+            run = await asyncio.to_thread(RunLedgerStore(ROOT).get_run, run_id, include_steps=True)
+        except RunLedgerCorruptionError:
+            return JSONResponse({"ok": False, "error": "run_ledger_corrupt"}, status_code=503)
+        except Exception as exc:
+            _log_http_exception("GET /api/sessions/{session_id}/runs/{run_id}", exc)
+            return JSONResponse({"ok": False, "error": "run_ledger_error"}, status_code=500)
+        if not run or str(run.get("session_id") or "") != session_id:
+            return JSONResponse({"ok": False, "error": "run_not_found"}, status_code=404)
+        return {"ok": True, "session_id": session_id, "run": run}
 
     async def _disable_session_skills(session_id: str, names: list[str] | None = None):
         active = ACTIVE_CHATS.get(session_id)
@@ -2846,9 +2973,9 @@ def create_app() -> FastAPI:
                         sess.plan=draft.get("steps") or [];sess._plan_title=draft.get("title") or "Plan";sess.pending_plan=None;sess._plan_execution_instruction="Realizuj plan po kolei i weryfikuj rezultaty. plan_update stosuj tylko przy istotnej zmianie statusu; łącz batch updates z narzędziami roboczymi i nie wykonuj pustej tury wyłącznie dla checklisty."
                         sess._emit_plan(sess._plan_title,sess.plan)
                         execute_text="Zrealizuj zadanie użytkownika: "+task_text+"\n\nPlan wykonania:\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(sess.plan))+"\nWykonaj plan, sprawdź rezultaty i podaj wynik. plan_update wywołuj tylko dla istotnych zmian statusu; nie rób osobnej tury wyłącznie dla checklisty."
-                        await sess.chat(execute_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths)
+                        await sess.chat(execute_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths,_run_id=run_id,_restore_in_progress_fn=_is_restore_in_progress)
                     else:
-                        await sess.chat(task_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths)
+                        await sess.chat(task_text,emit,cancel_event=cancel_event,pause_event=pause_event,resume_event=resume_event,attachments=attachments,image_paths=image_paths,_run_id=run_id,_restore_in_progress_fn=_is_restore_in_progress)
             except asyncio.CancelledError:
                 run_telemetry["last_state"] = "stopped"
                 try:await queue.put({"type":"status","state":"stopped","run_id":run_id})
@@ -2873,6 +3000,13 @@ def create_app() -> FastAPI:
                 except Exception: pass
                 try: sess.save(touch=True)
                 except Exception: pass
+                if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") != "1" and not _is_restore_in_progress():
+                    try:
+                        from app.run_ledger import RunLedgerStore
+                        final_ledger_status = "interrupted" if INTERRUPTED_SESSIONS[sid] else "completed"
+                        await asyncio.to_thread(RunLedgerStore(ROOT).finish_run, run_id, final_ledger_status)
+                    except Exception:
+                        pass
                 try:
                     await asyncio.to_thread(
                         _record_run_analytics, sess, sid, run_message_start, run_started,
@@ -2921,10 +3055,19 @@ def create_app() -> FastAPI:
     async def chat_status(session_id: str):
         with SESSION_LOCK:
             cur = ACTIVE_CHATS.get(session_id)
+            sess_obj = SESSIONS.get(session_id)
+        degraded = bool(getattr(sess_obj, "run_ledger_degraded", False))
+        err = str(getattr(sess_obj, "run_ledger_error")) if degraded and getattr(sess_obj, "run_ledger_error", None) else None
         if not cur:
-            return {"active": False, "interrupted": bool(INTERRUPTED_SESSIONS.get(session_id, False))}
+            payload = {"active": False, "interrupted": bool(INTERRUPTED_SESSIONS.get(session_id, False)), "run_ledger_degraded": degraded}
+            if err:
+                payload["run_ledger_error"] = err
+            return payload
         task = cur.get("task")
-        return {"active": bool(task and not task.done()), "paused": bool(cur.get("paused",False)), "session_id": session_id}
+        payload = {"active": bool(task and not task.done()), "paused": bool(cur.get("paused",False)), "session_id": session_id, "run_ledger_degraded": degraded}
+        if err:
+            payload["run_ledger_error"] = err
+        return payload
 
     @app.post("/api/chat/takeover")
     async def chat_takeover(req: Request):
