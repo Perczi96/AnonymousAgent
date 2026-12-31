@@ -115,7 +115,9 @@ async def fetch_public(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> httpx.Response:
     """GET ``url`` following up to ``MAX_REDIRECTS`` hops with SSRF checks on every hop."""
-    async with httpx.AsyncClient(
+    from app.core.http import create_async_http_client
+
+    async with create_async_http_client(
         follow_redirects=False, timeout=timeout, headers=headers, transport=transport
     ) as client:
         for _ in range(MAX_REDIRECTS + 1):

@@ -187,12 +187,12 @@ class OpenAIChatLLM(BaseLLM):
     ):
         self.settings = settings
         self.session_header = session_header
+        from app.core.http import create_async_http_client
+
         client_kwargs: dict[str, Any] = {"timeout": settings.timeout}
-        if settings.proxy:
-            client_kwargs.update(proxy=settings.proxy, trust_env=False)
         if transport is not None:
             client_kwargs["transport"] = transport
-        self._http = httpx.AsyncClient(**client_kwargs)
+        self._http = create_async_http_client(proxy=settings.proxy or "", **client_kwargs)
         self.client = _ClientShim(self, self._http)
         if settings.vision == "auto":
             self.vision_available = model_takes_images(settings.model)

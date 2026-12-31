@@ -341,3 +341,38 @@ def test_p2_6_says_no_images_requires_vision_context():
     assert says_no_images("parameter temperature is not supported") is False
     assert says_no_images("does not support tools") is False
 
+
+def test_p2_5_invalid_env_proxy_falls_back_to_trust_env_false(monkeypatch, caplog):
+    bad_proxy = "http://bad:notaport"
+    monkeypatch.setenv("HTTPS_PROXY", bad_proxy)
+    monkeypatch.setenv("HTTP_PROXY", bad_proxy)
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    async def go():
+        with pytest.raises(httpx.InvalidURL):
+            httpx.AsyncClient()
+        with caplog.at_level("WARNING"):
+            # Without transport, httpx parses env proxies and triggers the fallback.
+            llm_env = create_llm(
+                LLMSettings(base_url="https://example.com/v1", model="m", stream=False, max_retries=0),
+            )
+            await llm_env.close()
+        assert "trust_env=False" in caplog.text
+        assert bad_proxy not in caplog.text
+
+        llm = create_llm(
+            LLMSettings(base_url="https://example.com/v1", model="m", stream=False, max_retries=0),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await llm.ask([Message.user("hi")])
+        finally:
+            await llm.close()
+
+    resp = _run(go())
+    assert resp.content == "ok"
+
+
+
