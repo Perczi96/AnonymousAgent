@@ -34,9 +34,9 @@ def test_r49_thinking_level_has_visible_localized_selected_text_and_sync():
 def test_r49_cache_and_assets_are_current_while_history_is_retained():
     sw = (ROOT / "app/static/nemo-sw.js").read_text(encoding="utf-8")
     html = (ROOT / "app/ui.html").read_text(encoding="utf-8")
-    assert "const CACHE='nemo-shell-v1.5.2-r56';" in sw
+    assert "const CACHE='nemo-shell-v1.5.2-r57';" in sw
     assert "nemo-shell-v1.5.2-r53" in sw  # retained previous-active cache marker
-    assert "20261230-v1.5.2-r56" in sw and "20261230-v1.5.2-r56" in html
+    assert "20261230-v1.5.2-r57" in sw and "20261230-v1.5.2-r57" in html
     assert "20261229-v1.5.0-r50" in sw and "20261229-v1.5.0-r50" in html
     assert "20261229-v1.5.0-r48" in sw and "20261229-v1.5.0-r48" in html
     assert "20261227-v1.4.2-r47" in sw and "20261227-v1.4.2-r47" in html
