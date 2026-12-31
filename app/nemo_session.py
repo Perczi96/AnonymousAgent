@@ -29,6 +29,14 @@ from nanomuse.vault.vault import CredentialVault
 
 from app import session_persist
 from app.loop_guard import StreamingLoopGuard, LoopDetection, LoopRecoveryBudget, build_recovery_settings
+from app.run_ledger import (
+    RunLedgerStore,
+    classify_tool_mutating,
+    is_read_only_guard_active,
+    _safe_log_app as _log_run_ledger_app,
+)
+from app.storage_safety import record_run_ledger_health
+from app.version import APP_VERSION
 
 
 class StreamingLoopDetected(Exception):
@@ -1847,6 +1855,9 @@ class NemoSession:
         self.skill_warnings: list[str] = []
         self._plan_execution_instruction: str = ""
         self.interrupted: bool = False
+        self.run_ledger_degraded: bool = False
+        self.run_ledger_error: str | None = None
+        self._current_run_id: str | None = None
         self.tools: Optional[ToolCollection] = None
         self._mcp_config_sig: str | None = None
         self._kv_tool_signature: str | None = None
@@ -2778,6 +2789,124 @@ class NemoSession:
                     pass
             return False
 
+    def _is_run_ledger_sensitive(self, name: str = "", args: dict[str, Any] | None = None, result: Any = None) -> bool:
+        """True if this session or step carries sensitive browser session/cookie data."""
+        if bool(getattr(self, "_nemo_sensitive_session_data", False)):
+            return True
+        if bool(getattr(self, "_sensitive_tool_call_ids", None)):
+            return True
+        if result is not None and bool(getattr(result, "_nemo_sensitive_session_data", False)):
+            return True
+        if name == "browser_eval_js":
+            try:
+                from app.tools.nemo_tools import _read_allow_session_storage_setting
+                from app.tools.network_tap import browser_eval_session_access_blocked
+                if _read_allow_session_storage_setting(getattr(self, "root", None)) or browser_eval_session_access_blocked(str((args or {}).get("script") or "")):
+                    return True
+            except Exception:
+                pass
+        if result is not None:
+            try:
+                out_text = str(getattr(result, "output", "") or "")
+                err_text = str(getattr(result, "error", "") or "")
+                if (out_text and session_persist._has_raw_cookie_or_session_pattern(out_text)) or (
+                    err_text and session_persist._has_raw_cookie_or_session_pattern(err_text)
+                ):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _effective_tool_args_for_ledger(self, name: str, args: Any) -> dict[str, Any]:
+        safe_args = dict(args) if isinstance(args, dict) else {}
+        if name == "subagent_run" and not str(safe_args.get("mode") or "").strip():
+            default_mode = str((getattr(self, "app_settings", None) or {}).get("subagent_default_mode", "research") or "research").strip()
+            safe_args["mode"] = default_mode
+        return safe_args
+
+    def _mark_run_ledger_degraded(self, exc: BaseException, op: str) -> None:
+        err_name = type(exc).__name__
+        self.run_ledger_degraded = True
+        self.run_ledger_error = err_name
+        try:
+            record_run_ledger_health(
+                "degraded",
+                reason="write_failed",
+                warning=True,
+                write_error=True,
+                dedup_key=f"write_failed:{self.session_id}:{err_name}",
+            )
+        except Exception:
+            pass
+        _log_run_ledger_app(self.root, f"{op} failed: {err_name}")
+
+    def _safe_ledger_call(
+        self,
+        ctx: dict[str, Any] | None,
+        op: str,
+        fn: Callable[[RunLedgerStore], Any],
+        default: Any = None,
+    ) -> Any:
+        if not ctx or ctx.get("degraded"):
+            return default
+        store = ctx.get("store")
+        if store is None or not ctx.get("run_id"):
+            return default
+        if is_read_only_guard_active():
+            return default
+        restore_guard = ctx.get("is_restore_in_progress")
+        if callable(restore_guard):
+            try:
+                if restore_guard():
+                    return default
+            except Exception:
+                pass
+        try:
+            return fn(store)
+        except Exception as exc:
+            ctx["degraded"] = True
+            self._mark_run_ledger_degraded(exc, op)
+            return default
+
+    def _finalize_run_ledger(
+        self,
+        ctx: dict[str, Any] | None,
+        status: str,
+        *,
+        in_flight_steps: dict[int, tuple[int, bool]] | None = None,
+    ) -> None:
+        if not ctx or ctx.get("finished") or not ctx.get("started"):
+            return
+        ctx["finished"] = True
+        rid = str(ctx.get("run_id") or "")
+        if not rid:
+            return
+        if in_flight_steps:
+            for seq, is_mutating in list(in_flight_steps.values()):
+                step_status = "unknown" if is_mutating else "failed"
+                note = "Przerwane w trakcie wykonania (nieznany efekt uboczny)." if is_mutating else "Przerwane w trakcie wykonania."
+                self._safe_ledger_call(
+                    ctx,
+                    "record_step_result_cancel",
+                    lambda st, _s=seq, _st=step_status, _n=note: st.record_step_result(
+                        run_id=rid, seq=_s, status=_st, result_summary=_n,
+                        sensitive=self._is_run_ledger_sensitive(),
+                    ),
+                )
+            in_flight_steps.clear()
+        self._safe_ledger_call(
+            ctx,
+            "finish_run",
+            lambda st: st.finish_run(
+                rid,
+                status,
+                plan_snapshot=(self.plan if self.plan else ...),
+                sensitive=self._is_run_ledger_sensitive(),
+            ),
+        )
+        if getattr(self, "_current_run_id", None) == rid:
+            self._current_run_id = None
+
     def update_settings(self, app_settings: dict[str, Any], access_mode: Optional[str] = None, thinking_level: Optional[str] = None, llm_config: Optional[dict[str, Any]] = None, exact_mode: Optional[bool] = None, touch: bool = False) -> None:
         self.app_settings = app_settings
         changed = False
@@ -2971,7 +3100,7 @@ class NemoSession:
         emit(ChatEvent("plan_draft", {"title": title, "steps": steps, "text": answer, "raw": raw}))
         return draft
 
-    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, Any] | None = None, _research_gate_retry_depth: int = 0, _research_gate_user_instruction: str | None = None, _internal_system_instruction: str | None = None) -> str:
+    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, Any] | None = None, _research_gate_retry_depth: int = 0, _research_gate_user_instruction: str | None = None, _internal_system_instruction: str | None = None, _run_id: str | None = None, _restore_in_progress_fn: Callable[[], bool] | None = None) -> str:
         user_text = sanitize_text_tree(user_text or "")
         current_user_instruction = str(_research_gate_user_instruction if _research_gate_user_instruction is not None else user_text)
         attachments = sanitize_text_tree(attachments) if attachments is not None else None
@@ -2980,6 +3109,28 @@ class NemoSession:
             self._analytics_provider_history = []
             _task_budget = new_task_tool_budget(self.app_settings)
             reset_healing_state(self)
+        _existing_ledger_ctx = _task_budget.get("_run_ledger_ctx") if isinstance(_task_budget, dict) else None
+        if isinstance(_existing_ledger_ctx, dict):
+            _ledger_ctx: dict[str, Any] | None = _existing_ledger_ctx
+            _owns_run_ledger = False
+        elif _run_id is not None and str(_run_id).strip():
+            self.run_ledger_degraded = False
+            self.run_ledger_error = None
+            _ledger_ctx = {
+                "store": RunLedgerStore(self.root),
+                "run_id": str(_run_id).strip(),
+                "degraded": False,
+                "started": False,
+                "finished": False,
+                "is_restore_in_progress": _restore_in_progress_fn,
+            }
+            if isinstance(_task_budget, dict):
+                _task_budget["_run_ledger_ctx"] = _ledger_ctx
+            _owns_run_ledger = True
+        else:
+            _ledger_ctx = None
+            _owns_run_ledger = False
+        _in_flight_ledger_steps: dict[int, tuple[int, bool]] = {}
         self.interrupted = False
         self._current_emit = emit
         for warning in list(getattr(self, "skill_warnings", []) or []):
@@ -3217,6 +3368,7 @@ class NemoSession:
                 try: user_message.meta["attachment_refs"] = [{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars","workspace_rel_path")} for a in attachments]
                 except Exception: pass
             self.messages.append(user_message)
+            self.save(touch=True)
         
         # --- Auto-context loading from local SQLite FTS5 memory ---
         try:
@@ -3262,6 +3414,28 @@ class NemoSession:
             self.messages.append(research_gate_retry_system_message(_internal_system_instruction))
             self.save(touch=False)
 
+        if _owns_run_ledger and _ledger_ctx is not None:
+            _init_llm_cfg = dict(getattr(self, "llm_config", None) or (self.app_settings or {}).get("llm") or {})
+            _init_model = str(_init_llm_cfg.get("model") or "") or None
+            _init_provider = str(_init_llm_cfg.get("provider") or "") or None
+            _started_row = self._safe_ledger_call(
+                _ledger_ctx,
+                "begin_run",
+                lambda st: st.begin_run(
+                    run_id=_ledger_ctx["run_id"],
+                    session_id=self.session_id,
+                    kind="chat",
+                    parent_run_id=None,
+                    plan_snapshot=(self.plan if self.plan else None),
+                    model=_init_model,
+                    provider=_init_provider,
+                    app_version=APP_VERSION,
+                    sensitive=self._is_run_ledger_sensitive(),
+                ),
+            )
+            if _started_row is not None:
+                _ledger_ctx["started"] = True
+                self._current_run_id = _ledger_ctx["run_id"]
         emit(ChatEvent("status", {"state": "working"}))
         final_text = ""
         assistant_text_this_turn = ""
@@ -3313,6 +3487,12 @@ class NemoSession:
                     self.interrupted = True
                     emit(ChatEvent("status", {"state": "stopped"}))
                     break
+                if _ledger_ctx is not None and _ledger_ctx.get("started"):
+                    self._safe_ledger_call(
+                        _ledger_ctx,
+                        "heartbeat",
+                        lambda st: st.heartbeat(_ledger_ctx["run_id"]),
+                    )
                 # Inject user messages that arrived during work ("send now" from queue)
                 try:
                     inj = list(getattr(self, "_inject_queue", []) or [])
@@ -3793,9 +3973,54 @@ class NemoSession:
                 budget_exhausted = False
                 semantic_boundary_requested = False
                 parallel_web_results = {}
+                parallel_ledger_seqs: dict[int, tuple[int, bool]] = {}
                 remaining_budget = int(_task_budget.get("max_tool_calls", 30)) - int(_task_budget.get("tool_calls", 0))
                 if (not _cancelled() and not (pause_event and pause_event.is_set()) and len(tool_calls) > 1
                         and len(tool_calls) <= max(0, remaining_budget)):
+                    # Write-ahead steps for parallel web_search/web_fetch and subagent_run
+                    # BEFORE they execute concurrently.
+                    if _ledger_ctx is not None and _ledger_ctx.get("started"):
+                        _pw_candidates = []
+                        _ps_candidates = []
+                        for _pcall in tool_calls:
+                            _pname = getattr(_pcall, "name", "") or getattr(getattr(_pcall, "function", None), "name", "")
+                            _ptool = self.tools.get(_pname) if self.tools is not None else None
+                            if _ptool is None:
+                                continue
+                            if _pname in {"web_search", "web_fetch"} and self.sentinel is not None:
+                                _pw_candidates.append((_pcall, _pname))
+                            elif _pname == "subagent_run":
+                                _ps_candidates.append((_pcall, _pname))
+                        _to_pre_record = (
+                            (_pw_candidates if len(_pw_candidates) >= 2 else [])
+                            + (_ps_candidates if len(_ps_candidates) >= 2 else [])
+                        )
+                        for _pcall, _pname in _to_pre_record:
+                            _pargs = getattr(_pcall, "arguments", None) or getattr(getattr(_pcall, "function", None), "arguments", {}) or {}
+                            if isinstance(_pargs, str):
+                                try:
+                                    _pargs = json.loads(_pargs)
+                                except Exception:
+                                    _pargs = {}
+                            _eff_args = self._effective_tool_args_for_ledger(_pname, _pargs)
+                            _pmut = classify_tool_mutating(_pname, _eff_args)
+                            _psens = self._is_run_ledger_sensitive(_pname, _eff_args)
+                            _pseq = self._safe_ledger_call(
+                                _ledger_ctx,
+                                "record_step_intended_parallel",
+                                lambda st, _n=_pname, _a=_eff_args, _id=getattr(_pcall, "id", None), _m=_pmut, _se=_psens: st.record_step_intended(
+                                    run_id=_ledger_ctx["run_id"],
+                                    tool_name=_n,
+                                    args=_a,
+                                    tool_call_id=str(_id or "") or None,
+                                    mutating=_m,
+                                    sensitive=_se,
+                                ),
+                                default=0,
+                            )
+                            if _pseq:
+                                parallel_ledger_seqs[id(_pcall)] = (_pseq, _pmut)
+                                _in_flight_ledger_steps[id(_pcall)] = (_pseq, _pmut)
                     parallel_web_results = await execute_parallel_web_searches(tool_calls, self.tools, self.sentinel)
                     parallel_web_results.update(await execute_parallel_subagents(tool_calls, self.tools))
                 for tc_index, tc in enumerate(tool_calls):
@@ -3805,9 +4030,33 @@ class NemoSession:
                         used = int(_task_budget.get("tool_calls", 0))
                         for skipped_tc in tool_calls[tc_index:]:
                             skipped_name = getattr(skipped_tc, "name", "") or (skipped_tc.function.name if getattr(skipped_tc, "function", None) else "tool")
-                            skipped_result = ToolResult.fail(f"Limit narzędzi na zadanie ({limit}) został osiągnięty. Wywołanie pominięte.")
+                            skipped_msg = f"Limit narzędzi na zadanie ({limit}) został osiągnięty. Wywołanie pominięte."
+                            skipped_result = ToolResult.fail(skipped_msg)
                             record_task_tool_attempt(_task_budget, skipped_name)
                             record_task_tool_result(_task_budget, skipped_name, False, blocked=True)
+                            if _ledger_ctx is not None and _ledger_ctx.get("started"):
+                                _sk_args = self._effective_tool_args_for_ledger(skipped_name, getattr(skipped_tc, "arguments", {}) or {})
+                                _sk_sens = self._is_run_ledger_sensitive(skipped_name, _sk_args)
+                                _sk_pair = parallel_ledger_seqs.pop(id(skipped_tc), None)
+                                _in_flight_ledger_steps.pop(id(skipped_tc), None)
+                                _sk_seq = _sk_pair[0] if _sk_pair else self._safe_ledger_call(
+                                    _ledger_ctx,
+                                    "record_step_intended_budget",
+                                    lambda st, _n=skipped_name, _a=_sk_args, _id=getattr(skipped_tc, "id", None), _se=_sk_sens: st.record_step_intended(
+                                        run_id=_ledger_ctx["run_id"], tool_name=_n, args=_a,
+                                        tool_call_id=str(_id or "") or None, sensitive=_se,
+                                    ),
+                                    default=0,
+                                )
+                                if _sk_seq:
+                                    self._safe_ledger_call(
+                                        _ledger_ctx,
+                                        "record_step_result_budget",
+                                        lambda st, _s=_sk_seq, _m=skipped_msg, _se=_sk_sens: st.record_step_result(
+                                            run_id=_ledger_ctx["run_id"], seq=_s, status="blocked",
+                                            result_summary=_m, sensitive=_se,
+                                        ),
+                                    )
                             ui.on_tool_result(skipped_tc, skipped_result)
                             self.messages.append(Message.tool(skipped_result.for_model(1200), getattr(skipped_tc, "id", ""), skipped_name))
                         recent=_task_budget.get("recent_tools") or []
@@ -3827,10 +4076,35 @@ class NemoSession:
                         # then ask the model to inspect the now-user-modified browser state.
                         for skipped_tc in tool_calls[tc_index:]:
                             skipped_name = getattr(skipped_tc, "name", "") or (skipped_tc.function.name if getattr(skipped_tc, "function", None) else "")
-                            skipped_result = ToolResult.fail("Akcja pominięta po przejęciu kontroli przez użytkownika. Sprawdź aktualny stan strony i zaplanuj kolejną akcję.")
+                            skipped_msg = "Akcja pominięta po przejęciu kontroli przez użytkownika. Sprawdź aktualny stan strony i zaplanuj kolejną akcję."
+                            skipped_result = ToolResult.fail(skipped_msg)
                             if skipped_tc is not tc:
                                 record_task_tool_attempt(_task_budget, skipped_name)
                             record_task_tool_result(_task_budget, skipped_name, False, blocked=True)
+                            if _ledger_ctx is not None and _ledger_ctx.get("started"):
+                                _sk_args = self._effective_tool_args_for_ledger(skipped_name, getattr(skipped_tc, "arguments", {}) or {})
+                                _sk_sens = self._is_run_ledger_sensitive(skipped_name, _sk_args)
+                                _sk_pair = parallel_ledger_seqs.pop(id(skipped_tc), None)
+                                _in_flight_ledger_steps.pop(id(skipped_tc), None)
+                                _sk_seq = _sk_pair[0] if _sk_pair else self._safe_ledger_call(
+                                    _ledger_ctx,
+                                    "record_step_intended_takeover",
+                                    lambda st, _n=skipped_name, _a=_sk_args, _id=getattr(skipped_tc, "id", None), _se=_sk_sens: st.record_step_intended(
+                                        run_id=_ledger_ctx["run_id"], tool_name=_n, args=_a,
+                                        tool_call_id=str(_id or "") or None, sensitive=_se,
+                                    ),
+                                    default=0,
+                                )
+                                if _sk_seq:
+                                    _sk_status = "completed" if (id(skipped_tc) in parallel_web_results and bool(getattr(parallel_web_results[id(skipped_tc)], "ok", False))) else "skipped"
+                                    self._safe_ledger_call(
+                                        _ledger_ctx,
+                                        "record_step_result_takeover",
+                                        lambda st, _s=_sk_seq, _st=_sk_status, _m=skipped_msg, _se=_sk_sens: st.record_step_result(
+                                            run_id=_ledger_ctx["run_id"], seq=_s, status=_st,
+                                            result_summary=_m, sensitive=_se,
+                                        ),
+                                    )
                             ui.on_tool_result(skipped_tc, skipped_result)
                             self.messages.append(Message.tool(skipped_result.for_model(3000), getattr(skipped_tc, "id", ""), skipped_name))
                         self.save(touch=False)
@@ -3852,6 +4126,14 @@ class NemoSession:
                     
                     # --- Self-Healing: Loop Detection ---
                     args = getattr(tc, "arguments", {}) or {}
+                    _step_args_for_ledger = self._effective_tool_args_for_ledger(name, args)
+                    _step_mutating = classify_tool_mutating(name, _step_args_for_ledger)
+                    _step_sensitive_pre = self._is_run_ledger_sensitive(name, _step_args_for_ledger)
+                    _step_approval: str | None = None
+                    _pre_pair = parallel_ledger_seqs.pop(id(tc), None)
+                    _step_seq = _pre_pair[0] if _pre_pair else 0
+                    if _pre_pair:
+                        _step_mutating = _pre_pair[1]
                     if is_loop_detected(self, name, args):
                         allow, reason = should_allow_retry(self, name, args)
                         if not allow:
@@ -3866,6 +4148,28 @@ class NemoSession:
                                 feedback = f"🛑 Self-Healing: Zablokowano ponowne wywołanie {name} (osiągnięto limit 3 prób).\n{reason}\nMusisz zmienić parametry, użyć innego narzędzia lub opisać problem użytkownikowi."
                             result = ToolResult.fail(feedback)
                             record_task_tool_result(_task_budget, name, False, blocked=True, args=args)
+                            if _ledger_ctx is not None and _ledger_ctx.get("started"):
+                                if not _step_seq:
+                                    _step_seq = self._safe_ledger_call(
+                                        _ledger_ctx,
+                                        "record_step_intended_loop",
+                                        lambda st: st.record_step_intended(
+                                            run_id=_ledger_ctx["run_id"], tool_name=name, args=_step_args_for_ledger,
+                                            tool_call_id=str(getattr(tc, "id", "") or "") or None,
+                                            mutating=_step_mutating, sensitive=_step_sensitive_pre,
+                                        ),
+                                        default=0,
+                                    )
+                                _in_flight_ledger_steps.pop(id(tc), None)
+                                if _step_seq:
+                                    self._safe_ledger_call(
+                                        _ledger_ctx,
+                                        "record_step_result_loop",
+                                        lambda st: st.record_step_result(
+                                            run_id=_ledger_ctx["run_id"], seq=_step_seq, status="blocked",
+                                            result_summary=feedback, sensitive=_step_sensitive_pre,
+                                        ),
+                                    )
                             ui.on_tool_result(tc, result)
                             self.messages.append(Message.tool(result.for_model(20000), getattr(tc, "id", ""), name))
                             try: trace_entry.update({"status":"blocked_loop","ok":False,"output":feedback})
@@ -3881,6 +4185,22 @@ class NemoSession:
                                 __import__("hashlib").sha256(f"{name}:{__import__('json').dumps(args, sort_keys=True)}".encode()).hexdigest()[:16], 0
                             )
                             emit(ChatEvent("status", {"state": "self_healing", "text": f"🔁 Self-Healing: Ponowna próba {name} (próba {retry_count}/3)"}))
+
+                    # Write-ahead step record BEFORE HITL wait / sentinel.guard / execution.
+                    if not _step_seq and _ledger_ctx is not None and _ledger_ctx.get("started"):
+                        _step_seq = self._safe_ledger_call(
+                            _ledger_ctx,
+                            "record_step_intended",
+                            lambda st: st.record_step_intended(
+                                run_id=_ledger_ctx["run_id"],
+                                tool_name=name,
+                                args=_step_args_for_ledger,
+                                tool_call_id=str(getattr(tc, "id", "") or "") or None,
+                                mutating=_step_mutating,
+                                sensitive=_step_sensitive_pre,
+                            ),
+                            default=0,
+                        )
                     
                     # Human-in-the-Loop: zgoda przed ryzykowną akcją
                     try:
@@ -3894,15 +4214,37 @@ class NemoSession:
                             emit(ChatEvent("approval_request", {"approval_id": aid, "kind": kind, "description": desc, "detail": detail[:500]}))
                             res = await self.approvals.wait(aid)
                             if res["decision"] != "allow":
-                                result = ToolResult.fail("Użytkownik odrzucił tę akcję — nie wykonuj jej i zapytaj, jak kontynuować.")
+                                _step_approval = "deny"
+                                reject_msg = "Użytkownik odrzucił tę akcję — nie wykonuj jej i zapytaj, jak kontynuować."
+                                result = ToolResult.fail(reject_msg)
                                 record_task_tool_result(_task_budget, name, False, blocked=True, args=args)
+                                if _step_seq and _ledger_ctx is not None:
+                                    self._safe_ledger_call(
+                                        _ledger_ctx,
+                                        "record_step_result_rejected",
+                                        lambda st: st.record_step_result(
+                                            run_id=_ledger_ctx["run_id"], seq=_step_seq, status="rejected",
+                                            result_summary=reject_msg, approval="deny", sensitive=_step_sensitive_pre,
+                                        ),
+                                    )
                                 ui.on_tool_result(tc, result)
                                 self.messages.append(Message.tool(result.for_model(20000), getattr(tc, "id", ""), name))
                                 try:trace_entry.update({"status":"rejected","ok":False,"output":result.for_model(3000)})
                                 except Exception:pass
                                 self.save(touch=False)
                                 continue
+                            _step_approval = "allow"
                     except asyncio.CancelledError:
+                        if _step_seq and _ledger_ctx is not None:
+                            self._safe_ledger_call(
+                                _ledger_ctx,
+                                "record_step_result_hitl_cancel",
+                                lambda st: st.record_step_result(
+                                    run_id=_ledger_ctx["run_id"], seq=_step_seq, status="skipped",
+                                    result_summary="Anulowano przed wykonaniem (oczekiwanie na zgodę HITL).",
+                                    sensitive=_step_sensitive_pre,
+                                ),
+                            )
                         raise
                     except Exception:
                         pass
@@ -3928,6 +4270,8 @@ class NemoSession:
                             tool.set_runtime_context(pause_event=pause_event, resume_event=resume_event, emit=emit)
                         try:
                             tool_invoked = True
+                            if _step_seq:
+                                _in_flight_ledger_steps[id(tc)] = (_step_seq, _step_mutating)
                             result = await self.sentinel.guard(tc, tool)
                         except asyncio.CancelledError:
                             raise
@@ -4016,6 +4360,40 @@ class NemoSession:
                             object.__setattr__(result, "_nemo_sensitive_session_data", True)
                         except Exception:
                             pass
+                    _in_flight_ledger_steps.pop(id(tc), None)
+                    if _step_seq and _ledger_ctx is not None:
+                        _step_sensitive_post = is_sensitive_session or self._is_run_ledger_sensitive(name, _step_args_for_ledger, result)
+                        if sentinel_blocked or content_blocked:
+                            _step_final_status = "blocked"
+                        elif bool(result.ok):
+                            _step_final_status = "completed"
+                        else:
+                            _step_final_status = "failed"
+                        _step_summary = (
+                            None if _step_sensitive_post else str(getattr(result, "error", None) or getattr(result, "output", "") or "")
+                        )
+                        self._safe_ledger_call(
+                            _ledger_ctx,
+                            "record_step_result",
+                            lambda st: st.record_step_result(
+                                run_id=_ledger_ctx["run_id"],
+                                seq=_step_seq,
+                                status=_step_final_status,
+                                result_summary=_step_summary,
+                                approval=_step_approval,
+                                sensitive=_step_sensitive_post,
+                            ),
+                        )
+                        if name == "plan_update" and bool(result.ok) and plan_update_closes_step(args):
+                            self._safe_ledger_call(
+                                _ledger_ctx,
+                                "update_plan_snapshot",
+                                lambda st: st.update_plan_snapshot(
+                                    _ledger_ctx["run_id"],
+                                    self.plan,
+                                    sensitive=_step_sensitive_post,
+                                ),
+                            )
                     ui.on_tool_result(tc, result)
                     # --- Track tool calls/results for verification ---
                     try:
@@ -4085,9 +4463,33 @@ class NemoSession:
                             emit(ChatEvent("status", {"state": "macro_loop_stopped", "text": "🛑 Zatrzymano automatyczne działania z powodu powtarzania tego samego kroku bez postępu."}))
                             for skipped_tc in tool_calls[tc_index + 1:]:
                                 skipped_name = getattr(skipped_tc, "name", "") or (skipped_tc.function.name if getattr(skipped_tc, "function", None) else "tool")
-                                skipped_result = ToolResult.fail("Pominięto: strażnik makro-pętli zatrzymał turę. Poproś użytkownika o wskazanie właściwego widoku lub użyj «Przejmij kontrolę».")
+                                skipped_msg = "Pominięto: strażnik makro-pętli zatrzymał turę. Poproś użytkownika o wskazanie właściwego widoku lub użyj «Przejmij kontrolę»."
+                                skipped_result = ToolResult.fail(skipped_msg)
                                 record_task_tool_attempt(_task_budget, skipped_name)
                                 record_task_tool_result(_task_budget, skipped_name, False, blocked=True)
+                                if _ledger_ctx is not None and _ledger_ctx.get("started"):
+                                    _sk_args = self._effective_tool_args_for_ledger(skipped_name, getattr(skipped_tc, "arguments", {}) or {})
+                                    _sk_sens = self._is_run_ledger_sensitive(skipped_name, _sk_args)
+                                    _sk_pair = parallel_ledger_seqs.pop(id(skipped_tc), None)
+                                    _in_flight_ledger_steps.pop(id(skipped_tc), None)
+                                    _sk_seq = _sk_pair[0] if _sk_pair else self._safe_ledger_call(
+                                        _ledger_ctx,
+                                        "record_step_intended_macro_skip",
+                                        lambda st, _n=skipped_name, _a=_sk_args, _id=getattr(skipped_tc, "id", None), _se=_sk_sens: st.record_step_intended(
+                                            run_id=_ledger_ctx["run_id"], tool_name=_n, args=_a,
+                                            tool_call_id=str(_id or "") or None, sensitive=_se,
+                                        ),
+                                        default=0,
+                                    )
+                                    if _sk_seq:
+                                        self._safe_ledger_call(
+                                            _ledger_ctx,
+                                            "record_step_result_macro_skip",
+                                            lambda st, _s=_sk_seq, _m=skipped_msg, _se=_sk_sens: st.record_step_result(
+                                                run_id=_ledger_ctx["run_id"], seq=_s, status="skipped",
+                                                result_summary=_m, sensitive=_se,
+                                            ),
+                                        )
                                 ui.on_tool_result(skipped_tc, skipped_result)
                                 self.messages.append(Message.tool(skipped_result.for_model(1200), getattr(skipped_tc, "id", ""), skipped_name))
                         elif should_emit_terminate_summary(assistant_text_this_turn, terminate_output):
@@ -4124,6 +4526,20 @@ class NemoSession:
             except Exception:
                 pass
         finally:
+            if _in_flight_ledger_steps and _ledger_ctx is not None:
+                _rid_flush = str(_ledger_ctx.get("run_id") or "")
+                for _seq_f, _mut_f in list(_in_flight_ledger_steps.values()):
+                    _st_f = "unknown" if _mut_f else "failed"
+                    _note_f = "Przerwane w trakcie wykonania (nieznany efekt uboczny)." if _mut_f else "Przerwane w trakcie wykonania."
+                    self._safe_ledger_call(
+                        _ledger_ctx,
+                        "record_step_result_cancel",
+                        lambda st, _s=_seq_f, _st=_st_f, _n=_note_f: st.record_step_result(
+                            run_id=_rid_flush, seq=_s, status=_st, result_summary=_n,
+                            sensitive=self._is_run_ledger_sensitive(),
+                        ),
+                    )
+                _in_flight_ledger_steps.clear()
             self._current_emit = None
             self.save(touch=True)
         
@@ -4165,14 +4581,22 @@ class NemoSession:
                                 self.messages.pop(index)
                                 break
                     self.save(touch=True)
-                    return await self.chat(
-                        "", emit, cancel_event, _verifier_retry_depth,
-                        pause_event=pause_event, resume_event=resume_event,
-                        _task_budget=_task_budget,
-                        _research_gate_retry_depth=_research_gate_retry_depth + 1,
-                        _research_gate_user_instruction=current_user_instruction,
-                        _internal_system_instruction=retry_instruction,
-                    )
+                    try:
+                        return await self.chat(
+                            "", emit, cancel_event, _verifier_retry_depth,
+                            pause_event=pause_event, resume_event=resume_event,
+                            _task_budget=_task_budget,
+                            _research_gate_retry_depth=_research_gate_retry_depth + 1,
+                            _research_gate_user_instruction=current_user_instruction,
+                            _internal_system_instruction=retry_instruction,
+                        )
+                    finally:
+                        if _owns_run_ledger and _ledger_ctx is not None:
+                            self._finalize_run_ledger(
+                                _ledger_ctx,
+                                "interrupted" if (self.interrupted or _cancelled()) else "completed",
+                                in_flight_steps=_in_flight_ledger_steps,
+                            )
                 minimum_not_met = True
             elif research_gate.get("required") and research_gate.get("met") and not research_gate.get("overridden"):
                 self.research_state["phase_minimum_met"] = True
@@ -4236,8 +4660,16 @@ class NemoSession:
                         # Actually run the verifier-requested correction (once) instead of only appending it.
                         self.messages.append(Message.user(f"[Verifier] {retry_instr}"))
                         emit(ChatEvent("status", {"state": "verifier_retry", "text": "🔁 Verifier wskazał poprawkę — agent wykonuje ją teraz."}))
-                        retry_result = await self.chat(retry_instr, emit, cancel_event, _verifier_retry_depth + 1, pause_event=pause_event, resume_event=resume_event, _task_budget=_task_budget)
-                        return retry_result or final_text
+                        try:
+                            retry_result = await self.chat(retry_instr, emit, cancel_event, _verifier_retry_depth + 1, pause_event=pause_event, resume_event=resume_event, _task_budget=_task_budget)
+                            return retry_result or final_text
+                        finally:
+                            if _owns_run_ledger and _ledger_ctx is not None:
+                                self._finalize_run_ledger(
+                                    _ledger_ctx,
+                                    "interrupted" if (self.interrupted or _cancelled()) else "completed",
+                                    in_flight_steps=_in_flight_ledger_steps,
+                                )
                     emit(ChatEvent("status", {"state": "verifier", "text": msg}))
         except Exception:
             pass  # verification never blocks
@@ -4296,6 +4728,12 @@ class NemoSession:
                 emit(ChatEvent("assistant", {"content": final_text, "reasoning": final_reasoning}))
             except Exception as emit_err:
                 emit(ChatEvent("status", {"state": "persistence_error", "text": f"Nie udało się zapisać końcowej odpowiedzi: {emit_err}"}))
+        if _owns_run_ledger and _ledger_ctx is not None:
+            self._finalize_run_ledger(
+                _ledger_ctx,
+                "interrupted" if (self.interrupted or _cancelled()) else "completed",
+                in_flight_steps=_in_flight_ledger_steps,
+            )
         emit(ChatEvent("status", {"state": "idle"}))
         self._plan_execution_instruction = ""
         return final_text

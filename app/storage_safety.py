@@ -22,6 +22,13 @@ _MEMORY_STORE_STATE = "ok"
 _MEMORY_QUARANTINE_COUNT = 0
 _MEMORY_LAST_REASON: str | None = None
 _MEMORY_SEEN_WARNING_KEYS: set[str] = set()
+_RUN_LEDGER_STATE = "ok"
+_RUN_LEDGER_QUARANTINE_COUNT = 0
+_RUN_LEDGER_LAST_REASON: str | None = None
+_RUN_LEDGER_RECOVERED_RUNS = 0
+_RUN_LEDGER_RECOVERED_UNKNOWN_STEPS = 0
+_RUN_LEDGER_WRITE_ERROR_COUNT = 0
+_RUN_LEDGER_SEEN_WARNING_KEYS: set[str] = set()
 
 _VALID_MEMORY_STORE_STATES = frozenset({"ok", "corrupt", "quarantined", "schema_incomplete"})
 _SAFE_MEMORY_REASONS = frozenset({
@@ -32,6 +39,16 @@ _SAFE_MEMORY_REASONS = frozenset({
     "legacy_skipped_nonempty_db",
     "legacy_parse_error",
     "legacy_invalid_format",
+})
+_VALID_RUN_LEDGER_STATES = frozenset({"ok", "degraded", "corrupt", "quarantined", "schema_incomplete"})
+_SAFE_RUN_LEDGER_REASONS = frozenset({
+    "corrupt_db",
+    "schema_incomplete",
+    "unsupported_schema_version",
+    "quarantine_failed",
+    "write_failed",
+    "startup_failed",
+    "crash_recovered",
 })
 
 ValidatorFn = Callable[[Any], bool]
@@ -91,9 +108,67 @@ def get_memory_storage_health() -> dict[str, Any]:
         }
 
 
+def record_run_ledger_health(
+    state: str,
+    *,
+    reason: str | None = None,
+    quarantined: bool = False,
+    warning: bool = True,
+    write_error: bool = False,
+    recovered_runs: int = 0,
+    recovered_unknown_steps: int = 0,
+    dedup_key: str | None = None,
+) -> None:
+    """Record safe, path-free health state for the SQLite run ledger."""
+    global _RUN_LEDGER_STATE, _RUN_LEDGER_QUARANTINE_COUNT, _RUN_LEDGER_LAST_REASON
+    global _RUN_LEDGER_RECOVERED_RUNS, _RUN_LEDGER_RECOVERED_UNKNOWN_STEPS
+    global _RUN_LEDGER_WRITE_ERROR_COUNT, _WARNING_COUNT
+    safe_state = state if state in _VALID_RUN_LEDGER_STATES else "degraded"
+    safe_reason = reason if (reason is not None and reason in _SAFE_RUN_LEDGER_REASONS) else (
+        None if safe_state == "ok" else "write_failed"
+    )
+    with _HEALTH_LOCK:
+        if safe_state == "ok":
+            if _RUN_LEDGER_STATE == "degraded":
+                _RUN_LEDGER_STATE = "ok"
+        else:
+            _RUN_LEDGER_STATE = safe_state
+        if quarantined:
+            _RUN_LEDGER_QUARANTINE_COUNT += 1
+        if write_error:
+            _RUN_LEDGER_WRITE_ERROR_COUNT += 1
+        if recovered_runs > 0:
+            _RUN_LEDGER_RECOVERED_RUNS += int(recovered_runs)
+        if recovered_unknown_steps > 0:
+            _RUN_LEDGER_RECOVERED_UNKNOWN_STEPS += int(recovered_unknown_steps)
+        if safe_reason is not None:
+            _RUN_LEDGER_LAST_REASON = safe_reason
+        if warning and (safe_state != "ok" or write_error):
+            if dedup_key is not None:
+                if dedup_key in _RUN_LEDGER_SEEN_WARNING_KEYS:
+                    return
+                _RUN_LEDGER_SEEN_WARNING_KEYS.add(dedup_key)
+            _WARNING_COUNT += 1
+
+
+def get_run_ledger_storage_health() -> dict[str, Any]:
+    """Return path-free SQLite run ledger health summary."""
+    with _HEALTH_LOCK:
+        return {
+            "run_ledger": _RUN_LEDGER_STATE,
+            "quarantine_count": int(_RUN_LEDGER_QUARANTINE_COUNT),
+            "last_reason": _RUN_LEDGER_LAST_REASON,
+            "recovered_runs": int(_RUN_LEDGER_RECOVERED_RUNS),
+            "recovered_unknown_steps": int(_RUN_LEDGER_RECOVERED_UNKNOWN_STEPS),
+            "write_error_count": int(_RUN_LEDGER_WRITE_ERROR_COUNT),
+        }
+
+
 def reset_storage_health() -> None:
     """Reset aggregated in-memory storage health counters (intended for tests)."""
     global _RECOVERED_COUNT, _WARNING_COUNT, _MEMORY_STORE_STATE, _MEMORY_QUARANTINE_COUNT, _MEMORY_LAST_REASON
+    global _RUN_LEDGER_STATE, _RUN_LEDGER_QUARANTINE_COUNT, _RUN_LEDGER_LAST_REASON
+    global _RUN_LEDGER_RECOVERED_RUNS, _RUN_LEDGER_RECOVERED_UNKNOWN_STEPS, _RUN_LEDGER_WRITE_ERROR_COUNT
     with _HEALTH_LOCK:
         _RECOVERED_COUNT = 0
         _WARNING_COUNT = 0
@@ -101,6 +176,13 @@ def reset_storage_health() -> None:
         _MEMORY_QUARANTINE_COUNT = 0
         _MEMORY_LAST_REASON = None
         _MEMORY_SEEN_WARNING_KEYS.clear()
+        _RUN_LEDGER_STATE = "ok"
+        _RUN_LEDGER_QUARANTINE_COUNT = 0
+        _RUN_LEDGER_LAST_REASON = None
+        _RUN_LEDGER_RECOVERED_RUNS = 0
+        _RUN_LEDGER_RECOVERED_UNKNOWN_STEPS = 0
+        _RUN_LEDGER_WRITE_ERROR_COUNT = 0
+        _RUN_LEDGER_SEEN_WARNING_KEYS.clear()
 
 
 def get_storage_health() -> dict[str, Any]:
@@ -111,9 +193,15 @@ def get_storage_health() -> dict[str, Any]:
         mem_state = _MEMORY_STORE_STATE
         mem_q_count = int(_MEMORY_QUARANTINE_COUNT)
         mem_reason = _MEMORY_LAST_REASON
-    if warnings > 0 or mem_state != "ok":
+        rl_state = _RUN_LEDGER_STATE
+        rl_q_count = int(_RUN_LEDGER_QUARANTINE_COUNT)
+        rl_reason = _RUN_LEDGER_LAST_REASON
+        rl_rec_runs = int(_RUN_LEDGER_RECOVERED_RUNS)
+        rl_rec_unknown = int(_RUN_LEDGER_RECOVERED_UNKNOWN_STEPS)
+        rl_write_errors = int(_RUN_LEDGER_WRITE_ERROR_COUNT)
+    if warnings > 0 or mem_state != "ok" or rl_state != "ok":
         status = "storage_warning"
-    elif recovered > 0:
+    elif recovered > 0 or rl_rec_runs > 0:
         status = "storage_recovered"
     else:
         status = "storage_ok"
@@ -126,6 +214,20 @@ def get_storage_health() -> dict[str, Any]:
         summary["memory_store"] = mem_state
         summary["memory_quarantine_count"] = mem_q_count
         summary["memory_last_reason"] = mem_reason
+    if (
+        rl_state != "ok"
+        or rl_q_count > 0
+        or rl_reason is not None
+        or rl_rec_runs > 0
+        or rl_rec_unknown > 0
+        or rl_write_errors > 0
+    ):
+        summary["run_ledger"] = rl_state
+        summary["run_ledger_quarantine_count"] = rl_q_count
+        summary["run_ledger_last_reason"] = rl_reason
+        summary["run_ledger_recovered_runs"] = rl_rec_runs
+        summary["run_ledger_recovered_unknown_steps"] = rl_rec_unknown
+        summary["run_ledger_write_error_count"] = rl_write_errors
     return summary
 
 
