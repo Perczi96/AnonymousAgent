@@ -262,3 +262,82 @@ def test_think_stream_filter_and_non_google_prefix_preserved():
 
     _run(go())
     assert captured["model"] == "models/custom"
+
+
+def test_p2_1_sse_error_event_and_empty_stream():
+    def h_sse_error(_req: httpx.Request) -> httpx.Response:
+        sse = 'data: {"error":{"message":"Quota exceeded","code":429}}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode("utf-8"))
+
+    def h_sse_empty(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"data: [DONE]\n\n")
+
+    async def call(handler):
+        llm = create_llm(
+            LLMSettings(base_url="https://example.com/v1", model="m", stream=True, max_retries=0),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await llm.ask([Message.user("hi")])
+        finally:
+            await llm.close()
+
+    with pytest.raises(ProviderHTTPError) as exc:
+        _run(call(h_sse_error))
+    assert exc.value.status_code == 429
+    assert "Quota exceeded" in str(exc.value)
+
+    with pytest.raises(EmptyCompletion):
+        _run(call(h_sse_empty))
+
+
+def test_p2_6_stream_tool_calls_without_index_dict_args_and_empty_extra_content():
+    sse = "\n".join([
+        'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"tool_one","arguments":{"x":1}},"extra_content":{"google":{"thought_signature":"sig_keep"}}}]}}]}',
+        "",
+        'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_a","extra_content":{"google":{"thought_signature":""}}}]}}]}',
+        "",
+        'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"tool_two","arguments":{"y":2}}}]}}]}',
+        "",
+        'data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"tool_three","arguments":{"z":3}}}]}}]}',
+        "",
+        'data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"tool_four","arguments":{"w":4}}}]},"finish_reason":"tool_calls"}]}',
+        "",
+        "data: [DONE]",
+        "",
+    ])
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode("utf-8"))
+
+    async def go():
+        llm = create_llm(
+            LLMSettings(base_url="https://example.com/v1", model="m", stream=True, max_retries=0),
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await llm.ask([Message.user("hi")])
+        finally:
+            await llm.close()
+
+    resp = _run(go())
+    assert [tc.name for tc in resp.tool_calls] == ["tool_one", "tool_two", "tool_three", "tool_four"]
+    assert resp.tool_calls[0].id == "call_a"
+    assert resp.tool_calls[0].function.arguments == '{"x": 1}'
+    assert resp.tool_calls[0].extra_content == {"google": {"thought_signature": "sig_keep"}}
+    assert resp.tool_calls[1].id == "call_b"
+    assert resp.tool_calls[1].function.arguments == '{"y": 2}'
+    assert resp.tool_calls[2].function.arguments == '{"z": 3}'
+    assert resp.tool_calls[3].function.arguments == '{"w": 4}'
+
+
+def test_p2_6_says_no_images_requires_vision_context():
+    from app.core.llm.vision import says_no_images
+
+    assert says_no_images("This model does not support images") is True
+    assert says_no_images("multimodal input is not supported") is True
+    assert says_no_images("image_url unsupported") is True
+    assert says_no_images("This model does not support reasoning_effort") is False
+    assert says_no_images("parameter temperature is not supported") is False
+    assert says_no_images("does not support tools") is False
+

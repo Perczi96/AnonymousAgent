@@ -22,10 +22,14 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 MAX_SIDE = 1568
 MAX_PIXELS = 2_000_000
 MAX_BYTES = 4 * 1024 * 1024
+_IMAGE_CONTEXT_RE = re.compile(
+    r"image|vision|multimodal|multi-modal|image_url|input_image",
+    re.IGNORECASE,
+)
 _NO_IMAGES_RE = re.compile(
-    r"image|vision|multimodal|multi-modal|image_url|input_image|content type|content must be a string|"
-    r"invalid type for 'messages\[\d+\]\.content'|unsupported content|expected a string|"
-    r"does not support|not supported",
+    r"does not support|doesn'?t support|not supported|unsupported|cannot accept|"
+    r"invalid type for 'messages\[\d+\]\.content'|content must be a string|expected a string|"
+    r"content type",
     re.IGNORECASE,
 )
 
@@ -35,7 +39,8 @@ def is_image(path: str | Path) -> bool:
 
 
 def says_no_images(message: str) -> bool:
-    return bool(_NO_IMAGES_RE.search(message or ""))
+    text = message or ""
+    return bool(_IMAGE_CONTEXT_RE.search(text) and _NO_IMAGES_RE.search(text))
 
 
 def model_takes_images(model: str) -> bool | None:

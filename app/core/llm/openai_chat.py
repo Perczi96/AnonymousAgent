@@ -97,11 +97,16 @@ def _merge_extra_content(target: dict[str, Any] | None, incoming: Any) -> dict[s
         return target
     out = dict(target) if isinstance(target, dict) else {}
     for key, value in incoming.items():
-        if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = _merge_extra_content(out[key], value)
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        if isinstance(value, dict):
+            existing = out.get(key) if isinstance(out.get(key), dict) else None
+            merged = _merge_extra_content(existing, value)
+            if merged:
+                out[key] = merged
         else:
             out[key] = value
-    return out
+    return out or target
 
 
 class _SSEEventStream:
@@ -415,6 +420,9 @@ class OpenAIChatLLM(BaseLLM):
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         tool_acc: dict[int, dict[str, Any]] = {}
+        tool_id_to_key: dict[str, int] = {}
+        last_tool_key: int | None = None
+        next_tool_key = 0
         finish_reason: str | None = None
         usage: dict[str, Any] = {}
         model: str | None = None
@@ -423,6 +431,32 @@ class OpenAIChatLLM(BaseLLM):
             async for chunk in stream:
                 if not isinstance(chunk, dict):
                     continue
+                err = chunk.get("error")
+                if err:
+                    if isinstance(err, dict):
+                        raw_code = err.get("code")
+                        if raw_code is None:
+                            raw_code = err.get("status")
+                        if raw_code is None:
+                            raw_code = err.get("status_code")
+                        try:
+                            status_code = (
+                                int(raw_code)
+                                if raw_code is not None and not isinstance(raw_code, bool)
+                                else 500
+                            )
+                        except (TypeError, ValueError):
+                            status_code = 500
+                        detail = str(err.get("message") or err.get("detail") or err.get("code") or "stream error")
+                    else:
+                        status_code = 500
+                        detail = str(err)
+                    detail = " ".join(detail.split())[:500]
+                    raise ProviderHTTPError(
+                        status_code,
+                        f"Error code: {status_code} - {detail}",
+                        body=json.dumps(chunk, ensure_ascii=False)[:1000],
+                    )
                 raw_usage = chunk.get("usage")
                 if isinstance(raw_usage, dict) and raw_usage:
                     usage = {k: v for k, v in raw_usage.items() if v is not None}
@@ -454,22 +488,51 @@ class OpenAIChatLLM(BaseLLM):
                     if not isinstance(tc, dict):
                         continue
                     idx = tc.get("index")
-                    idx_key = int(idx) if idx is not None else 0
+                    tc_id = str(tc["id"]) if tc.get("id") else None
+                    fn = tc.get("function")
+                    fn_name = str(fn["name"]) if isinstance(fn, dict) and fn.get("name") else ""
+                    if idx is not None:
+                        idx_key = int(idx)
+                        next_tool_key = max(next_tool_key, idx_key + 1)
+                    elif tc_id is not None:
+                        if tc_id in tool_id_to_key:
+                            idx_key = tool_id_to_key[tc_id]
+                        else:
+                            idx_key = next_tool_key
+                            next_tool_key += 1
+                            tool_id_to_key[tc_id] = idx_key
+                    else:
+                        if last_tool_key is None:
+                            idx_key = next_tool_key
+                            next_tool_key += 1
+                        else:
+                            prev = tool_acc[last_tool_key]
+                            # Without index or id, a fresh name after existing arguments or a different name starts a new call.
+                            if fn_name and prev["name"] and (prev["arguments"] or fn_name != prev["name"]):
+                                idx_key = next_tool_key
+                                next_tool_key += 1
+                            else:
+                                idx_key = last_tool_key
+                    last_tool_key = idx_key
                     acc = tool_acc.setdefault(
                         idx_key, {"id": None, "name": "", "arguments": "", "extra_content": None}
                     )
-                    if tc.get("id"):
-                        acc["id"] = str(tc["id"])
+                    if tc_id is not None:
+                        acc["id"] = tc_id
+                        tool_id_to_key[tc_id] = idx_key
                     if "extra_content" in tc:
                         acc["extra_content"] = _merge_extra_content(
                             acc["extra_content"], tc.get("extra_content")
                         )
-                    fn = tc.get("function")
                     if isinstance(fn, dict):
-                        if fn.get("name"):
-                            acc["name"] += str(fn["name"])
-                        if fn.get("arguments"):
-                            acc["arguments"] += str(fn["arguments"])
+                        if fn_name:
+                            acc["name"] += fn_name
+                        raw_args = fn.get("arguments")
+                        if raw_args is not None and raw_args != "":
+                            if isinstance(raw_args, (dict, list)):
+                                acc["arguments"] += json.dumps(raw_args, ensure_ascii=False)
+                            else:
+                                acc["arguments"] += str(raw_args)
         except Exception as exc:
             if content_parts or (reasoning_parts and on_reasoning_delta is not None):
                 raise PartialStreamError(
@@ -494,6 +557,8 @@ class OpenAIChatLLM(BaseLLM):
         ]
         content = "".join(content_parts).strip() or None
         reasoning = "".join(reasoning_parts).strip() or think.reasoning
+        if content is None and reasoning is None and not tool_calls:
+            raise EmptyCompletion("the endpoint stream ended with no content, reasoning or tool calls")
         return LLMResponse(
             content=content,
             tool_calls=tool_calls,
