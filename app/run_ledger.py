@@ -57,12 +57,16 @@ VALID_STEP_STATUSES: tuple[str, ...] = (
 VALID_STEP_STATUS_SET: frozenset[str] = frozenset(VALID_STEP_STATUSES)
 VALID_FINAL_STEP_STATUSES: frozenset[str] = VALID_STEP_STATUS_SET - {"intended"}
 VALID_APPROVALS: frozenset[str | None] = frozenset({None, "allow", "deny"})
+VALID_RESUME_MODES: frozenset[str] = frozenset({"verify", "repeat"})
+VALID_RESUMABLE_STATUSES: frozenset[str] = frozenset({"crashed", "interrupted"})
 
 MAX_ARGS_JSON_CHARS = 2000
 MAX_RESULT_SUMMARY_CHARS = 1000
 MAX_PLAN_SNAPSHOT_CHARS = 4000
+MAX_RESUME_CONTEXT_CHARS = 3000
 MAX_DIAG_STR_CHARS = 160
 TRUNCATION_MARKER = "...[TRUNCATED]"
+RESUME_CONTEXT_SYSTEM_PREFIX = "[RUN LEDGER RESUME"
 
 DEFAULT_COMPLETED_MAX_AGE_DAYS = 30
 DEFAULT_MAX_RUNS_PER_SESSION = 200
@@ -1418,6 +1422,80 @@ class RunLedgerStore:
             "total_deleted": deleted_old_completed + deleted_excess_unknown + deleted_excess_runs,
         }
 
+    def discard_run(
+        self,
+        run_id: str,
+        *,
+        session_id: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Mark a crashed/interrupted run as discarded without deleting its history.
+
+        Raises RunLedgerValidationError('run_not_found') if missing or belonging to another session.
+        Raises RunLedgerValidationError('run_not_discardable') if status is not crashed/interrupted.
+        """
+        if is_read_only_guard_active():
+            return None
+        clean_run_id = str(run_id or "").strip()
+        clean_sid = str(session_id).strip() if session_id is not None else None
+        if not clean_run_id:
+            raise RunLedgerValidationError("run_not_found", "run_id cannot be empty")
+        ts = float(now) if now is not None else time.time()
+
+        with self._init_lock:
+            if not self.db_path.is_file():
+                raise RunLedgerValidationError("run_not_found", f"run not found: {clean_run_id}")
+            self.initialize()
+            with self._connect(readonly=False) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(
+                        "SELECT run_id, session_id, status FROM runs WHERE run_id = ?",
+                        (clean_run_id,),
+                    ).fetchone()
+                    if row is None:
+                        raise RunLedgerValidationError("run_not_found", f"run not found: {clean_run_id}")
+                    owner_sid = str(row["session_id"])
+                    if clean_sid is not None and owner_sid != clean_sid:
+                        raise RunLedgerValidationError("run_not_found", f"run not found for session: {clean_run_id}")
+                    cur_status = str(row["status"])
+                    if cur_status not in VALID_RESUMABLE_STATUSES:
+                        raise RunLedgerValidationError(
+                            "run_not_discardable",
+                            f"cannot discard run in status {cur_status!r}",
+                        )
+                    latest_row = conn.execute(
+                        """
+                        SELECT run_id FROM runs
+                        WHERE session_id = ? AND status IN ('crashed', 'interrupted')
+                        ORDER BY started_at DESC, rowid DESC
+                        LIMIT 1
+                        """,
+                        (owner_sid,),
+                    ).fetchone()
+                    was_latest = latest_row is not None and str(latest_row["run_id"]) == clean_run_id
+                    conn.execute(
+                        """
+                        UPDATE runs
+                        SET status = 'discarded',
+                            finished_at = COALESCE(finished_at, ?),
+                            heartbeat_at = ?
+                        WHERE run_id = ? AND status IN ('crashed', 'interrupted')
+                        """,
+                        (ts, ts, clean_run_id),
+                    )
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            self._refresh_verified_sig()
+            return {
+                "run_id": clean_run_id,
+                "session_id": owner_sid,
+                "status": "discarded",
+                "was_latest_interrupted": was_latest,
+            }
+
     def diagnostics(self) -> dict[str, Any]:
         """Return path-free diagnostic metadata for run ledger health checks."""
         if not is_read_only_guard_active():
@@ -1439,3 +1517,342 @@ class RunLedgerStore:
             "journal_mode": journal_mode,
             "counts": {"runs": total_runs, "steps": total_steps, "by_status": by_status},
         }
+
+
+def _msg_role(msg: Any) -> str:
+    role = getattr(msg, "role", None) if not isinstance(msg, dict) else msg.get("role")
+    return str(getattr(role, "value", role) or "").strip().lower()
+
+
+def _msg_tool_call_id(msg: Any) -> str:
+    if isinstance(msg, dict):
+        return str(msg.get("tool_call_id") or "")
+    return str(getattr(msg, "tool_call_id", "") or "")
+
+
+def _msg_tool_calls(msg: Any) -> list[Any]:
+    raw = msg.get("tool_calls") if isinstance(msg, dict) else getattr(msg, "tool_calls", None)
+    return list(raw) if raw else []
+
+
+def _tc_id_and_name(tc: Any) -> tuple[str, str]:
+    if isinstance(tc, dict):
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        return str(tc.get("id") or ""), str(tc.get("name") or fn.get("name") or "tool")
+    fn = getattr(tc, "function", None)
+    return (
+        str(getattr(tc, "id", "") or ""),
+        str(getattr(tc, "name", "") or getattr(fn, "name", "") or "tool"),
+    )
+
+
+def repair_unpaired_tool_calls(
+    messages: list[Any],
+    resume_run: dict[str, Any] | None = None,
+) -> tuple[list[Any], int]:
+    """Ensure every assistant tool_call in messages has a paired tool result message.
+
+    Idempotent: existing tool results are never duplicated or modified, and no
+    user/assistant message is removed or rewritten. Synthetic results clearly state
+    they are not real tool outputs and reflect ledger 'unknown' status when matched.
+    """
+    if not messages:
+        return list(messages or []), 0
+    from nanomuse.schema import Message
+
+    steps = list((resume_run or {}).get("steps") or [])
+    steps_by_tcid: dict[str, dict[str, Any]] = {}
+    unmatched_steps: list[dict[str, Any]] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        tcid = str(step.get("tool_call_id") or "").strip()
+        if tcid:
+            steps_by_tcid[tcid] = step
+        else:
+            unmatched_steps.append(step)
+
+    global_tool_ids: set[str] = {
+        _msg_tool_call_id(m)
+        for m in messages
+        if _msg_role(m) == "tool" and _msg_tool_call_id(m)
+    }
+
+    last_assistant_tc_idx: int | None = None
+    for idx, msg in enumerate(messages):
+        if _msg_role(msg) == "assistant" and _msg_tool_calls(msg):
+            last_assistant_tc_idx = idx
+
+    repaired: list[Any] = []
+    repaired_count = 0
+    i = 0
+    n = len(messages)
+    while i < n:
+        msg = messages[i]
+        repaired.append(msg)
+        if _msg_role(msg) != "assistant":
+            i += 1
+            continue
+        tcs = _msg_tool_calls(msg)
+        if not tcs:
+            i += 1
+            continue
+
+        # Collect contiguous following tool messages belonging to this assistant turn.
+        j = i + 1
+        following_tools: list[Any] = []
+        while j < n and _msg_role(messages[j]) == "tool":
+            following_tools.append(messages[j])
+            repaired.append(messages[j])
+            j += 1
+
+        present_ids = {_msg_tool_call_id(tm) for tm in following_tools if _msg_tool_call_id(tm)}
+        is_last_tc_turn = i == last_assistant_tc_idx
+
+        # Positional fallback steps for the last assistant turn (excluding already matched IDs).
+        positional_steps = [
+            s for s in steps
+            if isinstance(s, dict) and (not str(s.get("tool_call_id") or "").strip() or str(s.get("tool_call_id") or "").strip() not in present_ids)
+        ] if is_last_tc_turn else unmatched_steps
+
+        for tc_pos, tc in enumerate(tcs):
+            tc_id, tc_name = _tc_id_and_name(tc)
+            if tc_id and (tc_id in present_ids or tc_id in global_tool_ids):
+                continue
+            if not tc_id and len(following_tools) >= len(tcs):
+                continue
+
+            matched_step: dict[str, Any] | None = steps_by_tcid.get(tc_id) if tc_id else None
+            if matched_step is None and is_last_tc_turn and tc_pos < len(positional_steps):
+                matched_step = positional_steps[tc_pos]
+
+            step_status = str((matched_step or {}).get("status") or "").lower()
+            if step_status == "unknown":
+                content = (
+                    f"[NEMO RESUME — SYNTETYCZNY WYNIK] Wykonanie narzędzia '{tc_name}' zostało przerwane "
+                    "przed potwierdzeniem rezultatu. Skutek uboczny jest NIEZNANY — mógł już nastąpić. "
+                    "Zweryfikuj aktualny stan przed ewentualną powtórką. To nie jest prawdziwy wynik narzędzia."
+                )
+            else:
+                content = (
+                    f"[NEMO RESUME — SYNTETYCZNY WYNIK] Wykonanie narzędzia '{tc_name}' nie doszło do skutku "
+                    "(przerwano przed zakończeniem). Zweryfikuj aktualny stan przed ewentualną powtórką. "
+                    "To nie jest prawdziwy wynik narzędzia."
+                )
+
+            synthetic = Message.tool(content, tc_id, tc_name)
+            try:
+                if isinstance(getattr(synthetic, "meta", None), dict):
+                    synthetic.meta["nemo_synthetic_resume"] = True
+            except Exception:
+                pass
+            repaired.append(synthetic)
+            repaired_count += 1
+            if tc_id:
+                present_ids.add(tc_id)
+                global_tool_ids.add(tc_id)
+        i = j
+
+    return repaired, repaired_count
+
+
+def _format_ts_utc(ts: Any) -> str:
+    try:
+        return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except Exception:
+        return "unknown"
+
+
+def _compact_one_line(value: Any, limit: int) -> str:
+    cleaned = redact_text(str(value or "")).replace("\r", " ").replace("\n", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return _truncate_marked(cleaned, limit)
+
+
+def build_resume_context(
+    run: dict[str, Any],
+    *,
+    resume_mode: str = "verify",
+    sensitive: bool = False,
+    lang: str = "pl",
+    max_chars: int = MAX_RESUME_CONTEXT_CHARS,
+) -> str:
+    """Build a bounded local_data provenance resume block from actual ledger step statuses.
+
+    Never uses last_checkpoint_seq as a contiguity guarantee; always inspects per-step status.
+    In sensitive mode, omits all arguments, result summaries, and plan snapshot (names/statuses only).
+    Truncates oldest steps first with an explicit marker so total length <= max_chars.
+    """
+    from app.provenance import wrap_run_ledger_context
+
+    mode = str(resume_mode or "verify").strip().lower()
+    if mode not in VALID_RESUME_MODES:
+        mode = "verify"
+    is_pl = str(lang or "pl").lower().startswith("pl")
+    run_id = str(run.get("run_id") or "unknown")
+    origin = f"runs.sqlite3:{run_id[:36]}"
+    status = str(run.get("status") or "interrupted")
+    when = _format_ts_utc(run.get("finished_at") or run.get("heartbeat_at") or run.get("started_at"))
+    steps = [s for s in (run.get("steps") or []) if isinstance(s, dict)]
+
+    # Group strictly by actual step status (never inferred from last_checkpoint_seq).
+    completed_steps = [s for s in steps if s.get("status") == "completed"]
+    unknown_steps = [s for s in steps if s.get("status") == "unknown"]
+    other_steps = [s for s in steps if s.get("status") in {"failed", "blocked", "rejected", "skipped", "intended"}]
+
+    if is_pl:
+        header = (
+            f"Poprzednie zadanie zostało przerwane (run={run_id}, status={status}, czas={when}, "
+            f"kroków={len(steps)}, tryb={mode})."
+        )
+        if run.get("parent_run_id"):
+            header += f" (łańcuch resume, rodzic={run['parent_run_id']})"
+        if mode == "repeat":
+            mode_instr = (
+                "TRYB POWTÓRKI (repeat): Użytkownik jawnie wybrał ponowne wykonanie kroków o statusie UNKNOWN. "
+                "Możesz je powtórzyć, ale obowiązują normalne zasady HITL dla ryzykownych akcji. "
+                "UWAGA: możliwe podwójne skutki uboczne — unikaj powtarzania kroków COMPLETED."
+            )
+        else:
+            mode_instr = (
+                "TRYB WERYFIKACJI (verify): Najpierw zweryfikuj aktualny stan świata narzędziami read-only "
+                "(np. odczyt pliku, lista katalogu, odczyt strony), ustal czy skutek kroków UNKNOWN już nastąpił, "
+                "i dopiero potem kontynuuj zadanie. ZAKAZ ślepego powtarzania kroków UNKNOWN i kroków COMPLETED."
+            )
+    else:
+        header = (
+            f"Previous task was interrupted (run={run_id}, status={status}, time={when}, "
+            f"steps={len(steps)}, mode={mode})."
+        )
+        if run.get("parent_run_id"):
+            header += f" (resume chain, parent={run['parent_run_id']})"
+        if mode == "repeat":
+            mode_instr = (
+                "MODE REPEAT: User explicitly opted to repeat UNKNOWN steps. "
+                "You may re-execute them, while normal HITL rules for risky actions remain active. "
+                "WARNING: duplicate side effects are possible — do not repeat COMPLETED steps."
+            )
+        else:
+            mode_instr = (
+                "MODE VERIFY: First verify current world state with read-only tools "
+                "(read file, list dir, read page) to determine whether UNKNOWN step side effects occurred, "
+                "and only then continue. DO NOT blindly repeat UNKNOWN or COMPLETED steps."
+            )
+
+    def _fmt_unknown(s: dict[str, Any]) -> str:
+        tname = _compact_one_line(s.get("tool_name") or "tool", 64)
+        seq = s.get("seq", "?")
+        if sensitive:
+            return f"- #{seq} {tname} [UNKNOWN]"
+        args_s = _compact_one_line(s.get("args_redacted_json"), 140) if s.get("args_redacted_json") else ""
+        tail = f" args={args_s}" if args_s else ""
+        return f"- #{seq} {tname} [UNKNOWN]{tail} — skutek uboczny mógł już nastąpić!" if is_pl else f"- #{seq} {tname} [UNKNOWN]{tail} — side effect may have occurred!"
+
+    def _fmt_completed(s: dict[str, Any]) -> str:
+        tname = _compact_one_line(s.get("tool_name") or "tool", 64)
+        seq = s.get("seq", "?")
+        if sensitive:
+            return f"- #{seq} {tname} [completed]"
+        res_s = _compact_one_line(s.get("result_summary"), 120) if s.get("result_summary") else ""
+        tail = f" => {res_s}" if res_s else ""
+        return f"- #{seq} {tname}{tail}"
+
+    def _fmt_other(s: dict[str, Any]) -> str:
+        tname = _compact_one_line(s.get("tool_name") or "tool", 64)
+        seq = s.get("seq", "?")
+        st = str(s.get("status") or "failed")
+        return f"#{seq} {tname} ({st})"
+
+    plan_line = ""
+    if not sensitive and run.get("plan_snapshot_json"):
+        raw_plan = str(run["plan_snapshot_json"])
+        plan_items: list[str] = []
+        try:
+            parsed_plan = json.loads(raw_plan)
+            if isinstance(parsed_plan, list):
+                for p in parsed_plan[:12]:
+                    if isinstance(p, dict):
+                        pid = _compact_one_line(p.get("id") or "?", 16)
+                        pst = _compact_one_line(p.get("status") or "pending", 20)
+                        ptxt = _compact_one_line(p.get("text") or "", 80)
+                        plan_items.append(f"  - [{pst}] {pid}: {ptxt}")
+        except Exception:
+            plan_items.append("  - " + _compact_one_line(raw_plan, 260))
+        if plan_items:
+            plan_title = "Plan (snapshot):" if is_pl else "Plan (snapshot):"
+            plan_line = plan_title + "\n" + "\n".join(plan_items)
+
+    wrapper_overhead = len(wrap_run_ledger_context("", origin=origin))
+    body_budget = max(200, int(max_chars) - wrapper_overhead)
+
+    unk_title = (
+        "KROKI UNKNOWN (uwaga — możliwy wykonany skutek uboczny):"
+        if is_pl else
+        "UNKNOWN STEPS (warning — side effect may have occurred):"
+    )
+    done_title = (
+        "KROKI UKOŃCZONE (NIE powtarzaj ich skutków ubocznych):"
+        if is_pl else
+        "COMPLETED STEPS (DO NOT repeat their side effects):"
+    )
+    other_title = "Inne kroki (nieukończone/odrzucone/pominięte):" if is_pl else "Other steps (failed/blocked/rejected/skipped):"
+
+    def _assemble(
+        unk_slice: list[str],
+        done_slice: list[str],
+        other_slice: list[str],
+        omitted_count: int,
+        include_plan: bool,
+    ) -> str:
+        parts = [header, mode_instr]
+        if sensitive:
+            parts.append(
+                "(Sesja wrażliwa — zapisano wyłącznie nazwy narzędzi i statusy, bez argumentów i wyników.)"
+                if is_pl else
+                "(Sensitive session — tool names and statuses only, no arguments or results.)"
+            )
+        if omitted_count > 0:
+            parts.append(
+                f"...[TRUNCATED: pominięto {omitted_count} najstarszych kroków]"
+                if is_pl else
+                f"...[TRUNCATED: omitted {omitted_count} oldest steps]"
+            )
+        if unk_slice:
+            parts.append(unk_title + "\n" + "\n".join(unk_slice))
+        if done_slice:
+            parts.append(done_title + "\n" + "\n".join(done_slice))
+        if other_slice:
+            parts.append(other_title + " " + ", ".join(other_slice))
+        if include_plan and plan_line:
+            parts.append(plan_line)
+        return "\n".join(parts)
+
+    unk_lines = [_fmt_unknown(s) for s in unknown_steps]
+    done_lines = [_fmt_completed(s) for s in completed_steps]
+    other_lines = [_fmt_other(s) for s in other_steps]
+
+    omitted = 0
+    include_plan = bool(plan_line)
+    body = _assemble(unk_lines, done_lines, other_lines, omitted, include_plan)
+
+    # Trim oldest non-unknown steps first, then plan, then oldest unknown steps if still oversized.
+    while len(body) > body_budget and done_lines:
+        done_lines.pop(0)
+        omitted += 1
+        body = _assemble(unk_lines, done_lines, other_lines, omitted, include_plan)
+    while len(body) > body_budget and other_lines:
+        other_lines.pop(0)
+        omitted += 1
+        body = _assemble(unk_lines, done_lines, other_lines, omitted, include_plan)
+    if len(body) > body_budget and include_plan:
+        include_plan = False
+        body = _assemble(unk_lines, done_lines, other_lines, omitted, include_plan)
+    while len(body) > body_budget and unk_lines:
+        unk_lines.pop(0)
+        omitted += 1
+        body = _assemble(unk_lines, done_lines, other_lines, omitted, include_plan)
+    if len(body) > body_budget:
+        body = _truncate_marked(body, body_budget)
+
+    return wrap_run_ledger_context(body, origin=origin)
+

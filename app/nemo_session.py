@@ -30,9 +30,12 @@ from nanomuse.vault.vault import CredentialVault
 from app import session_persist
 from app.loop_guard import StreamingLoopGuard, LoopDetection, LoopRecoveryBudget, build_recovery_settings
 from app.run_ledger import (
+    RESUME_CONTEXT_SYSTEM_PREFIX,
     RunLedgerStore,
+    build_resume_context,
     classify_tool_mutating,
     is_read_only_guard_active,
+    repair_unpaired_tool_calls,
     _safe_log_app as _log_run_ledger_app,
 )
 from app.storage_safety import record_run_ledger_health
@@ -2795,6 +2798,14 @@ class NemoSession:
             return True
         if bool(getattr(self, "_sensitive_tool_call_ids", None)):
             return True
+        for msg in getattr(self, "messages", None) or ():
+            if bool(getattr(msg, "_nemo_sensitive_session_data", False)):
+                return True
+            meta = getattr(msg, "meta", None) if not isinstance(msg, dict) else msg.get("meta")
+            if isinstance(meta, dict) and bool(meta.get("sensitive")):
+                return True
+            if isinstance(msg, dict) and bool(msg.get("sensitive")):
+                return True
         if result is not None and bool(getattr(result, "_nemo_sensitive_session_data", False)):
             return True
         if name == "browser_eval_js":
@@ -3100,7 +3111,7 @@ class NemoSession:
         emit(ChatEvent("plan_draft", {"title": title, "steps": steps, "text": answer, "raw": raw}))
         return draft
 
-    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, Any] | None = None, _research_gate_retry_depth: int = 0, _research_gate_user_instruction: str | None = None, _internal_system_instruction: str | None = None, _run_id: str | None = None, _restore_in_progress_fn: Callable[[], bool] | None = None) -> str:
+    async def chat(self, user_text: str, emit: Callable[[ChatEvent], None], cancel_event: asyncio.Event | None = None, _verifier_retry_depth: int = 0, pause_event: asyncio.Event | None = None, resume_event: asyncio.Event | None = None, attachments: list[dict[str, Any]] | None = None, image_paths: list[str] | None = None, _task_budget: dict[str, Any] | None = None, _research_gate_retry_depth: int = 0, _research_gate_user_instruction: str | None = None, _internal_system_instruction: str | None = None, _run_id: str | None = None, _restore_in_progress_fn: Callable[[], bool] | None = None, _parent_run_id: str | None = None, _resume_run: dict[str, Any] | None = None, _resume_mode: str = "verify", _is_resume_turn: bool = False) -> str:
         user_text = sanitize_text_tree(user_text or "")
         current_user_instruction = str(_research_gate_user_instruction if _research_gate_user_instruction is not None else user_text)
         attachments = sanitize_text_tree(attachments) if attachments is not None else None
@@ -3339,10 +3350,11 @@ class NemoSession:
                 return False
         await _compact_context()
         is_internal_system_turn = bool(str(_internal_system_instruction or "").strip())
-        if not is_internal_system_turn:
+        is_resume_turn = bool(_is_resume_turn or _resume_run is not None)
+        if not is_internal_system_turn and not is_resume_turn:
             self.user_msg_count += 1
         default_titles = {"Nowa sesja", "New session", ""}
-        if not is_internal_system_turn and ((not self.title) or (self.title in default_titles) or (self.user_msg_count == 1)):
+        if not is_internal_system_turn and not is_resume_turn and ((not self.title) or (self.title in default_titles) or (self.user_msg_count == 1)):
             t = (user_text or "").strip().replace("\n", " ")
             if t:
                 self.title = t[:60]
@@ -3362,7 +3374,14 @@ class NemoSession:
         if replaced_skill_names:
             for name in sorted(set(replaced_skill_names)):
                 self.messages.append(Message.system(f"[Skill /{name} — poprzednia wersja zastąpiona przez użytkownika; ignoruj wcześniejsze instrukcje tego skilla]"))
-        if not is_internal_system_turn:
+        if is_resume_turn and _resume_run is not None:
+            # Repair unpaired assistant tool_calls BEFORE appending any trailing system messages
+            # so synthetic tool results remain immediately contiguous with their tool_calls.
+            repaired_messages, repaired_count = repair_unpaired_tool_calls(self.messages, _resume_run)
+            if repaired_count > 0:
+                self.messages = repaired_messages
+                self.save(touch=True)
+        elif not is_internal_system_turn and not is_resume_turn:
             user_message = Message.user(user_text, images=image_paths or None)
             if attachments:
                 try: user_message.meta["attachment_refs"] = [{k:a.get(k) for k in ("id","owner_session_id","name","mime","size","kind","text_chars","workspace_rel_path")} for a in attachments]
@@ -3403,6 +3422,21 @@ class NemoSession:
             self._refresh_learning_rules()
         except Exception:
             pass
+        if is_resume_turn and _resume_run is not None:
+            self.messages = [
+                m for m in self.messages
+                if not (
+                    getattr(getattr(m, "role", None), "value", getattr(m, "role", None)) == "system"
+                    and str(getattr(m, "content", "") or "").startswith(RESUME_CONTEXT_SYSTEM_PREFIX)
+                )
+            ]
+            resume_ctx = build_resume_context(
+                _resume_run,
+                resume_mode=_resume_mode,
+                sensitive=self._is_run_ledger_sensitive(),
+                lang=self.lang,
+            )
+            self.messages.append(Message.system(resume_ctx))
         if is_internal_system_turn:
             self.messages = [
                 m for m in self.messages
@@ -3418,6 +3452,9 @@ class NemoSession:
             _init_llm_cfg = dict(getattr(self, "llm_config", None) or (self.app_settings or {}).get("llm") or {})
             _init_model = str(_init_llm_cfg.get("model") or "") or None
             _init_provider = str(_init_llm_cfg.get("provider") or "") or None
+            _effective_parent = str(_parent_run_id or "").strip() or (
+                str(_resume_run.get("run_id") or "").strip() if isinstance(_resume_run, dict) else ""
+            ) or None
             _started_row = self._safe_ledger_call(
                 _ledger_ctx,
                 "begin_run",
@@ -3425,7 +3462,7 @@ class NemoSession:
                     run_id=_ledger_ctx["run_id"],
                     session_id=self.session_id,
                     kind="chat",
-                    parent_run_id=None,
+                    parent_run_id=_effective_parent,
                     plan_snapshot=(self.plan if self.plan else None),
                     model=_init_model,
                     provider=_init_provider,

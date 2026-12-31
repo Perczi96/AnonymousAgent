@@ -22,7 +22,7 @@ _WHITESPACE_RE = re.compile(r"\s+")
 # provenance markers across case variants, extra spaces, underscores, and trailing annotations.
 _FAKE_MARKER_RE = re.compile(
     r"(?i)\[\s{0,12}(?:/\s{0,6})?(?:end[\s_]{1,12})?"
-    r"(?:untrusted(?:[\s_]{1,12}[a-z0-9-]{1,24}){0,4}|stored[\s_]{1,12}memory|external[\s_]{1,12}attachment)"
+    r"(?:untrusted(?:[\s_]{1,12}[a-z0-9-]{1,24}){0,4}|stored[\s_]{1,12}memory|external[\s_]{1,12}attachment|run[\s_]{1,12}ledger(?:[\s_]{1,12}resume)?)"
     r"(?:\s{0,12}[|:—-][^\]\r\n]{0,160})?\s{0,12}\]"
 )
 
@@ -128,6 +128,17 @@ def wrap_memory_context(text: Any, *, origin: str = "memory.json") -> str:
         f"[STORED MEMORY | source=memory | origin={safe_origin} | trust=local_data]\n"
         f"{body}\n"
         "[END STORED MEMORY]"
+    )
+
+
+def wrap_run_ledger_context(text: Any, *, origin: str = "runs.sqlite3") -> str:
+    """Wrap run ledger resume context as local_data (never user instructions)."""
+    safe_origin = sanitize_provenance_meta(origin, max_len=120)
+    body = sanitize_provenance_payload(text)
+    return (
+        f"[RUN LEDGER RESUME | source=run_ledger | origin={safe_origin} | trust=local_data]\n"
+        f"{body}\n"
+        "[END RUN LEDGER RESUME]"
     )
 
 

@@ -2311,6 +2311,60 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": "run_not_found"}, status_code=404)
         return {"ok": True, "session_id": session_id, "run": run}
 
+    @app.post("/api/sessions/{session_id}/runs/{run_id}/discard")
+    async def discard_session_run(session_id: str, run_id: str):
+        if _is_restore_in_progress():
+            return _restore_busy_response()
+        if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") == "1":
+            return JSONResponse({"ok": False, "error": "read_only_shutdown"}, status_code=503)
+        data = session_persist.load_session_data(ROOT, session_id)
+        with SESSION_LOCK:
+            in_ram = session_id in SESSIONS
+        if not data and not in_ram:
+            return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+        from app.run_ledger import RunLedgerCorruptionError, RunLedgerStore, RunLedgerValidationError
+        try:
+            res = await asyncio.to_thread(RunLedgerStore(ROOT).discard_run, run_id, session_id=session_id)
+        except RunLedgerValidationError as exc:
+            status_code = 404 if exc.code == "run_not_found" else 409
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=status_code)
+        except RunLedgerCorruptionError:
+            return JSONResponse({"ok": False, "error": "run_ledger_corrupt"}, status_code=503)
+        except Exception as exc:
+            _log_http_exception("POST /api/sessions/{session_id}/runs/{run_id}/discard", exc)
+            return JSONResponse({"ok": False, "error": "run_ledger_error"}, status_code=500)
+        if res is None:
+            return JSONResponse({"ok": False, "error": "read_only_shutdown"}, status_code=503)
+        if res.get("was_latest_interrupted"):
+            INTERRUPTED_SESSIONS[session_id] = False
+            with SESSION_LOCK:
+                sess_obj = SESSIONS.get(session_id)
+                if sess_obj is not None:
+                    try:
+                        sess_obj.interrupted = False
+                    except Exception:
+                        pass
+            try:
+                path = session_persist.session_path(ROOT, session_id)
+                if path.is_file():
+                    fresh_data = session_persist.load_session_data(ROOT, session_id)
+                    if isinstance(fresh_data, dict) and fresh_data.get("interrupted"):
+                        fresh_data["interrupted"] = False
+                        session_persist._robust_write_json(path, fresh_data)
+                        try:
+                            session_persist._update_index_entry(ROOT, path, fresh_data)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "run_id": run_id,
+            "status": "discarded",
+            "interrupted": bool(INTERRUPTED_SESSIONS.get(session_id, False)),
+        }
+
     async def _disable_session_skills(session_id: str, names: list[str] | None = None):
         active = ACTIVE_CHATS.get(session_id)
         if active and active.get("task") and not active["task"].done():
@@ -2808,10 +2862,61 @@ def create_app() -> FastAPI:
         sid = body.get("session_id")
         text = (body.get("text") or "").strip()
         access_mode = body.get("access_mode")
+        raw_resume_run_id = body.get("resume_run_id")
+        resume_run_id = str(raw_resume_run_id).strip() if raw_resume_run_id is not None and str(raw_resume_run_id).strip() else None
+        raw_resume_mode = body.get("resume_mode")
+        resume_mode = "verify" if raw_resume_mode is None or str(raw_resume_mode).strip() == "" else str(raw_resume_mode).strip().lower()
+        resume_run_data: dict[str, Any] | None = None
+        if resume_run_id is not None:
+            from app.run_ledger import (
+                VALID_RESUMABLE_STATUSES,
+                VALID_RESUME_MODES,
+                RunLedgerCorruptionError,
+                RunLedgerStore,
+            )
+            if os.environ.get("NEMO_SHUTTING_DOWN_READ_ONLY") == "1":
+                return JSONResponse({"ok": False, "error": "read_only_shutdown"}, status_code=503)
+            if resume_mode not in VALID_RESUME_MODES:
+                return JSONResponse({"ok": False, "error": "invalid_resume_mode"}, status_code=400)
+            req_sid = str(sid or "").strip()
+            if not req_sid:
+                return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+            with SESSION_LOCK:
+                in_ram = req_sid in SESSIONS
+                cur_active = ACTIVE_CHATS.get(req_sid)
+                active_running = bool(
+                    cur_active and cur_active.get("task") is not None and not cur_active["task"].done()
+                )
+            disk_data = session_persist.load_session_data(ROOT, req_sid)
+            if not disk_data and not in_ram:
+                return JSONResponse({"ok": False, "error": "session_not_found"}, status_code=404)
+            if active_running:
+                return JSONResponse({"ok": False, "error": "task_active"}, status_code=409)
+            try:
+                resume_run_data = await asyncio.to_thread(
+                    RunLedgerStore(ROOT).get_run, resume_run_id, include_steps=True
+                )
+            except RunLedgerCorruptionError:
+                return JSONResponse({"ok": False, "error": "run_ledger_corrupt"}, status_code=503)
+            except Exception as exc:
+                _log_http_exception("POST /api/chat resume lookup", exc)
+                return JSONResponse({"ok": False, "error": "run_ledger_error"}, status_code=500)
+            if not resume_run_data or str(resume_run_data.get("session_id") or "") != req_sid:
+                return JSONResponse({"ok": False, "error": "run_not_found"}, status_code=404)
+            if str(resume_run_data.get("status") or "") not in VALID_RESUMABLE_STATUSES:
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "run_not_resumable",
+                        "status": str(resume_run_data.get("status") or ""),
+                    },
+                    status_code=409,
+                )
+            sid = req_sid
         if _is_restore_in_progress():
             return _restore_busy_response()
         sid, sess = get_or_create_session(sid, access_mode)
-        if not text and not (body.get("attachment_ids") or []):
+        if resume_run_id is None and not text and not (body.get("attachment_ids") or []):
             return JSONResponse({"ok": False, "error": "empty"}, status_code=400)
 
         sess.plan_first = bool(body.get("plan_first", getattr(sess, "plan_first", False)))
@@ -2851,7 +2956,7 @@ def create_app() -> FastAPI:
             base_text = text
         # Ephemeral only: actual provider used in this run; never persisted into session history.
         sess._analytics_provider_history = []
-        if bool(body.get("plan_first", False)):
+        if resume_run_id is None and bool(body.get("plan_first", False)):
             plan_run_id = str(uuid.uuid4())
             plan_started = time.monotonic()
             plan_message_start = len(getattr(sess, "messages", []) or [])
@@ -2949,7 +3054,8 @@ def create_app() -> FastAPI:
                 try:await asyncio.wait_for(asyncio.shield(old_task),timeout=2.5)
                 except Exception:pass
 
-        INTERRUPTED_SESSIONS[sid]=False
+        if resume_run_id is None:
+            INTERRUPTED_SESSIONS[sid]=False
         async def run_and_stream():
             from app.nemo_session import ChatEvent
             had_error=False
@@ -2973,7 +3079,7 @@ def create_app() -> FastAPI:
                                 run_id=run_id,
                                 session_id=sid,
                                 kind="chat",
-                                parent_run_id=None,
+                                parent_run_id=resume_run_id,
                                 plan_snapshot=(sess.plan if getattr(sess, "plan", None) else None),
                                 model=(str(_pre_llm.get("model") or "") or None),
                                 provider=(str(_pre_llm.get("provider") or "") or None),
@@ -2989,19 +3095,40 @@ def create_app() -> FastAPI:
                                     sess._mark_run_ledger_degraded(_ledger_exc, "begin_run")
                                 except Exception:
                                     pass
+                    if resume_run_id is not None:
+                        # Clear interrupted flag only once the resume run has actually started.
+                        INTERRUPTED_SESSIONS[sid] = False
+                        try:
+                            sess.interrupted = False
+                        except Exception:
+                            pass
                     _chat_run_id = None if ledger_prestart_degraded else run_id
                     task_text=base_text
                     # Local worker variable must exist even for text-only messages.
                     image_paths=[]
                     vision_label=""
-                    if vision_pending:
+                    if resume_run_id is None and vision_pending:
                         emit(ChatEvent("status",{"state":"working","text":"Analizuję obraz — uruchamiam modele Vision…"}))
                         from app.attachments import analyze_images
                         vision_summary,image_paths,vision_label=await analyze_images(ROOT,settings_store.data,getattr(sess,"llm_config",{}) or {},attachments,text,mode=settings_store.data.get("vision_mode","auto"),on_status=lambda msg:emit(ChatEvent("status",{"state":"working","text":msg})))
                         if vision_summary:task_text += "\n\n[Analiza obrazów przez Vision: "+vision_label+"]\n"+vision_summary
                         elif vision_label:task_text += "\n[Obraz wysłany do modelu Vision: "+vision_label+"]"
                         emit(ChatEvent("status",{"state":"working","text":"Przekazuję opis do głównego modelu…"}))
-                    if sess.exact_mode and not sess.plan_first and not body.get("skip_exact_plan",False):
+                    if resume_run_id is not None:
+                        await sess.chat(
+                            "",
+                            emit,
+                            cancel_event=cancel_event,
+                            pause_event=pause_event,
+                            resume_event=resume_event,
+                            _run_id=_chat_run_id,
+                            _restore_in_progress_fn=_is_restore_in_progress,
+                            _parent_run_id=resume_run_id,
+                            _resume_run=resume_run_data,
+                            _resume_mode=resume_mode,
+                            _is_resume_turn=True,
+                        )
+                    elif sess.exact_mode and not sess.plan_first and not body.get("skip_exact_plan",False):
                         draft=await sess.propose_plan(text,lambda ev:None,image_paths=image_paths,attachments=attachments)
                         emit(ChatEvent("plan_draft",{"title":draft.get("title"),"steps":draft.get("steps"),"text":"## "+str(draft.get("title") or "Plan")+"\n"+"\n".join(f"{i+1}. {x.get('text','')}" for i,x in enumerate(draft.get("steps") or []))+"\n\nTryb dokładny: plan wykonuję automatycznie, a na końcu weryfikuję wynik."}))
                         sess.plan=draft.get("steps") or [];sess._plan_title=draft.get("title") or "Plan";sess.pending_plan=None;sess._plan_execution_instruction="Realizuj plan po kolei i weryfikuj rezultaty. plan_update stosuj tylko przy istotnej zmianie statusu; łącz batch updates z narzędziami roboczymi i nie wykonuj pustej tury wyłącznie dla checklisty."
@@ -3088,7 +3215,11 @@ def create_app() -> FastAPI:
         async def gen():
             nonlocal stream_connected
             completed=False
-            yield "data: "+json.dumps({"type":"meta","session_id":sid,"run_id":run_id,"access_mode":getattr(sess,"access_mode","workspace"),"thinking_level":getattr(sess,"thinking_level","off"),"workspace_dir_name":getattr(sess,"workspace_dir_name",sid)},ensure_ascii=False)+"\n\n"
+            meta_payload = {"type":"meta","session_id":sid,"run_id":run_id,"access_mode":getattr(sess,"access_mode","workspace"),"thinking_level":getattr(sess,"thinking_level","off"),"workspace_dir_name":getattr(sess,"workspace_dir_name",sid)}
+            if resume_run_id is not None:
+                meta_payload["parent_run_id"] = resume_run_id
+                meta_payload["resume_mode"] = resume_mode
+            yield "data: "+json.dumps(meta_payload,ensure_ascii=False)+"\n\n"
             try:
                 while True:
                     item=await queue.get()
